@@ -3,13 +3,14 @@
 import sys
 
 CAUSES = frozenset({'http-401', 'http-403', 'http-404', 'http-429', 'http-4xx', 'http-5xx',
-                    'http-other', 'timeout', 'network', 'invalid-data', 'issue-changed', 'other'})
+                    'http-other', 'rate-deferred', 'graphql-rate-limit', 'timeout', 'network', 'invalid-data', 'issue-changed', 'other'})
 STAGES = frozenset({'snapshot', 'pr-handoff', 'verify-snapshot', 'unarchive'})
 
 
 class GitHubRequestError(RuntimeError):
-    def __init__(self, category):
+    def __init__(self, category, *, retry_seconds=None):
         super().__init__('GitHub request failed')
+        self.retry_seconds = retry_seconds
         self.category = category if isinstance(category, str) and category in CAUSES else 'other'
 
 
@@ -36,6 +37,8 @@ def format_read_failure(result):
 
 
 def report_read_failure(result):
+    if result.get('cause') == 'rate-deferred':
+        return
     message = format_read_failure(result)
     stream = sys.stdout if result.get('cause') == 'issue-changed' else sys.stderr
     print(message, file=stream, flush=True)

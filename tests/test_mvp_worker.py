@@ -69,6 +69,22 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.store.get(20, 7)['retry_after'], self.now + 60)
         self.assertEqual(self.github.writes, [])
 
+    def test_rate_limit_defers_persisted_work_until_deadline(self):
+        self.store.enqueue(20, 7)
+        original_read = self.github.read
+        with patch.object(self.github, 'read', side_effect=GitHubRequestError('http-429', retry_seconds=181)) as read:
+            self.assertEqual(self.run_worker()['cause'], 'http-429')
+            self.assertEqual(self.store.get(20, 7)['retry_after'], self.now + 181)
+            for elapsed in (1, 59, 60, 180):
+                self.now = 1000 + elapsed
+                self.assertEqual(self.run_worker()['kind'], 'idle')
+            self.assertEqual(read.call_count, 1)
+        self.now = 1181
+        with patch.object(self.github, 'read', wraps=original_read) as read:
+            self.assertEqual(self.run_worker()['kind'], 'completed')
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(self.github.writes, [])
+
     def test_reopened_archived_card_is_restored_then_projected_to_needs_design(self):
         self.github.snapshot.update({"status": "done", "archived_card": True,
                                      "item_id": "same-card", "project_id": "project",
