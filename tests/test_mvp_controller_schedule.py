@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mvp_scan import initial_night, plan_maintenance, plan_work, record_candidates
+from agf.controller.reconciliation import initial_night, plan_maintenance, plan_work, record_candidates
 
 
 class ControllerScheduleTests(unittest.TestCase):
@@ -111,7 +111,7 @@ class NightlyControllerTests(unittest.TestCase):
     def run_night(self, interruption=None, *, report_due=False):
         import mvp_archive
         from mvp_errors import GitHubRequestError
-        import mvp_service
+        import agf.controller.service as mvp_service
 
         startup_results = queue.SimpleQueue()
         actions = []

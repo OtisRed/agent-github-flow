@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agf.admission.service import AdmissionWake, run_admission
-from mvp_intake import _pr_hint
+from agf.controller.intake import _pr_hint
 
 
 class WakeTests(unittest.TestCase):

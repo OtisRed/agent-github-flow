@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agf.dependabot.intake import intake_step
 from agf.dependabot.journal import DependabotJournal
 from agf.dependabot.plan import BOT_ID, marker
-from mvp_store import Store
+from agf.controller.store import Store
 
 
 class Gateway:

@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mvp_store import Store, comment_digest
+from agf.controller.store import Store, comment_digest
 from agf.issues.worker import process_one
 from mvp_errors import GitHubRequestError
 from unittest.mock import patch

@@ -51,7 +51,7 @@ import contextlib,json,re,sqlite3,sys,tempfile
 from pathlib import Path
 root=Path(sys.argv[1])
 sys.path.insert(0,str(root / 'src'))
-from mvp_store import Store
+from agf.controller.store import Store
 from agf.issues.worker import process_one
 
 source=(root / 'scripts' / 'backup-state-to-windows.ps1').read_text(encoding='utf-8')

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_errors import GitHubRequestError
-from mvp_store import Store
+from agf.controller.store import Store
 from agf.promotion.executor import run_prepared_promotion
 from agf.promotion.merge import SelectiveMergeJournal, request_github_squash, selective_merge_step
 

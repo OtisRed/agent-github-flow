@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from deployment_attestation import attest
 from deployment_schedule import run_deployments
 from deployment_state import DeploymentState
-from mvp_store import Store
+from agf.controller.store import Store
 from agf.promotion.merge import SelectiveMergeJournal
 
 

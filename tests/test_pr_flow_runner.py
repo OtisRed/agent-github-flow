@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agf.issues.decision import decide
-from mvp_store import Store
+from agf.controller.store import Store
 from agf.issues.pr_handoff import process_pr_handoff
 from agf.issues.worker import process_one
 

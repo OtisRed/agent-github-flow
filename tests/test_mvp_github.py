@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agf.issues.decision import STATUSES
 from mvp_errors import GitHubRequestError, read_failure, format_read_failure
 from mvp_rate_limits import Credential, RateLimits
-from mvp_scan import collect_in_background
+from agf.controller.reconciliation import collect_in_background
 from agf.github.projects import PROJECT_BATCH_QUERY
 from mvp_github import (PROJECT_ID_QUERY, PROJECT_QUERY, STATUS_MUTATION,
                         ARCHIVED_QUERY, UNARCHIVE_MUTATION, GitHub)
@@ -505,7 +505,7 @@ class GitHubTests(unittest.TestCase):
 
     def test_incomplete_second_snapshot_defers_write_until_restart_reads_all_pages(self):
         import tempfile
-        from mvp_store import Store
+        from agf.controller.store import Store
         from agf.issues.worker import process_one
 
         self.transport.status = "review"
@@ -563,7 +563,7 @@ class GitHubTests(unittest.TestCase):
 
     def test_full_worker_pass_then_restart_reduces_calls_without_skipping_nightly(self):
         import tempfile
-        from mvp_store import Store
+        from agf.controller.store import Store
         from agf.issues.worker import process_one
         self._historical_done()
         self.transport.status = "done"
@@ -588,7 +588,7 @@ class GitHubTests(unittest.TestCase):
             self.transport.calls.clear()
             self.assertEqual(self.github.reconciliation_candidates(boundary, {7}), [7])
             store.enqueue(20, 7, scan=True)
-            from mvp_scan import Rotation
+            from agf.controller.reconciliation import Rotation
             row = store.next_pending(Rotation().selection())
             self.assertEqual(row["foreground"], 0)
             result = process_one(store, self.github, enrolled_at=boundary, trusted_authors=frozenset({1}), row=row)
@@ -716,7 +716,7 @@ class GitHubTests(unittest.TestCase):
         def scan():
             return collect_in_background(store, clients, [1, 2], stop)
 
-        with patch("mvp_scan.rate_limits", limits), patch.object(
+        with patch("agf.controller.reconciliation.rate_limits", limits), patch.object(
             self.github, "_batch_done_items", side_effect=batch
         ) as read, redirect_stderr(io.StringIO()) as log:
             self.assertIsNone(scan().get(timeout=2))
