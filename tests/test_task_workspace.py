@@ -1,3 +1,4 @@
+import contextlib
 import importlib.util
 import os
 from types import SimpleNamespace
@@ -487,14 +488,30 @@ class Workspace(unittest.TestCase):
         r.ensure_ignored(other)
         os.chdir(self.root)
         second = 1444254170
-        r.extra_roots = lambda: {second: other}
-        r.repository = lambda: r.PILOT if Path.cwd() == self.root else r.PROJECTS[second]
-        rows = [[r.AGF_ID, 41, 141], [second, 41, 241]]
+        third = self.root.parent / "third"
+        self.git("clone", "--branch", "main", str(self.root.parent / "remote"), str(third))
+        with contextlib.chdir(third):
+            r.ensure_ignored(third)
+        roots = {r.AGF_ID: self.root, second: other, r.DYDAKTYKA_ID: third}
+        r.extra_roots = lambda: {k: v for k, v in roots.items() if k != r.AGF_ID}
+        r.repository = lambda: next(r.PROJECTS[k] for k, v in roots.items() if v == Path.cwd())
+        r.api = lambda *args, **kwargs: [{"body": "Refs #410"}]
+        rows = [[r.AGF_ID, 41, 141], [r.DYDAKTYKA_ID, 41, 341], [second, 41, 241]]
         r.ready_snapshot = lambda: r.split_snapshot(rows)
         r.poll_ready()
         self.assertEqual(len(list(r.records(self.root))), 1)
         self.assertEqual(len(list(r.records(other))), 1)
         self.assertTrue(r.Task("41-ready-141").record.exists())
+        with contextlib.chdir(third):
+            ready = r.Task("41-ready-341")
+            r.api = lambda *args, **kwargs: [{"body": "Refs #41"}]
+            with self.assertRaisesRegex(ValueError, "open PR"):
+                r.claim(ready, "owner")
+            self.assertEqual(ready.read()["reservation"], {"state": "ready"})
+            r.api = lambda *args, **kwargs: []
+            r.claim(ready, "owner")
+            r.release(ready, "owner")
+            self.assertEqual(ready.read()["reservation"]["state"], "released")
         os.chdir(other)
         task = r.Task("41-ready-241")
         self.assertEqual(task.read()["grant"], 241)
@@ -505,6 +522,18 @@ class Workspace(unittest.TestCase):
             r.pilot_root()
         with self.assertRaises(ValueError):
             r.split_snapshot(rows * 2)
+
+    def test_dydaktyka_legacy_pr_and_idle(self):
+        from unittest.mock import Mock
+        r = self.label_fixture()
+        project = r.DYDAKTYKA_ID
+        r.api = Mock(return_value=[{"body": None}, {"body": "opis\r\nRefs #41"}, {"body": "refs #42"}])
+        self.assertEqual(r.reconcile_ready(self.root, {}, 0, project), [])
+        r.api.assert_not_called()
+        blocked = r.reconcile_ready(self.root, {41: 141, 42: 142}, 0, project)
+        self.assertEqual(blocked, ["41-ready-141", "42-ready-142"])
+        r.api.assert_called_once_with("OtisRed/dydaktyka", "pulls?state=open&per_page=100", pages=True)
+        self.assertFalse(list(r.records(self.root)))
 
     def test_missing_root_and_legacy_checkout(self):
         r = self.label_fixture()

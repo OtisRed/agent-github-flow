@@ -199,10 +199,11 @@ class WorkerTests(unittest.TestCase):
         with closing(sqlite3.connect(self.store.path)) as db:
             self.assertEqual(db.execute("SELECT * FROM workspace_ready").fetchall(), [])
         self.github.snapshot.update(state="OPEN", status="needs-design")
-        self.store.enqueue(1444254170, 7)
-        self.assertEqual(self.run_worker()["kind"], "completed")
+        for repo in (1444254170, 1445437304):
+            self.store.enqueue(repo, 7)
+            self.assertEqual(self.run_worker()["kind"], "completed")
         with closing(sqlite3.connect(self.store.path)) as db:
-            self.assertEqual(db.execute(sql).fetchall(), [(1444254170, 7, 77)])
+            self.assertEqual(sorted(db.execute(sql)), [(1444254170, 7, 77), (1445437304, 7, 77)])
 
     def test_handoff_updates_status_then_saves_checkpoint(self):
         self.github.snapshot["comments"] = [self.handoff()]
