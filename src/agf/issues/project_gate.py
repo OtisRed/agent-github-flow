@@ -17,6 +17,7 @@ from agf.issues.rust_decision import require, _id, _unique
 from mvp_errors import GitHubRequestError
 from mvp_github import GitHub, PROJECT_ID_QUERY, STATUS_MUTATION, UNARCHIVE_MUTATION
 from mvp_rate_limits import rate_limits
+from request_counts import project_card_read
 from agf.issues.protected import memory_token
 
 
@@ -173,7 +174,8 @@ class Gate:
         client, n = self.client, self.number
         require(isinstance(issue,str) and 0<len(issue)<=256)
         _date(created)
-        card = client._find_card(n,issue)
+        with project_card_read(self.repo) as record_path:
+            card = client._find_card(n, issue, verify_hint=True, record_path=record_path)
         if card is None:
             project = client._graphql(PROJECT_ID_QUERY,dict(owner=client.project_owner,number=client.project_number))
             require(project["user"]["projectV2"]["id"])

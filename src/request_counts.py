@@ -3,7 +3,7 @@ from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Lock
-from time import monotonic_ns
+from time import monotonic_ns, thread_time_ns
 import sys
 
 from mvp_errors import GitHubRequestError
@@ -18,6 +18,7 @@ _steps = {}
 _background_steps = {}
 _background_rereads = {}
 _checkpoint_reads = {}
+_project_card_reads = {}
 _REREAD_REASONS = frozenset({
     "verify-checkpoint", "verify-status", "confirm-status",
     "verify-unarchive", "confirm-unarchive", "verify-handoff-issue", "verify-handoff-prs", "stale-scan-hint",
@@ -160,6 +161,26 @@ def measure(token, resource):
                 step.attempts += 1
 
 
+@contextmanager
+def project_card_read(repo):
+    """Measure finished broker lookups by route, without retaining issue data."""
+    route = "error"
+
+    def record(path):
+        nonlocal route
+        route = path
+
+    started = thread_time_ns()
+    try:
+        yield record
+    finally:
+        cpu_ns = thread_time_ns() - started
+        with _lock:
+            key = (repo, route)
+            count, total = _project_card_reads.get(key, (0, 0))
+            _project_card_reads[key] = (count + 1, total + cpu_ns)
+
+
 def report():
     with _lock:
         rows = _counts.copy()
@@ -172,6 +193,8 @@ def report():
         _background_rereads.clear()
         checkpoint = _checkpoint_reads.copy()
         _checkpoint_reads.clear()
+        project_reads = dict(_project_card_reads)
+        _project_card_reads.clear()
     for (work, repo, kind, resource, result), count in sorted(rows.items()):
         deferred = result == "rate-deferred"
         print(f"FLOW requests: work={work} repo={repo} credential={kind} resource={resource} "
@@ -193,4 +216,8 @@ def report():
     for (repo, path, outcome), (count, attempts, deferred, elapsed_ns) in sorted(checkpoint.items()):
         print(f"FLOW checkpoint-reads: repo={repo} path={path} outcome={outcome} "
               f"reads={count} attempts={attempts} deferred={deferred} elapsed_ms={elapsed_ns / 1_000_000:.3f}",
+              file=sys.stderr, flush=True)
+
+    for (repo, route), (count, cpu_ns) in sorted(project_reads.items()):
+        print(f"FLOW project-card-reads: repo={repo} route={route} reads={count} cpu_ns={cpu_ns}",
               file=sys.stderr, flush=True)
