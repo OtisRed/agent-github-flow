@@ -79,6 +79,7 @@ class Store:
     def __init__(self, path, *, clock=time.time):
         self.path = Path(path).absolute()
         self.clock = clock
+        self.scheduled = False
 
     def initialize(self):
         """Create once, explicitly. Never use this to recover lost state."""
@@ -164,7 +165,32 @@ class Store:
             db.close()
             raise
 
-    def enqueue(self, repository_id, issue_number):
+    def enable_scheduling(self):
+        """Add optional metadata under the service lock. Old v2 readers ignore it."""
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS queue_info (
+                position INTEGER PRIMARY KEY, live INTEGER NOT NULL, queued_at REAL NOT NULL)""")
+            # A rollback may have drained entries without updating this table.
+            db.execute("DELETE FROM queue_info WHERE position NOT IN (SELECT position FROM work_queue)")
+        self.scheduled = True
+
+    def _queue(self, db, key, live):
+        db.execute("INSERT OR IGNORE INTO work_queue (repository_id, issue_number) VALUES (?, ?)", key)
+        if self.scheduled:
+            db.execute("""INSERT INTO queue_info(position, live, queued_at)
+                SELECT position, ?, ? FROM work_queue WHERE repository_id=? AND issue_number=?
+                ON CONFLICT(position) DO UPDATE SET live=max(live, excluded.live)""",
+                       (int(live), self.clock(), *key))
+
+    def queue_stats(self):
+        with closing(self._connect()) as db:
+            size, oldest, unknown = db.execute("""SELECT count(*), min(queued_at),
+                count(*) - count(queued_at) FROM work_queue LEFT JOIN queue_info USING(position)""").fetchone()
+        age = max(0, int(self.clock() - oldest)) if oldest is not None else 0
+        return size, age, unknown
+
+    def enqueue(self, repository_id, issue_number, *, scan=False):
         """Commit a wakeup before the caller returns a successful response."""
         key = (_positive(repository_id), _positive(issue_number))
         with closing(self._connect()) as db, db:
@@ -175,7 +201,7 @@ class Store:
                           DO UPDATE SET generation = generation + 1,
                             retry_after = CASE WHEN generation > completed_generation
                               AND generation > blocked_generation THEN retry_after ELSE NULL END""", key)
-            db.execute("INSERT OR IGNORE INTO work_queue (repository_id, issue_number) VALUES (?, ?)", key)
+            self._queue(db, key, not scan)
 
     def register_boundary(self, repository_id, enrolled_at):
         """Fix the onboarding boundary on first registration; never move it silently."""
@@ -213,25 +239,44 @@ class Store:
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
-    def next_pending(self):
+    def next_pending(self, rotation=None):
         """Return a generation to inspect; only one worker may call this."""
         with closing(self._connect()) as db, db:
-            row = db.execute("""SELECT issues.* FROM work_queue JOIN issues
-                USING (repository_id, issue_number)
+            now = self.clock()
+            ready = """ FROM work_queue JOIN issues USING (repository_id, issue_number)
                 WHERE generation > completed_generation AND generation > blocked_generation
                   AND (uncertain_since IS NULL OR uncertain_since <= ?)
-                  AND (retry_after IS NULL OR retry_after <= ?)
-                ORDER BY work_queue.position LIMIT 1""", (self.clock() - UNCERTAIN_WAIT_SECONDS, self.clock())).fetchone()
+                  AND (retry_after IS NULL OR retry_after <= ?)"""
+            args = (now - UNCERTAIN_WAIT_SECONDS, now)
+            if rotation is None:
+                row = db.execute("SELECT issues.*" + ready + " ORDER BY position LIMIT 1", args).fetchone()
+            else:
+                row = db.execute("""WITH ready AS (SELECT issues.*, position """ + ready + """)
+                    SELECT ready.*, coalesce(live, 0) AS foreground FROM ready
+                    LEFT JOIN queue_info USING(position)
+                    ORDER BY (coalesce(live, 0) = ?) DESC,
+                      (repository_id <= CASE WHEN live THEN ? ELSE ? END), repository_id, position
+                    LIMIT 1""", (*args, *rotation)).fetchone()
             return dict(row) if row else None
 
-    @staticmethod
-    def _requeue(db, key):
+    def _requeue(self, db, key):
         """Move pending work behind currently waiting issues in one transaction."""
+        if self.scheduled:
+            previous = db.execute("SELECT position FROM work_queue WHERE repository_id=? AND issue_number=?",
+                                  key).fetchone()
         db.execute("DELETE FROM work_queue WHERE repository_id=? AND issue_number=?", key)
         db.execute("""INSERT INTO work_queue (repository_id, issue_number)
             SELECT repository_id, issue_number FROM issues
             WHERE repository_id=? AND issue_number=?
               AND generation > completed_generation AND generation > blocked_generation""", key)
+
+        if self.scheduled and previous:
+            current = db.execute("SELECT position FROM work_queue WHERE repository_id=? AND issue_number=?",
+                                 key).fetchone()
+            if current:
+                db.execute("UPDATE queue_info SET position=? WHERE position=?", (current[0], previous[0]))
+            else:
+                db.execute("DELETE FROM queue_info WHERE position=?", (previous[0],))
 
     def yield_turn(self, repository_id, issue_number):
         """Rescan a changed snapshot after other issues already waiting."""
@@ -273,7 +318,7 @@ class Store:
                                    WHERE repository_id=? AND issue_number=?""", key)
             if result.rowcount != 1:
                 raise ValueError("Unknown issue")
-            db.execute("INSERT OR IGNORE INTO work_queue (repository_id, issue_number) VALUES (?, ?)", key)
+            self._queue(db, key, True)
 
     def block(self, repository_id, issue_number, generation, error_code):
         """Record a problem without starving other issues or hiding new events."""

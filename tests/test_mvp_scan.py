@@ -2,11 +2,11 @@ import sys
 import tempfile
 import threading
 import unittest
-from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mvp_scan import collect_in_background, stage_one
+from mvp_rate_limits import Credential, RateLimits
+from mvp_scan import Rotation, ScanBacklog, collect_in_background, stage_one
 from mvp_store import Store
 
 
@@ -37,7 +37,8 @@ class ScanQueueTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             store = Store(Path(directory) / "state.sqlite")
             store.initialize()
-            backlog = deque([(1, 1), (1, 2), (1, 3)])
+            backlog = ScanBacklog()
+            backlog.extend([(1, 1), (1, 2), (1, 3)])
             stage_one(store, backlog)
             first = store.next_pending()
             store.enqueue(2, 4)  # Arrives while the first scan issue is being processed.
@@ -50,9 +51,100 @@ class ScanQueueTests(unittest.TestCase):
 
     def test_failed_enqueue_keeps_candidate_for_retry(self):
         class Failing:
-            def enqueue(self, *_args):
+            def enqueue(self, *_args, **kwargs):
                 raise RuntimeError("synthetic failure")
-        backlog = deque([(1, 2)])
+        backlog = ScanBacklog()
+        backlog.extend([(1, 2)])
         with self.assertRaises(RuntimeError):
             stage_one(Failing(), backlog)
-        self.assertEqual(list(backlog), [(1, 2)])
+        self.assertEqual(backlog.peek(), (1, 2))
+
+class QueueSchedulingTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "state.sqlite"
+        self.store = Store(self.path, clock=lambda: self.now)
+        self.store.initialize()
+        self.rotation = Rotation()
+
+    def restart(self):
+        self.store = Store(self.path, clock=lambda: self.now)
+        self.store.enable_scheduling()
+        self.rotation = Rotation()
+
+    def take(self):
+        row = self.store.next_pending(self.rotation.selection())
+        self.rotation.served(row)
+        key = row["repository_id"], row["issue_number"]
+        self.store.complete(*key, row["generation"])
+        return key
+
+    def test_limit_backlog_restart_and_live_event(self):
+        self.restart()
+        for number in range(1, 353):
+            self.store.enqueue(10, number, scan=True)
+            self.store.defer(10, number, seconds=530)
+        self.now += 531
+        self.store.enqueue(20, 454)
+        self.assertEqual(self.store.next_pending()["repository_id"], 10)
+        self.restart()
+        self.assertEqual(self.store.queue_stats(), (353, 531, 0))
+        self.assertEqual(self.take(), (20, 454))
+        self.assertEqual(self.take(), (10, 1))
+        self.assertEqual(self.store.queue_stats(), (351, 531, 0))
+
+    def test_legacy_rows_and_promotion_preserve_delay_and_generation(self):
+        self.store.enqueue(10, 1)
+        self.store.enqueue(10, 2)
+        self.restart()
+        self.assertEqual(self.store.queue_stats(), (2, 0, 2))
+        self.store.defer(10, 2, seconds=60)
+        self.store.enqueue(10, 2)
+        self.store.enqueue(10, 2, scan=True)
+        self.assertEqual(self.take(), (10, 1))
+        self.assertIsNone(self.store.next_pending(self.rotation.selection()))
+        self.now += 60
+        row = self.store.next_pending(self.rotation.selection())
+        self.assertEqual((row["foreground"], row["generation"]), (1, 3))
+        self.store.enqueue(10, 2)
+        self.store.complete(10, 2, 3)
+        self.assertEqual(self.store.queue_stats(), (1, 60, 0))
+        self.assertEqual(self.take(), (10, 2))
+        self.assertEqual(self.store.queue_stats(), (0, 0, 0))
+
+    def test_round_robin_in_both_classes_and_bounded_scan_wait(self):
+        self.restart()
+        for repo in [10, 20, 30]:
+            for number in range(1, 6):
+                self.store.enqueue(repo, number, scan=number > 3)
+        self.assertEqual([self.take() for _ in range(12)], [
+            (10, 1), (20, 1), (30, 1), (10, 4),
+            (10, 2), (20, 2), (30, 2), (20, 4),
+            (10, 3), (20, 3), (30, 3), (30, 4)])
+
+    def test_scan_groups_rotate_before_durable_enqueue(self):
+        self.restart()
+        backlog = ScanBacklog()
+        backlog.extend([(10, 1), (10, 2), (20, 1), (20, 2)])
+        for expected in [(10, 1), (20, 1), (10, 2), (20, 2)]:
+            stage_one(self.store, backlog)
+            self.assertEqual(self.take(), expected)
+        self.assertFalse(backlog)
+
+    def test_only_confirmed_relevant_limits_pause_reads(self):
+        limits = RateLimits(clock=lambda: self.now, monotonic=lambda: self.now)
+        app = Credential("fixture", "app-installation")
+        limits.response(app, "core", 403, {})
+        self.assertFalse(limits.issue_reads_paused())
+        limits.response(app, "search", 403, {"X-RateLimit-Remaining": "0"})
+        self.assertFalse(limits.issue_reads_paused())
+        limits.response(app, "core", 403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1530"})
+        self.assertTrue(limits.issue_reads_paused())
+        self.now += 531
+        with limits.attempt(app, "core"):
+            self.assertTrue(limits.issue_reads_paused())
+        self.assertFalse(limits.issue_reads_paused())
+        limits.response(Credential("fixture", "project-pat"), "graphql", 429, {"Retry-After": "30"})
+        self.assertTrue(limits.issue_reads_paused())

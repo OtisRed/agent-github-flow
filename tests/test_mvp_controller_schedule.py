@@ -86,14 +86,15 @@ class NightlyControllerTests(unittest.TestCase):
         thread = Mock()
         store = Mock()
         store.next_pending.return_value = None
+        store.queue_stats.return_value = (0, 0, 0)
 
         def next_tick():
             nonlocal tick
             tick += 1
             if tick == 1:  # Startup results arrive just after the night changes.
-                startup_results.put((20, [17], 0))
+                startup_results.put((20, [17, 21], 0))
                 startup_results.put(None)
-            return tick == 4
+            return tick == 6
 
         def now(_zone):
             return datetime(2026, 12, 16, 1, 59, 59) if tick < 1 else datetime(2026, 12, 16, 2, 0, tick)
@@ -125,14 +126,14 @@ class NightlyControllerTests(unittest.TestCase):
         real_lock = mvp_service._lock
 
         def lock(path):
-            if path.endswith(".archive.lock") and tick == 2:
+            if path.endswith(".archive.lock") and tick == 4:
                 actions.append((tick, "archive lock busy"))
                 raise BlockingIOError
             return real_lock(path)
 
         stop.is_set.side_effect = next_tick
         store.backup.side_effect = backup
-        store.enqueue.side_effect = lambda _repo, number: actions.append((tick, f"queue {number}"))
+        store.enqueue.side_effect = lambda _repo, number, **kwargs: actions.append((tick, f"queue {number}"))
         store.enqueue_now.side_effect = lambda _repo, number: actions.append((tick, f"requeue {number}"))
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / "state.sqlite"
@@ -142,9 +143,11 @@ class NightlyControllerTests(unittest.TestCase):
                           projects=[dict(repository_id=20, owner="Owner", repository="Project",
                                          project_owner="Owner", project_number=3, trusted_author_ids=[10],
                                          enrolled_at="2026-11-01T00:00:00Z", promotion_mode="paused")])
+            # At tick 2 the backlog must not advance during the API cooldown.
+            limits = SimpleNamespace(issue_reads_paused=lambda: tick == 2)
             clock = SimpleNamespace(monotonic=lambda: max(0, tick))
             threads = SimpleNamespace(Event=Mock(side_effect=[stop, Mock()]), Thread=Mock(return_value=thread))
-            with patch.multiple(mvp_service, time=clock, datetime=SimpleNamespace(now=now), threading=threads,
+            with patch.multiple(mvp_service, time=clock, rate_limits=limits, datetime=SimpleNamespace(now=now), threading=threads,
                                 signal=signal, Store=Mock(return_value=store), AppToken=Mock(),
                                 GitHub=Mock(), build_readers=Mock(return_value={}),
                                 read_private_file=Mock(return_value=b"synthetic-token"), load_app_private_key=Mock(),
@@ -154,8 +157,8 @@ class NightlyControllerTests(unittest.TestCase):
 
         self.assertEqual(actions, [
             (0, "backup"), (0, "collect"), (1, "backup"), (1, "queue 17"),
-            (2, "backup"), (2, "collect"), (2, "queue 18"), (2, "plan archive"),
-            (2, "archive lock busy"), (3, "archive"), (3, "requeue 19"),
+            (2, "backup"), (3, "collect"), (3, "queue 21"), (4, "queue 18"), (4, "plan archive"),
+            (4, "archive lock busy"), (5, "archive"), (5, "requeue 19"),
         ])
         server.shutdown.assert_called_once()
         server.server_close.assert_called_once()

@@ -1,3 +1,4 @@
+import { hostTool } from './host-tools.mjs';
 import {spawnSync} from 'node:child_process';
 const SHA=/^[0-9a-f]{40}$/;
 
@@ -24,7 +25,7 @@ export function ensureSmoke(client,identity,{apply=false}={}) {
 }
 
 function gh(args,input) {
- const result=spawnSync('gh',['api','graphql',...args],{input:input?JSON.stringify(input):undefined,encoding:'utf8',timeout:20000,maxBuffer:2*1024*1024,windowsHide:true,env:{...process.env,GH_PROMPT_DISABLED:'1',GH_NO_UPDATE_NOTIFIER:'1'}});
+ const result=spawnSync(hostTool('gh'),['api','graphql',...args],{input:input?JSON.stringify(input):undefined,encoding:'utf8',timeout:20000,maxBuffer:2*1024*1024,windowsHide:true,env:{...process.env,GH_PROMPT_DISABLED:'1',GH_NO_UPDATE_NOTIFIER:'1'}});
  if(result.error || result.status!==0)return null;
  try{const json=JSON.parse(result.stdout);return json.errors?.length?null:json.data;}catch{return null;}
 }

@@ -1,3 +1,4 @@
+import { hostTool } from './host-tools.mjs';
 import {lstatSync, readFileSync, writeFileSync} from 'node:fs';
 import {resolve, join} from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -35,7 +36,7 @@ export function profileAt(root) {
 }
 
 export function declare(repo, source, apply) {
-  const root = execFileSync('git', ['-C', resolve(repo), 'rev-parse', '--show-toplevel'], {encoding:'utf8'}).trim();
+  const root = execFileSync(hostTool('git'), ['-C', resolve(repo), 'rev-parse', '--show-toplevel'], {encoding:'utf8'}).trim();
   const wanted = parse(source);
   const current = profileAt(root);
   if (current.state === 'ok' && isDeepStrictEqual(wanted, current.declaration)) return 'unchanged';
