@@ -1,5 +1,7 @@
 import io
+import json
 import sys
+import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -7,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from agf.deployment import archive
 from agf.deployment.archive import fetch_archive
 
 
@@ -48,6 +51,25 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Unconfirmed'):
                 fetch_archive(self.config, self.req, 'smoke', 'token', object(), output, run=self.run_git)
         self.assertEqual(output.getvalue(), b'')
+
+    def test_archive_size_limit_is_inclusive_and_oversize_leaves_no_output(self):
+        size = len(b'synthetic tar')
+        for limit, accepted in ((size, True), (size - 1, False)):
+            with self.subTest(limit=limit):
+                self.calls.clear()
+                output = io.BytesIO()
+                with patch('agf.deployment.archive.MAX_ARCHIVE', limit), \
+                        patch('agf.deployment.archive.attest', return_value=True) as attest:
+                    if accepted:
+                        fetch_archive(self.config, self.req, 'smoke', 'token', object(), output, run=self.run_git)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'Oversized archive'):
+                            fetch_archive(self.config, self.req, 'smoke', 'token', object(), output, run=self.run_git)
+                self.assertEqual(output.getvalue(), ('a' * 40 + '\n').encode() + b'synthetic tar' if accepted else b'')
+                self.assertEqual(attest.call_count, 2 if accepted else 1)
+                temp = Path(self.calls[0][1]['HOME'])
+                self.assertTrue(temp.name.startswith('agf-deployment-source-'))
+                self.assertFalse(temp.exists())
 
     def fetch_smoke_with_ci(self, output, *, changed_head=False, changed_ci=False):
         sha = self.req['commit']
@@ -114,6 +136,62 @@ class ArchiveTests(unittest.TestCase):
                 self.assertEqual([call.args[4:] for call in verify.call_args_list],
                                  [('smoke', 'a' * 40, (('build-chef-test', 2),))] * 2)
                 self.assertEqual(bool(output.getvalue()), source_valid)
+
+
+class ArchiveMainInputTests(unittest.TestCase):
+    setUp = ArchiveTests.setUp
+
+    def invoke(self, body):
+        config = {**self.config, 'app_id': 1, 'installation_id': 2, 'app_key_path': 'synthetic.pem',
+                  'deployment_state_path': 'synthetic-state.json'}
+        with tempfile.NamedTemporaryFile('w', suffix='.json') as source:
+            json.dump(config, source)
+            source.flush()
+            stdin = SimpleNamespace(buffer=io.BytesIO(body))
+            stdout = SimpleNamespace(buffer=io.BytesIO())
+            with patch.object(sys, 'argv', ['archive', source.name]), patch.object(sys, 'stdin', stdin), \
+                    patch.object(sys, 'stdout', stdout), \
+                    patch('agf.controller.service.validate_config', side_effect=lambda value: value), \
+                    patch.object(archive, 'read_private_file', return_value=b'synthetic-key') as key, \
+                    patch.object(archive, 'AppToken') as token, \
+                    patch.object(archive, 'DeploymentState') as state, \
+                    patch.object(archive, 'fetch_archive') as fetch:
+                token.return_value.return_value = 'synthetic-token'
+                try:
+                    archive.main()
+                    error = None
+                except ValueError as raised:
+                    error = raised
+        return error, key, token, state, fetch, stdout.buffer
+
+    def test_cli_rejects_invalid_input_before_token_and_fetch(self):
+        cases = {
+            'oversized': json.dumps({'request': self.req, 'ref': 'smoke'}).encode().ljust(65537),
+            'extra-field': json.dumps({'request': self.req, 'ref': 'smoke', 'extra': 1}).encode(),
+            'recovery-main': json.dumps({'request': self.req, 'ref': 'main', 'purpose': 'recovery'}).encode(),
+            'unknown-purpose': json.dumps({'request': self.req, 'ref': 'smoke', 'purpose': 'deploy'}).encode(),
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                error, key, token, state, fetch, output = self.invoke(body)
+                self.assertIsInstance(error, ValueError)
+                key.assert_not_called()
+                token.assert_not_called()
+                state.assert_not_called()
+                fetch.assert_not_called()
+                self.assertEqual(output.getvalue(), b'')
+
+    def test_cli_recovery_request_reaches_fetch_with_recovery_flag(self):
+        body = json.dumps({'request': self.req, 'ref': 'smoke', 'purpose': 'recovery'}).encode()
+        error, key, token, state, fetch, output = self.invoke(body)
+        self.assertIsNone(error)
+        key.assert_called_once_with('synthetic.pem')
+        self.assertEqual(token.call_args.args, (1, 2, 42, b'synthetic-key'))
+        state.assert_called_once_with('synthetic-state.json')
+        args, kwargs = fetch.call_args
+        self.assertEqual(args[1:4], (self.req, 'smoke', 'synthetic-token'))
+        self.assertIs(args[5], output)
+        self.assertEqual(kwargs, {'recovery': True})
 
 
 if __name__ == '__main__':
