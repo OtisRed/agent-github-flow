@@ -7,7 +7,7 @@ from time import time
 
 from agf.issues.decision import _id
 from mvp_errors import GitHubRequestError
-from pr_admission_checks import tests_state
+from agf.admission.checks import tests_state
 from agf.promotion.prefix_plan import SHA
 
 

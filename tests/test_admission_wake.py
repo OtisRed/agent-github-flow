@@ -7,13 +7,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pr_admission_service import AdmissionWake, run_admission
+from agf.admission.service import AdmissionWake, run_admission
 from mvp_intake import _pr_hint
 
 
 class WakeTests(unittest.TestCase):
     def test_empty_fleet_cost_and_one_targeted_signal(self):
-        from pr_admission_service import AdmissionReader, DependabotGitHub
+        from agf.admission.service import AdmissionReader, DependabotGitHub
         calls, readers = [], []
         stop, wake = threading.Event(), AdmissionWake()
 
@@ -41,7 +41,7 @@ class WakeTests(unittest.TestCase):
                 stop.set()
             return wake.take(0)
 
-        with patch("pr_admission_service.time.monotonic", return_value=0):
+        with patch("agf.admission.service.time.monotonic", return_value=0):
             run_admission(stop, SimpleNamespace(take=take), readers)
         self.assertEqual(waits, [0, 300, 300])
         self.assertEqual(len(calls), 9)
@@ -60,7 +60,7 @@ class WakeTests(unittest.TestCase):
         readers = [(SimpleNamespace(repository_id=i, reconcile_merges=lambda: False,
                     open_pr_numbers=lambda i=i: listing(i)), frozenset()) for i in (1, 2)]
         with patch.object(stop, "wait", side_effect=delays.append), \
-                patch("pr_admission_service.rate_limits.app_delay", side_effect=delay):
+                patch("agf.admission.service.rate_limits.app_delay", side_effect=delay):
             run_admission(stop, wake, readers)
         self.assertEqual(delays, [60])
         self.assertEqual(visits, [1, 1, 2])
@@ -94,8 +94,8 @@ class WakeTests(unittest.TestCase):
             if not wake.event.is_set():
                 clock[0] += seconds
         with patch.object(wake.event, "wait", side_effect=wait), \
-                patch("pr_admission_service.time.monotonic", side_effect=lambda: clock[0]), \
-                patch("pr_admission_service.admission_step", return_value="pending") as step:
+                patch("agf.admission.service.time.monotonic", side_effect=lambda: clock[0]), \
+                patch("agf.admission.service.admission_step", return_value="pending") as step:
             run_admission(stop, wake, readers)
         self.assertEqual(visits, [1, 2, 2, 1, 2])
         self.assertEqual(clock[0], 300)

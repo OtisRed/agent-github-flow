@@ -34,8 +34,8 @@ from agf.promotion.merge import SelectiveMergeJournal
 from deployment_schedule import run_deployments
 from deployment_source import deployment_checks, deployment_targets
 from deployment_state import DeploymentState
-from pr_admission_service import AdmissionWake, build_readers, run_admission
-from pr_admission_github import normalize_retry_targets
+from agf.admission.service import AdmissionWake, build_readers, run_admission
+from agf.admission.github import normalize_retry_targets
 from webhook_ingress import validate_registry
 
 

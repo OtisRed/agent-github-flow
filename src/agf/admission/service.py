@@ -9,12 +9,12 @@ from pathlib import Path
 
 from mvp_credentials import AppToken
 from agf.github.transport import request
-from pr_admission_github import AdmissionReader
-from pr_admission_journal import CiRetryJournal, MergeJournal
-from pr_admission_runner import admission_step
-from dependabot_github import DependabotGitHub
-from dependabot_intake import intake_step
-from dependabot_journal import DependabotJournal
+from agf.admission.github import AdmissionReader
+from agf.admission.journal import CiRetryJournal, MergeJournal
+from agf.admission.runner import admission_step
+from agf.dependabot.github import DependabotGitHub
+from agf.dependabot.intake import intake_step
+from agf.dependabot.journal import DependabotJournal
 
 
 def build_readers(config, private_key, *, transport=request, store=None, clients=None):

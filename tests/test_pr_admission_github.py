@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pr_admission_github import AdmissionReader
+from agf.admission.github import AdmissionReader
 
 
 class ReaderTests(unittest.TestCase):
@@ -47,8 +47,8 @@ class ReaderTests(unittest.TestCase):
 
     def test_shared_inventory_filters_main_and_drafts_without_second_request(self):
         from types import SimpleNamespace
-        from dependabot_github import DependabotGitHub
-        from pr_admission_service import _intake_and_list
+        from agf.dependabot.github import DependabotGitHub
+        from agf.admission.service import _intake_and_list
         client = SimpleNamespace(repository_id=20, owner="owner", repository="repo")
         gateway = DependabotGitHub(client, lambda: self.fail("unexpected bot token"))
         self.reader.dependabot = gateway, None
