@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from mvp_credentials import AppToken, load_app_private_key, read_private_file
 from archive_promotion import archive_evidence, historical_merges
 from mvp_archive import ArchiveProgress, archive_candidates, archive_one
-from mvp_decision import _date
+from agf.issues.decision import _date
 from mvp_rate_limits import Credential, rate_limits
 from mvp_errors import report_read_failure
 from mvp_github import GitHub
@@ -26,7 +26,7 @@ from mvp_http import make_server
 from mvp_scan import (Rotation, ScanBacklog, collect_in_background, initial_night, plan_maintenance, plan_work,
                       queue_report, record_candidates, stage_one)
 from mvp_store import Store
-from mvp_worker import process_one
+from agf.issues.worker import process_one
 from agf.promotion.prefix_plan import SHA
 from agf.promotion.schedule import promotion_mode, run_promotions
 from agf.promotion.executor import forward_sync_retry_due, notice_retry_due, run_prepared_promotion

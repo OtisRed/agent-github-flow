@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_archive import ARCHIVE_MUTATION, archive_candidates, archive_one
 from mvp_archive import ArchiveProgress
 from mvp_errors import GitHubRequestError
-from mvp_decision import STATUSES
+from agf.issues.decision import STATUSES
 from mvp_github import GitHub, PROJECT_QUERY, UNARCHIVE_MUTATION
 
 

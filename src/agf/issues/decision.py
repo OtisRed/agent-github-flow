@@ -1,4 +1,4 @@
-"""MVP decision for one freshly observed issue; this module does no I/O.
+"""Decision for one freshly observed issue; this module does no I/O.
 
 The caller supplies a complete, authenticated snapshot (including every
 comment and the most recent native reopen), a trusted author allowlist, and a

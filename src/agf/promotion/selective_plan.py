@@ -7,7 +7,7 @@ import subprocess
 from copy import deepcopy
 from pathlib import Path
 
-from mvp_decision import _date, _id
+from agf.issues.decision import _date, _id
 from agf.promotion.prefix_plan import SHA, closed_prefix, issue_reference
 
 

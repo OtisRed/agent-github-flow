@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 from agf.github.projects import MAX_PAGES, _node, read_done_items
 from agf.github.transport import API, request
-from mvp_decision import STATUSES, _date, _id
+from agf.issues.decision import STATUSES, _date, _id
 from mvp_errors import GitHubRequestError, read_failure
 from mvp_rate_limits import is_confirmed_rate_limit, rate_limits
 
@@ -79,7 +79,7 @@ class GitHub:
     def read_pr_candidates(self, issue_number):
         if self.pr_flow_token is None:
             raise ValueError("PR handoffs are not configured")
-        from pr_flow_github import read_candidates
+        from agf.issues.pr_handoff_github import read_candidates
         return read_candidates(self, issue_number, token=self.pr_flow_token())
 
     def post_flow(self, issue_number, text):
@@ -87,7 +87,7 @@ class GitHub:
                 or not isinstance(text, str) or not text.startswith("[FLOW]\nRola: automat\n")
                 or len(text) > 1000):
             raise ValueError("Invalid PR handoff")
-        from mvp_decision import parse_flow
+        from agf.issues.decision import parse_flow
         if parse_flow(text) not in ("review", "smoke"):
             raise ValueError("Invalid PR handoff")
         result, _ = self.transport(f"/repos/{self.owner}/{self.repository}/issues/{issue_number}/comments",

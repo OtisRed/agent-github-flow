@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mvp_decision import decide, parse_flow
+from agf.issues.decision import decide, parse_flow
 from mvp_store import comment_digest
 
 BOUNDARY = "2026-11-01T00:00:00Z"

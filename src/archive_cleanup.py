@@ -1,7 +1,7 @@
 """Validate a trusted cleanup attestation for one closed issue cycle."""
 import re
 
-from mvp_decision import _date, _id
+from agf.issues.decision import _date, _id
 
 
 MARKER = "[ARCHIVE-CLEANUP]"

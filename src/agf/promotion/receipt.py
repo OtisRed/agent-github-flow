@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from mvp_credentials import AppToken, read_private_file
-from mvp_decision import _id
+from agf.issues.decision import _id
 from mvp_errors import GitHubRequestError
 from agf.github.transport import request
 from mvp_store import APPLICATION_ID

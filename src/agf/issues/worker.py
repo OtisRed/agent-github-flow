@@ -1,10 +1,10 @@
-"""One bounded MVP processing step; the GitHub adapter is supplied separately.
+"""One bounded issue processing step; the GitHub adapter is supplied separately.
 
 The adapter must authenticate and fully paginate the intended issue, comments,
 reopens and Project card, and bind the card to the configured repository. It
 must not retry status writes. Only a single worker may execute this function.
 """
-from mvp_decision import decide
+from agf.issues.decision import decide
 from mvp_errors import GitHubRequestError, read_failure
 from mvp_store import checkpoint_status
 
@@ -35,7 +35,7 @@ def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flo
     """Inspect and process one issue, recording intent before any status write.
 
     `github.read(repo_id, issue_number)` must supply the snapshot described by
-    mvp_decision. `github.set_status(repo_id, issue_number, status)` makes one
+    agf.issues.decision. `github.set_status(repo_id, issue_number, status)` makes one
     attempt. Its result alone is never taken as proof: a fresh read is required.
     The adapter is trusted and not sandboxed; no credentials pass through here.
     """
@@ -107,7 +107,7 @@ def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flo
         store.block(repo, number, generation, decision["reason"])
         return decision
     if pr_flow is not None:
-        from pr_flow_runner import process_pr_handoff
+        from agf.issues.pr_handoff import process_pr_handoff
         try:
             handoff = process_pr_handoff(store, github, row, current, decision,
                                          trusted_authors=trusted_authors, **pr_flow)

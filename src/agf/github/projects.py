@@ -2,7 +2,7 @@
 
 import re
 
-from mvp_decision import STATUSES
+from agf.issues.decision import STATUSES
 
 
 MAX_PAGES = 1000

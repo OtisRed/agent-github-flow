@@ -13,7 +13,7 @@ from agf.github.transport import request
 from mvp_github import GitHub
 from runtime_alerts import find_issue, report_alert
 from archive_cleanup import read_cleanup
-from mvp_decision import _date
+from agf.issues.decision import _date
 from agf.promotion.github import _completed_cycle, _pages
 
 
