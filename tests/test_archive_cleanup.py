@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from archive_cleanup import read_cleanup
+from agf.archive.cleanup_evidence import read_cleanup
 from agf.issues.decision import _date
 
 

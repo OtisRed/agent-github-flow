@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from cleanup_report import inspect_cards, publish
+from agf.archive.report import inspect_cards, publish
 
 
 NOW = datetime(2026, 12, 17, tzinfo=timezone.utc)

@@ -1,5 +1,7 @@
 # Repository CI
 
+See the [source and test map](source-map.md#co-uruchamia-ci) for CI entry points and operator rehearsals.
+
 `Repository CI / verify` runs for pull requests targeting `main` or `smoke` and pushes to those branches. With central admission enabled, the workflow skips `verify` for draft PRs targeting `smoke`. When the PR is ready, `verify` waits for `flow-admission` on the PR head before checking out and testing the merge result. The job uses a read-only GitHub token with checkout credentials disabled. It runs the Node tests and uses a versioned, checksum-verified actionlint binary to validate workflows and reject a deliberately invalid fixture. ShellCheck is outside this validation.
 
 This workflow does not reference App keys, PATs, or protected environments. Fork pull requests run without repository secrets. To preserve that boundary for changes originating in this repository, do not store project credentials as repository-wide Actions secrets; use protected environments and trusted code. A pull request can change its own tests and workflow, so a passing check does not replace the responsible agent's review. A second agent is optional for particularly complex cases.

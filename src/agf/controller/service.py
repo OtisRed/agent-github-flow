@@ -16,8 +16,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from mvp_credentials import AppToken, load_app_private_key, read_private_file
-from archive_promotion import archive_evidence, historical_merges
-from mvp_archive import ArchiveProgress, archive_candidates, archive_one
+from agf.archive.promotion_evidence import archive_evidence, historical_merges
+from agf.archive.policy import ArchiveProgress, archive_candidates, archive_one
 from agf.issues.decision import _date
 from mvp_rate_limits import Credential, rate_limits
 from mvp_errors import report_read_failure
