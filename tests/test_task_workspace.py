@@ -82,12 +82,38 @@ class Workspace(unittest.TestCase):
                   f"<WorkingDirectory>{script.parent}</WorkingDirectory></Exec>")
         xml = f'<Task xmlns="urn:task"><Actions>{action}</Actions></Task>'
         self.assertEqual(mod.scheduled_python(xml, script), exe)
+        windowless = exe.with_name("pythonw.exe")
+        windowless.touch()
+        self.assertEqual(mod.scheduled_python(xml.replace(str(exe), str(windowless)), script), exe)
         for bad in ("invalid", xml.replace(action, action * 2),
                     xml.replace("retry", "start"), xml.replace("task.py", "other.py"),
                     xml.replace(str(exe), "python.exe"),
                     xml.replace("<WorkingDirectory>", "<WorkingDirectory>wrong")):
             with self.subTest(xml=bad), self.assertRaises(ValueError):
                 mod.scheduled_python(bad, script)
+
+    def test_hidden_scheduler(self):
+        from unittest.mock import patch
+        r = self.label_fixture()
+        r.inbox = lambda: self.root / "logs" / "cleanup"
+        exe = self.root / "pythonw.exe"
+        with patch.object(r.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+                patch.object(r.subprocess, "run") as child:
+            for action in ("prepare", "retry", "poll-ready"):
+                child.return_value.returncode = 1
+                self.assertEqual(r.scheduled_run(exe, SCRIPT, action), 1)
+                child.assert_called_with(
+                    [str(exe.with_name("python.exe")), "-I", "-B", str(SCRIPT), action],
+                    creationflags=0x08000000, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                child.return_value.returncode = 0
+                self.assertEqual(r.scheduled_run(exe, SCRIPT, action), 0)
+                for prefix, code in (("last", 0), ("error", 1)):
+                    result = r.inbox().parent / f"{prefix}-{action}.json"
+                    self.assertEqual(json.loads(result.read_text())["exit"], code)
+            with self.assertRaises(ValueError):
+                r.scheduled_run(exe, SCRIPT, "start")
+            self.assertEqual(child.call_count, 6)
 
     def test_interpreter_switch(self):
         from unittest.mock import patch
