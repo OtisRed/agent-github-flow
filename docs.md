@@ -28,3 +28,4 @@
 - [Alerty operacyjne](docs/runtime-alerts.md) — lokalny protokół, konfiguracja i odzyskanie po utracie odpowiedzi.
 - [Wersjonowany wykonawca wdrożeń AGF](docs/controller-deployment-executor.md) — przygotowanie paczki i odzyskiwanie.
 - [Lokalny SonarQube](skills/github-flow/references/sonarqube.md) — setup i analiza na żądanie.
+- [Serena w Codexie na Windows](docs/serena.md) — wspólna instalacja i potwierdzanie projektu.

@@ -61,3 +61,11 @@ During project preparation record both runtime targets following [deployment pro
 If the project uses SonarQube, follow [local SonarQube setup](sonarqube.md)
 to create or reuse the project and run its first analysis on demand.
 Keep this opt-in and separate from CI admission.
+## Optional code navigation with Serena
+
+For repositories using Serena, work from the intended checkout. If
+`.serena/project.yml` is missing, create it with Serena's built-in
+`serena project create <checkout>`. Reuse an existing file. Activate
+the absolute checkout path with `activate_project`, confirm the project
+with `get_current_config`, then use `find_symbol` on a known symbol and
+check its path. See the [Serena guide in AGF](https://github.com/OtisRed/agent-github-flow/blob/main/docs/serena.md).
