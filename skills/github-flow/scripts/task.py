@@ -1,5 +1,6 @@
 """Shared GitHub Flow task workspace CLI. Use from any checkout of the repo."""
 import argparse
+import runpy
 import contextlib
 from datetime import datetime
 import tempfile
@@ -669,6 +670,8 @@ def clear_files(task, data):
 
 
 def publish(repo, data, event, environment):
+    if environment == "docker":
+        environment = "removed"
     issue = data["issue"]
     temp = "removed" if data["files"] else "not-created"
     marker = f"[ARCHIVE-CLEANUP]\nCycle: {event}\n"
@@ -696,6 +699,8 @@ def publish(repo, data, event, environment):
 def cleanup(task, data, args, *, approval=None):
     check_release(data)
     require(data.get("pr") and data.get("issue"), "register PR and issue first")
+    if args.environment:
+        require(bool(data.get("docker")) == (args.environment == "docker"), "environment changed")
     repo = repository()
     event = cycle(repo, data["issue"])
     require(data.get("cycle", event) == event, "different closure, inspect manually")
@@ -723,6 +728,8 @@ def cleanup(task, data, args, *, approval=None):
                           local=bool(local), remote=bool(remote), files=list(files),
                           **binding(data, path))))
     if not args.apply:
+        if data.get("docker"):
+            print(json.dumps(docker_call("teardown", data["docker"], False)))
         if path and data["managed"]:
             print("blocked: release in host, then retry")
         return
@@ -733,6 +740,9 @@ def cleanup(task, data, args, *, approval=None):
         require(data.get("environment") == args.environment, "environment changed")
         publish(repo, data, event, args.environment)
         return
+    if data.get("docker"):
+        require(args.environment == "docker", "environment changed")
+        docker_call("teardown", data["docker"], True)
     data.update(state="cleaning", cycle=event, environment=args.environment,
                 host_release=binding(data, path)["host_release"])
     write(task.record, data)
@@ -761,8 +771,10 @@ def inbox():
 
 
 def identity(data):
-    return {k: data[k] for k in ("key", "origin", "base", "branch", "path", "managed",
-                                 "files", "issue", "pr")}
+    fields = ("key", "origin", "base", "branch", "path", "managed", "files", "issue", "pr")
+    if "docker" in data:
+        fields += ("docker",)
+    return {k: data[k] for k in fields}
 
 
 def enqueue(task, data, args):
@@ -771,6 +783,8 @@ def enqueue(task, data, args):
     require(args.released and args.environment and data["state"] == "active",
             "confirm done, release and environment for an active task")
     require(Path.cwd().resolve() == task.root, "queue only from primary checkout")
+    if args.environment:
+        require(bool(data.get("docker")) == (args.environment == "docker"), "environment changed")
     repo = repository()
     event = cycle(repo, data["issue"])
     sha = source(repo, data)
@@ -869,13 +883,31 @@ def queue_results(paths, action):
             yield details
 
 
+def docker_call(name, *args):
+    module = runpy.run_path(str(Path(__file__).with_name("docker_cleanup.py")))
+    return module[name](*args)
+
+
+def docker_report(apply):
+    projects = {PROJECTS[k]: root for k, root in extra_roots().items()}
+    report = docker_call("maintain", projects, apply)
+    print(json.dumps(report))
+    return report
+
+
 def retry():
     folder = inbox()
-    if not folder.exists():
+    enabled = plain(folder.parent / "docker.enabled").is_file()
+    if not folder.exists() and not enabled:
         return
     pending = list(queue_results(sorted(folder.glob("*.json")), retry_one))
     for details in pending:
         print("pending", json.dumps(details))
+    if enabled:
+        try:
+            write(plain(folder.parent / "docker-last.json"), docker_report(True))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            pending.append(dict(key="docker", outcome="blocked", reason=retry_reason(error)))
     report = plain(folder.parent / "cleanup-last-retry.json")
     failures = sum(row["outcome"] != "waiting-host" for row in pending)
     write(report, dict(observed_at=datetime.now().astimezone().isoformat(), pending=pending,
@@ -971,12 +1003,14 @@ def main():
     clean = commands.add_parser("cleanup")
     clean.add_argument("--apply", action="store_true")
     clean.add_argument("--released", action="store_true")
-    clean.add_argument("--environment", choices=("removed", "not-created", "retained"))
+    clean.add_argument("--environment", choices=("removed", "not-created", "retained", "docker"))
     clean.add_argument("--queue", action="store_true")
     for action in ("request", "release", "claim"):
         commands.add_parser(action).add_argument("--owner", required=True)
+    commands.add_parser("docker-overlay")
     for command in commands.choices.values():
         command.add_argument("key")
+    commands.add_parser("docker-plan")
     commands.add_parser("check-pilot")
     commands.add_parser("poll-ready")
     commands.add_parser("watch-once")
@@ -1002,6 +1036,9 @@ def main():
             status["local"] = list(queue_results(paths, inspect_local))
         print(json.dumps(status))
         return
+    if args.action == "docker-plan":
+        docker_report(False)
+        return
     if args.action == "check-pilot":
         pilot_root()
         return
@@ -1022,6 +1059,12 @@ def main():
     with exclusive(task):
         if args.action == "start":
             task.start(args.codex)
+        elif args.action == "docker-overlay":
+            data = task.read()
+            require(Path.cwd().resolve() == task.root and task.temp.is_dir(), "expected primary checkout and scratch")
+            overlay = docker_call("override", data, repository())
+            write(task.record, data)
+            print(json.dumps(overlay))
         elif args.action == "request":
             reserve(task, args.owner)
         elif args.action == "claim":
