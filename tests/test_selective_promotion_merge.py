@@ -1,4 +1,5 @@
 import copy
+import json
 import shutil
 import sqlite3
 import sys
@@ -7,9 +8,12 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from mvp_errors import GitHubRequestError
 from mvp_store import Store
+from selective_promotion_executor import run_prepared_promotion
 from selective_promotion_merge import SelectiveMergeJournal, request_github_squash, selective_merge_step
 
 
@@ -109,6 +113,71 @@ class SelectiveMergeTests(unittest.TestCase):
         self.assertIsNone(self.journal.read(7, 5))
         self.assertEqual(self.writes, [])
         self.assertEqual(self.step(), "merged")
+
+    def test_executor_distinguishes_errors_before_send_from_lost_write_response(self):
+        for failure in ("final-evidence", "pr-read", "squash-response"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "selective.sqlite"
+                journal = SelectiveMergeJournal(path)
+                self.writes.clear()
+                self.observation.pop("merged", None)
+                project = {"repository_id": 7, "selective_request_path": "fixture",
+                           "owner": "example", "repository": "repo",
+                           "project_owner": "example", "project_number": 1}
+                staged = {"manifest": self.manifest, "pr": 5, "policy": {"app_id": 9}, "run_id": 12, "job_id": 11}
+                pr = {"number": 5, "state": "open", "draft": False, "node_id": "fixture-node",
+                      "base": {"ref": "main", "sha": self.manifest["main"], "repo": {"id": 7}},
+                      "head": {"sha": self.manifest["candidate"], "repo": {"id": 7}}}
+                active_failure = failure
+                observations = []
+
+                def observe(*_args, **_kwargs):
+                    observations.append(journal.read(7, 5) is not None)
+                    if observations[-1] and active_failure == "final-evidence":
+                        raise GitHubRequestError("http-5xx")
+                    data = self.read(7, 5)
+                    if data.get("merged"):
+                        data["state"] = "closed"
+                    return data
+
+                def transport(endpoint, _token, *, body=None):
+                    if endpoint == "/repos/example/repo/pulls/5":
+                        self.assertIsNone(body)
+                        if active_failure == "pr-read":
+                            raise GitHubRequestError("http-5xx")
+                        return pr, None
+                    self.assertEqual(endpoint, "/graphql")
+                    self.assertEqual(body["variables"], {"pr": "fixture-node", "head": self.manifest["candidate"]})
+                    self.squash(7, 5, self.manifest["candidate"])
+                    if active_failure == "squash-response":
+                        raise GitHubRequestError("timeout")
+                    return {"data": {"mergePullRequest": {"pullRequest": {"merged": True}}}}, None
+
+                proof = {"kind": "verified", **{k: self.observation[k] for k in (
+                    "test_commit", "test_tree", "test_parents", "tested_revision_verified", "checks"
+                )}}
+                def run():
+                    return run_prepared_promotion(transport, "fixture", project,
+                                                  project_token="fixture", journal_path=path)
+
+                with patch("selective_promotion_executor.read_private_file",
+                           return_value=json.dumps(staged).encode()), patch(
+                    "selective_promotion_executor.observe_candidate", side_effect=observe
+                ), patch("selective_promotion_flow.verify_candidate_ci", return_value=proof):
+                    sent = failure == "squash-response"
+                    self.assertEqual(run(), "unknown" if sent else "failed")
+                    self.assertEqual(len(self.writes), int(sent))
+                    if sent:
+                        self.assertIsNone(journal.read(7, 5)[1])
+                    else:
+                        self.assertIsNone(journal.read(7, 5))
+                    active_failure = None
+                    observations.clear()
+                    journal = SelectiveMergeJournal(path)
+                    self.assertEqual(run(), "merged")
+                    self.assertEqual(observations[0], sent)
+                    self.assertEqual(len(self.writes), 1)
+                    self.assertEqual(journal.read(7, 5)[1], "1" * 40)
 
     def test_lost_response_after_squash_recovers_on_restart(self):
         def lost(*args):
