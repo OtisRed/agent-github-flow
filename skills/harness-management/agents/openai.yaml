@@ -1,0 +1,4 @@
+interface:
+  display_name: "Harness Management"
+  short_description: "Audit and improve lightweight agent harnesses"
+  default_prompt: "Audit this harness and recommend the smallest useful improvement."

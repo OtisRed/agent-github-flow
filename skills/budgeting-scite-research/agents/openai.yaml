@@ -1,0 +1,4 @@
+interface:
+  display_name: "Budgeted Scientific Evidence"
+  short_description: "Protect Scite and Consensus research quotas"
+  default_prompt: "Use $budgeting-scite-research to plan this scientific evidence search within strict Scite and Consensus request budgets."

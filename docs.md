@@ -31,3 +31,4 @@
 - [Serena w Codexie na Windows](docs/serena.md) — wspólna instalacja i potwierdzanie projektu.
 
 - [Katalog współdzielonych agentów](agents/README.md) — źródła profili i lokalizacja w Windows.
+- [Katalog współdzielonych skilli](skills/README.md) — źródło wydań, instalacja oraz prywatne dodatki.
