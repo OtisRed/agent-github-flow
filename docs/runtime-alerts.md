@@ -1,5 +1,15 @@
 # Alerty operacyjne
 
+## Diagnostyka v2
+
+Na tym samym gnieździe można włączyć po stronie nadawcy drugi komunikat po odbiorze numeru z v1. Odbiornik zachowuje limit 256 bajtów dla v1 i dopuszcza 512 dla v2. Uprawnienie UID musi obejmować podany kind. Numer musi być zapisany przez v1 w tym samym repozytorium i dla tego samego rodzaju alarmu. AGF sprawdza oznaczenie i stan zgłoszenia przed komentarzem. Nie tworzy zgłoszenia ani go nie zamyka przez v2.
+
+Pola obowiązkowe to version 2, kind (shopping-publication, focus-write lub followup-write), issue, incident (32 małe znaki hex), reason z listy dla usługi i failures. Opcjonalne pola to reportAgeSeconds, lastSuccess w milisekundach UNIX i release (40 małych znaków hex). Poprawa ma reason ok i failures 0. Nadawca zachowuje ten sam identyfikator od alarmu do poprawy. Nie wysyła tekstu zadań.
+
+SQLite rezerwuje po jednym wpisie dla alarmu i poprawy. Odpowiedzi recorded, duplicate i closed potwierdzają obsługę. Po utracie odpowiedzi GitHub kontroler szuka znacznika w komentarzach. Gdy nie potwierdzi zapisu, zwraca pending i wymaga wyjaśnienia przed ponownym zapisem. Nie kasuj rezerwacji przy niepewnym wyniku. Najpierw uruchom odbiornik, potem pilotaż Zakupów. Wyłączenie dodatkowego komunikatu pozostawia v1.
+
+## Alarm podstawowy
+
 Opcjonalna usługa na Linuksie przyjmuje przez gniazdo Unix jeden wiersz JSON zakończony znakiem nowej linii, np. `{"kind":"replication-lag"}`. Uwierzytelnia proces na podstawie UID zweryfikowanego przez jądro.
 
 | Odpowiedź | Znaczenie i następny krok |
