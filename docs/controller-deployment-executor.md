@@ -18,6 +18,22 @@ Nie ponawiaj wdrożenia z powodu utraconej odpowiedzi. Błąd zapisu stanu,
 nieudane wdrożenie i utrata odpowiedzi na `status` nie korzystają z tego wyjątku.
 Aktywacja poprawki wymaga wydania niezależnego wykonawcy z poprawioną obsługą odpowiedzi w [module uruchomieniowym](../src/agf/deployment/release_runtime.py).
 
+## Stały profil PostgreSQL
+
+Podczas kontrolowanego przełączenia operator może włączyć zachowywanie
+profilu przez wykonawcę. W chronionym pliku roota
+`/etc/agf-controller-executor-postgres.json` zapisuje
+`{"profile":"/etc/agent-github-flow-mvp/postgres-release.json"}`. Plik
+tworzy po zweryfikowaniu migracji i przed odblokowaniem wykonawcy. Obecność
+poświadczeń sama nie zmienia trybu. Wykonawca przypina ten sam profil
+przy wdrożeniu i przy powrocie do wcześniejszego SHA. Przed zastosowaniem
+tego trybu oba wydania muszą obsługiwać profil PostgreSQL, a interpreter
+kontrolera musi mieć zainstalowany Psycopg 3.
+
+Po operacyjnym powrocie do SQLite usuń selektor przed przywróceniem
+standardowego przypięcia i ponownym uruchomieniem wykonawcy. Potwierdź
+pełną tożsamość procesu oraz status bieżącego zlecenia.
+
 ## Jednorazowa aktywacja po odbiorze
 
 1. Wybierz zrecenzowaną wersję zawierającą wersjonowanego wykonawcę i wspólny
