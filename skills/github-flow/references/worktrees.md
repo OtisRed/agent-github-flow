@@ -2,9 +2,30 @@
 
 Use the primary checkout's ignored .worktrees/ and .tmp/ in every repository. Keep legacy locations until their owners migrate. Never nest or move an active checkout.
 
+## Prepare each primary checkout
+
+Read local instructions and check the origin and local remote-tracking refs.
+From the primary checkout run the installed task.py as below, substituting
+the verified owner/repository. Review the plan before applying per project.
+
+```powershell
+python -B $task project owner/repository
+python -B $task project owner/repository --apply
+```
+
+The plan checks local origin, cached main and smoke refs and reserved paths.
+Apply only prepares ignored local directories and missing Git excludes.
+A clean plan does not establish branch freshness or authorize cleanup.
+For VSone use its agent:worktree and local release procedure instead.
+Check other local adapters explicitly. Never infer ownership of legacy
+worktrees, including those for existing chats. Keep persistent deployments,
+databases and recordings outside task scratch. Only queue a registered
+release after checking its environment and all release conditions below.
+Server reporting and archive evidence policies are separate opt-ins.
+
 ## One entry point
 
-Run the trusted installed github-flow skill's `scripts/task.py` with Python 3.12+, Git and authenticated gh. Set `$task` to that absolute script path. During the AGF pilot use the reviewed smoke version. Run from the primary checkout. Use this same command across repositories when adopting the lifecycle. Check origin, local instructions and host ownership first. Do not start a parallel lifecycle beside a mandatory project adapter.
+Run the trusted installed github-flow skill's `scripts/task.py` with Python 3.12+, Git and authenticated gh. Set `$task` to that absolute script path. Run from the primary checkout. Use this same command across repositories when adopting the lifecycle. Check origin, local instructions and host ownership first. Do not start a parallel lifecycle beside a mandatory project adapter.
 
 ```powershell
 python -B $task start 123-fix
