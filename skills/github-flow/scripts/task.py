@@ -68,7 +68,7 @@ def plain(path):
     return path
 
 
-def project_plan(expected, apply=False):
+def project_plan(expected, apply=False, *, prepare_agf=False):
     """Prepare local paths only. Never infer ownership from existing worktrees."""
     entries = list(trees())
     root = Path(entries[0]["worktree"]).resolve()
@@ -76,8 +76,9 @@ def project_plan(expected, apply=False):
     require(repository() == expected, "different origin")
     for branch in ("main", "smoke"):
         ref("remotes/origin/" + branch)
-    adapter = expected.lower() == "otisred/vsonenote-plugin" or (
-        (root / "scripts/agent-worktree.mjs").is_file())
+    vsone = expected.lower() == PROJECTS[VSONE_ID].lower()
+    require(not prepare_agf or vsone, "--prepare-agf is only for VSone registration")
+    adapter = not prepare_agf and (vsone or (root / "scripts/agent-worktree.mjs").is_file())
     result = dict(repository=expected, worktrees=len(entries),
                   route="agent:worktree" if adapter else "task", pending=[])
     if adapter:
@@ -95,7 +96,7 @@ def project_plan(expected, apply=False):
             result["pending"].append(name)
     if apply and result["pending"]:
         ensure_ignored(root)
-        return project_plan(expected)
+        return project_plan(expected, prepare_agf=prepare_agf)
     return result
 
 
@@ -954,6 +955,8 @@ def main():
     commands.add_parser("queue-status")
     project = commands.add_parser("project")
     project.add_argument("repository")
+    project.add_argument("--prepare-agf", action="store_true",
+                         help="prepare local directories for VSone Windows registration")
     project.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     if os.name == "nt" and (args.action in ("retry", "queue-status") or getattr(args, "queue", False)):
@@ -969,7 +972,7 @@ def main():
         pilot_root()
         return
     if args.action == "project":
-        print(json.dumps(project_plan(args.repository, args.apply)))
+        print(json.dumps(project_plan(args.repository, args.apply, prepare_agf=args.prepare_agf)))
         return
     if args.action in ("retry", "prepare", "watch-once", "poll-ready"):
         os.environ.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1", GCM_INTERACTIVE="Never")
