@@ -61,6 +61,10 @@ export function inspectPr({ repository, pr, issue = null, expectedSha = null }, 
   return report;
 }
 
+export function parseIdentifier(value) {
+  return /^\d+$/.test(value) ? Number(value) : Number.NaN;
+}
+
 function main(args) {
   const options = { repository: null, pr: null, issue: null, expectedSha: null };
   const seen = new Set();
@@ -69,8 +73,7 @@ function main(args) {
     if (!['--repository', '--pr', '--issue', '--expected-sha'].includes(key) || seen.has(key) || !args[i + 1] || args[i + 1].startsWith('--')) { process.stderr.write('Usage: node pr-evidence.mjs --repository OWNER/REPO --pr N [--issue N] [--expected-sha SHA]\n'); process.exitCode = 2; return; }
     seen.add(key); const value = args[++i];
     if (key === '--repository') options.repository = value;
-    if (key === '--pr') options.pr = /^\d+$/.test(value) ? Number(value) : NaN;
-    if (key === '--issue') options.issue = /^\d+$/.test(value) ? Number(value) : NaN;
+    if (key === '--pr' || key === '--issue') options[key.slice(2)] = parseIdentifier(value);
     if (key === '--expected-sha') options.expectedSha = value;
   }
   const report = inspectPr(options);
