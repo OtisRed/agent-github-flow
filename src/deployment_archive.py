@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 from deployment_attestation import attest
-from deployment_source import branch_head, deployment_checks, verify_head_and_ci
+from deployment_source import branch_head, deployment_checks, deployment_token_purpose, verify_head_and_ci
 from deployment_state import DeploymentState, _request
 from mvp_credentials import AppToken, read_private_file
 from mvp_github import request as github_request
@@ -83,8 +83,10 @@ def main():
     if recovery and (message['purpose'] != 'recovery' or message['ref'] != 'smoke'):
         raise ValueError('Invalid source recovery purpose')
     candidate = json.loads(_request(message['request']))
+    project = next((p for p in config['projects'] if p.get('repository_id') == candidate['repository_id']), {})
+    purpose = deployment_token_purpose(project)
     token = AppToken(config['app_id'], config['installation_id'], candidate['repository_id'],
-                     read_private_file(config['app_key_path']), purpose='deployment')
+                     read_private_file(config['app_key_path']), purpose=purpose)
     fetch_archive(config, candidate, message['ref'], token(), DeploymentState(config['deployment_state_path']), sys.stdout.buffer, recovery=recovery)
 
 

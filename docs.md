@@ -1,5 +1,7 @@
 # Mapa dokumentacji
 
+- [Historyczna promocja przed rejestrem wdrożeń](docs/deployment-historical.md) — jawne, wąskie rozliczenie rzeczywistej historii bez odtwarzania potwierdzenia.
+
 - [Retencja wydań aplikacji](docs/release-retention.md) — wspólna reguła i uruchamianie po potwierdzonym wdrożeniu.
 
 - [Admission PR na Mikrusie](docs/pr-admission.md) — check, testy, automatyczne scalanie i powrót.
