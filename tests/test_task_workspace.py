@@ -349,6 +349,7 @@ class Workspace(unittest.TestCase):
         os.chdir(self.root)
         runner.ensure_ignored(self.root)
         runner.repository = lambda: runner.PILOT
+        runner.extra_roots = lambda: {}
         self.row = dict(number=42, state="open", labels=[dict(name=runner.LABEL)],
                         url=f"https://api.github.com/repos/{runner.PILOT}/issues/42")
         self.grant = dict(id=9, actor=dict(id=runner.OWNER_ID), event="labeled",
@@ -428,7 +429,7 @@ class Workspace(unittest.TestCase):
     def test_automatic_capacity_fresh_claim_and_expiry(self):
         r = self.label_fixture()
         grants = {41: 141, 42: 142, 43: 143, 44: 144}
-        r.ready_snapshot = lambda: grants
+        r.ready_snapshot = lambda: {r.AGF_ID: grants}
         r.poll_ready()
         first, second, third, fourth = [r.Task(f"{n}-ready-{i}") for n, i in grants.items()]
         self.assertFalse(fourth.record.exists())
@@ -449,7 +450,7 @@ class Workspace(unittest.TestCase):
         r.ready_snapshot = lambda: {}
         r.poll_ready()
         self.assertEqual(self.reads, [])
-        r.ready_snapshot = lambda: {41: 141}
+        r.ready_snapshot = lambda: {r.AGF_ID: {41: 141}}
         r.poll_ready()
         task = r.Task("41-ready-141")
         r.ready_snapshot = lambda: {}
@@ -460,6 +461,72 @@ class Workspace(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "dirty"):
             r.expire_ready(task, task.read()["prepared_at"] + 86401)
         self.assertEqual(file.read_text(), "keep")
+
+    def test_fleet_budget_and_bad_config(self):
+        from unittest.mock import patch
+        r = self.label_fixture()
+        roots = {i: self.root.parent / str(i) for i in (101, 102)}
+        for path in roots.values():
+            path.mkdir()
+        r.extra_roots = lambda: roots
+        counts = {self.root: 3, roots[101]: 3, roots[102]: 1}
+        ready = dict(state="active", reservation=dict(state="ready"))
+        with patch.object(r, "pilot_root"), patch.object(r, "records",
+                side_effect=lambda root: [ready] * counts[root]), patch.object(
+                    r, "reconcile_ready", return_value=[]) as reconcile:
+            self.assertEqual(r.reconcile_projects(self.root, {}, 0), [])
+            self.assertEqual(reconcile.call_args.args[-1], 1)
+        with patch.object(r, "extra_roots", side_effect=ValueError("invalid")):
+            self.assertEqual(r.reconcile_projects(self.root, {}, 0), ["config/ValueError"])
+
+    def test_separate_roots_and_handoffs(self):
+        r = self.label_fixture()
+        other = self.root.parent / "other"
+        self.git("clone", "--branch", "main", str(self.root.parent / "remote"), str(other))
+        os.chdir(other)
+        r.ensure_ignored(other)
+        os.chdir(self.root)
+        second = 1444254170
+        r.extra_roots = lambda: {second: other}
+        r.repository = lambda: r.PILOT if Path.cwd() == self.root else r.PROJECTS[second]
+        rows = [[r.AGF_ID, 41, 141], [second, 41, 241]]
+        r.ready_snapshot = lambda: r.split_snapshot(rows)
+        r.poll_ready()
+        self.assertEqual(len(list(r.records(self.root))), 1)
+        self.assertEqual(len(list(r.records(other))), 1)
+        self.assertTrue(r.Task("41-ready-141").record.exists())
+        os.chdir(other)
+        task = r.Task("41-ready-241")
+        self.assertEqual(task.read()["grant"], 241)
+        rows.pop()
+        with self.assertRaisesRegex(ValueError, "changed handoff"):
+            r.claim(task, "owner")
+        with self.assertRaises(ValueError):
+            r.pilot_root()
+        with self.assertRaises(ValueError):
+            r.split_snapshot(rows * 2)
+
+    def test_missing_root_and_legacy_checkout(self):
+        r = self.label_fixture()
+        r.extra_roots = lambda: {1444254170: self.root.parent / "missing"}
+        self.git("worktree", "add", "-b", "codex/legacy-43", "../legacy")
+        r.ready_snapshot = lambda: {r.AGF_ID: {43: 143, 44: 144}}
+        with self.assertRaisesRegex(ValueError, "blocked"):
+            r.poll_ready()
+        self.assertFalse(r.Task("43-ready-143").record.exists())
+        self.assertTrue(r.Task("44-ready-144").record.exists())
+
+    def test_protect_occupied_checkout(self):
+        r = self.label_fixture()
+        self.git("commit", "--allow-empty", "-m", "ahead")
+        self.git("push", "origin", "HEAD:main")
+        self.git("switch", "--detach")
+        self.git("branch", "-f", "main", "HEAD~1")
+        self.git("switch", "main")
+        head = self.git("rev-parse", "HEAD")
+        with self.assertRaisesRegex(ValueError, "occupied"):
+            r.sync(protect_occupied=True)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
 
     def test_independent_worker(self):
         spec = importlib.util.spec_from_file_location("runner", SCRIPT)

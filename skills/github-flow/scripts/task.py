@@ -35,7 +35,7 @@ def trees():
         yield dict(line.partition(" ")[::2] for line in record.split("\0"))
 
 
-def sync():
+def sync(*, protect_occupied=False):
     git("fetch", "origin", "main", "smoke")
     targets = {b: ref("remotes/origin/" + b) for b in ("main", "smoke")}
     for b, sha in targets.items():
@@ -49,6 +49,7 @@ def sync():
         require(git("merge-base", old, sha) == old, b + " diverged or ahead")
         occupied = [t["worktree"] for t in trees() if t.get("branch") == name]
         if occupied:
+            require(not protect_occupied, "update occupied ref separately")
             path, = occupied
             require(not git("status", "--porcelain", cwd=path)
                     and git("symbolic-ref", "HEAD", cwd=path) == name
@@ -146,7 +147,7 @@ class Task:
     def start(self, managed, owner=None, *, grant=None):
         require(owner or not self.record.with_suffix(".request").exists(), "pending request")
         require(not self.record.exists() and not self.temp.exists(), "task exists")
-        sha = sync()
+        sha = sync(protect_occupied=grant is not None and current_project() != AGF_ID)
         path = (Path.home() / ".codex" / "worktrees" / self.key / self.root.name
                 if managed else self.root / ".worktrees" / self.key)
         require(not plain(path).exists(), "destination exists")
@@ -174,10 +175,28 @@ class Task:
         return data
 
 
-def pilot_root():
+AGF_ID = 1441717950
+PROJECTS = {AGF_ID: "OtisRed/agent-github-flow", 1444254170: "OtisRed/autotranskrypcja"}
+
+
+def extra_roots():
+    config = plain(Path.home() / ".agf-workspaces.json")
+    if not config.exists():
+        return {}
+    raw = json.loads(config.read_text(encoding="utf-8-sig"))
+    require(isinstance(raw, dict) and set(raw) <= {str(k) for k in PROJECTS if k != AGF_ID},
+            "unknown workspace project")
+    require(all(isinstance(v, str) and Path(v).is_absolute() for v in raw.values()),
+            "expected absolute workspace paths")
+    return {int(k): Path(v) for k, v in raw.items()}
+
+
+def pilot_root(project=AGF_ID):
     root = Path(next(trees())["worktree"]).resolve()
     require(Path.cwd().resolve() == root, "run from primary checkout")
-    require(repository().lower() == "otisred/agent-github-flow", "AGF pilot only")
+    require(repository().lower() == PROJECTS[project].lower(), "unexpected workspace origin")
+    if project != AGF_ID:
+        require(extra_roots().get(project) == root, "unregistered primary")
     for folder in (".worktrees", ".tmp"):
         require(plain(root / folder).is_dir() and not git("ls-files", "--", folder),
                 "prepare ignored project directories first")
@@ -254,9 +273,9 @@ def verify_request(number, event):
             "workspace request changed")
 
 
-READY_SQL = """SELECT w.issue_number, w.comment_id
+READY_SQL = """SELECT w.repository_id, w.issue_number, w.comment_id
     FROM workspace_ready w JOIN issues i USING(repository_id, issue_number)
-    WHERE w.repository_id=1441717950 AND i.generation=w.generation
+    WHERE w.repository_id IN (1441717950,1444254170) AND i.generation=w.generation
       AND i.completed_generation=w.generation AND i.comment_id=w.comment_id
       AND i.blocked_generation<w.generation AND i.uncertain_since IS NULL
       AND i.error_code IS NULL ORDER BY w.comment_id"""
@@ -271,12 +290,38 @@ def ready_snapshot():
         ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
          "-o", "ConnectTimeout=10", "mikrus", "runuser -u agent-flow -- python3 -I -B -"],
         input=program, encoding="utf8", timeout=30)
-    rows = json.loads(raw)
-    require(isinstance(rows, list) and all(
-        isinstance(pair, list) and len(pair) == 2 and
-        all(type(n) is int and 0 < n < 2**63 for n in pair) for pair in rows)
-        and len(dict(rows)) == len(rows), "invalid ready snapshot")
-    return dict(rows)
+    return split_snapshot(json.loads(raw))
+
+
+def split_snapshot(rows):
+    require(isinstance(rows, list), "invalid ready snapshot")
+    groups = {}
+    for row in rows:
+        require(isinstance(row, list) and len(row) == 3
+                and all(type(n) is int and 0 < n < 2**63 for n in row)
+                and row[0] in PROJECTS, "invalid ready row")
+        project, number, event = row
+        group = groups.setdefault(project, {})
+        require(number not in group, "duplicate ready handoff")
+        group[number] = event
+    return groups
+
+
+def current_project():
+    name = repository().lower()
+    matches = [pid for pid, slug in PROJECTS.items() if slug.lower() == name]
+    require(len(matches) == 1, "unknown workspace origin")
+    return matches[0]
+
+
+def legacy_checkout(number):
+    pattern = re.compile(rf"(?<![0-9]){number}(?![0-9])")
+    for tree in list(trees())[1:]:
+        path = Path(tree["worktree"])
+        label = path.parent.name if path.parent.parent.name == "worktrees" else path.name
+        if pattern.search(tree.get("branch", "")) or pattern.search(label):
+            return True
+    return False
 
 
 def records(root):
@@ -290,7 +335,7 @@ def waiting(data):
 
 def vacant(root, number):
     rows = list(records(root))
-    return (sum(map(waiting, rows)) < 3
+    return (sum(map(waiting, rows)) < 3 and not legacy_checkout(number)
             and not any(d.get("issue") == number and d["state"] != "complete" for d in rows)
             and not any((root / ".worktrees").glob(f"{number}-*.request"))
             and not (root / ".worktrees" / f"{number}.request").exists())
@@ -318,7 +363,7 @@ def expire_ready(task, now):
     write(task.record, data)
 
 
-def reconcile_ready(root, snapshot, now):
+def reconcile_ready(root, snapshot, now, project=AGF_ID, capacity=3):
     blocked = []
     for data in list(records(root)):
         if (waiting(data) and "-ready-" in data["key"]
@@ -330,13 +375,50 @@ def reconcile_ready(root, snapshot, now):
             except (ValueError, OSError, subprocess.SubprocessError):
                 blocked.append(task.key)
     for number, event in snapshot.items():
+        if capacity <= 0:
+            break
         key = f"{number}-ready-{event}"
         task = Task(key)
         with exclusive(task):
             if task.record.exists() or not vacant(root, number):
                 continue
-            require(ready_snapshot().get(number) == event, "changed handoff")
+            require(ready_snapshot().get(project, {}).get(number) == event, "changed handoff")
             task.start(False, grant=event)
+            capacity -= 1
+    return blocked
+
+
+def reconcile_projects(primary, snapshot, now):
+    blocked = []
+    roots = {AGF_ID: primary}
+    remaining = 8
+    try:
+        roots.update(extra_roots())
+    except (ValueError, OSError) as error:
+        blocked.append(f"config/{type(error).__name__}")
+        remaining -= 3 * (len(PROJECTS) - 1)
+    validated = {}
+    for project, root in roots.items():
+        try:
+            with contextlib.chdir(plain(root)):
+                pilot_root(project)
+                remaining -= sum(map(waiting, records(root)))
+                validated[project] = root
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+            blocked.append(f"{project}/{type(error).__name__}")
+            remaining -= 3
+    for project, root in validated.items():
+        try:
+            with contextlib.chdir(plain(root)):
+                pilot_root(project)
+                existing = sum(map(waiting, records(root)))
+                failures = reconcile_ready(root, snapshot.get(project, {}), now,
+                                           project, max(0, remaining))
+                blocked.extend(f"{project}/{key}" for key in failures)
+                remaining += existing - sum(map(waiting, records(root)))
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+            blocked.append(f"{project}/{type(error).__name__}")
+            remaining -= 3
     return blocked
 
 
@@ -346,9 +428,9 @@ def poll_ready():
     result = dict(at=datetime.now().astimezone().isoformat(), stage="snapshot")
     try:
         snapshot = ready_snapshot()
-        result.update(stage="reconcile", count=len(snapshot))
-        result["blocked"] = reconcile_ready(root, snapshot, datetime.now().timestamp())
-        require(not result["blocked"], "inspect expired workspaces")
+        result.update(stage="reconcile", count=sum(map(len, snapshot.values())))
+        result["blocked"] = reconcile_projects(root, snapshot, datetime.now().timestamp())
+        require(not result["blocked"], "inspect blocked workspace projects")
         result["stage"] = "ok"
     except Exception as error:
         result["error"] = type(error).__name__
@@ -402,8 +484,8 @@ def claim(task, owner):
     path = checkout(task, data, data["base"])
     require(path is not None, "missing workspace")
     if task.key == f"{data['issue']}-ready-{data['grant']}":
-        require(ready_snapshot().get(data["issue"]) == data["grant"], "changed handoff")
-    sha = sync()
+        require(ready_snapshot().get(current_project(), {}).get(data["issue"]) == data["grant"], "changed handoff")
+    sha = sync(protect_occupied=current_project() != AGF_ID)
     if sha != data["base"]:
         require(waiting(data) and git("merge-base", data["base"], sha) == data["base"],
                 "inspect stale workspace")
@@ -860,7 +942,7 @@ def main():
         os.environ.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1", GCM_INTERACTIVE="Never")
         return {"retry": retry, "prepare": prepare, "watch-once": watch_once, "poll-ready": poll_ready}[args.action]()
     if args.action in ("request", "release", "claim"):
-        pilot_root()
+        pilot_root(AGF_ID if args.action == "request" else current_project())
     task = Task(args.key)
     if args.action == "start":
         ensure_ignored(task.root)
