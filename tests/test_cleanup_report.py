@@ -100,7 +100,8 @@ class Diagnostics(unittest.TestCase):
             with patch.object(sys, "argv", ["report", "--publish"]), \
                     patch("agf.controller.service._load", return_value=configured), \
                     patch.object(report, "read_private_file", return_value=b"synthetic"), \
-                    patch.object(report, "scan", return_value=first), \
+                    patch.object(report, "AppToken", return_value=lambda: "synthetic"), \
+                    patch.object(report, "scan_progress", return_value=dict(first, reason="read-budget")), \
                     patch.object(report, "publish") as publish_report, redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(report.ReadBudgetExceeded, "alert state preserved"):
                     report.main()
