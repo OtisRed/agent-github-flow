@@ -527,7 +527,7 @@ class Store(journal.Journal):
                 raise ValueError("Invalid generation or uncertain write")
             if self.scheduled and repository_id in (
                 1177770130, 1389497586, 1441717950, 1444254170,
-                1445437304, 1450293166, 1462623765, 1465201818,
+                1445437304, 1450293166, 1462623765, 1465201818, 1519280514,
             ):
                 if workspace_ready and comment_id and not recheck:
                     db.execute("INSERT OR REPLACE INTO workspace_ready VALUES (?, ?, ?, ?)",
