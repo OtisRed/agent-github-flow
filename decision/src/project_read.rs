@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as V, json};
 use std::collections::HashSet;
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::LazyLock;
 use url::Url;
 
@@ -184,19 +184,30 @@ fn send_control(out: &mut impl Write, value: V) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn read_broker(mut input: impl Read, mut output: impl Write) -> Result<()> {
-    let request = read_frame(&mut input, 8192)?;
+pub(super) fn read_broker(input: impl Read, mut output: impl Write, persistent: bool) -> Result<()> {
+    let mut input = BufReader::new(input);
+    if !persistent {
+        return broker_turn(&mut input, &mut output);
+    }
+    while !input.fill_buf()?.is_empty() {
+        broker_turn(&mut input, &mut output)?;
+    }
+    Ok(())
+}
+
+fn broker_turn(input: &mut impl Read, output: &mut impl Write) -> Result<()> {
+    let request = read_frame(input, 8192)?;
     let StrictJson(request) = serde_json::from_slice(&request)?;
     let mut remaining = LIMIT as usize;
     let result = select_inventory(&request, |after| {
-        send_control(&mut output, json!({"after":after}))?;
-        let link = String::from_utf8(read_frame(&mut input, 131072)?)?;
-        let raw = read_frame(&mut input, 8_000_000.min(remaining))?;
+        send_control(output, json!({"after":after}))?;
+        let link = String::from_utf8(read_frame(input, 131072)?)?;
+        let raw = read_frame(input, 8_000_000.min(remaining))?;
         remaining -= raw.len();
         let StrictJson(body) = serde_json::from_slice(&raw)?;
         Ok((body, link))
     })?;
-    send_control(&mut output, json!({"result":result}))
+    send_control(output, json!({"result":result}))
 }
 
 // Projects responses must not let one JSON member shadow another.

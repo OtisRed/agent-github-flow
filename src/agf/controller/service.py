@@ -369,8 +369,10 @@ def run(config, *, postgres_controller=None):
             if repository_id in selected_direct:
                 integration = {} if postgres_controller is None else {
                     "postgres": postgres_controller.store, "test_binary": postgres_controller.binary,
-                    "project_reader": postgres_controller.reader_for(repository_id),
                 }
+                if postgres_controller is not None and (reader := postgres_controller.reader_for(repository_id)) is not None:
+                    integration.update(project_reader=reader,
+                                       project_reader_persistent=postgres_controller.project_reader_persistent)
                 if endpoint is not None:
                     integration.update(test_transport=endpoint.transport, test_api_port=endpoint.port)
                 children[repository_id] = direct.Direct(state, fd, project, token, pr_flow_token,

@@ -101,7 +101,8 @@ def _release_startup_pages():
 
 
 class Direct:
-    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=(), postgres=None, test_transport=None, test_api_port=None, test_binary=None, project_reader=None):
+    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=(), postgres=None, test_transport=None, test_api_port=None, test_binary=None,
+                 project_reader=None, project_reader_persistent=False):
         if postgres is None and (test_api_port is not None or test_binary is not None):
             raise ValueError("Only PostgreSQL can select another worker entry point")
         if postgres is not None and postgres.release and test_api_port is not None:
@@ -113,7 +114,8 @@ class Direct:
         self.app, self.pr = app, pr
         self.offset = 0
         self.gate = Gate(state, lock, project, project_token, postgres=postgres,
-                         test_transport=test_transport, project_reader=project_reader)
+                         test_transport=test_transport, project_reader=project_reader,
+                         project_reader_persistent=project_reader_persistent)
         self.number = None
         setup = {k:project[k] for k in FIELDS if k in project}
         self.channel = threading.Lock()
@@ -158,12 +160,14 @@ class Direct:
         with self.channel:
             self.closed = True
             self.pipe.close()
-        self.gate.pool.conn.close()
         try:
-            self.child.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            self.child.kill()
-            self.child.wait(timeout=3)
+            self.gate.close()
+        finally:
+            try:
+                self.child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.child.kill()
+                self.child.wait(timeout=3)
 
     def read(self, n):
         data = bytearray()
