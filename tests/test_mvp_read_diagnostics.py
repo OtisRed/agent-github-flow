@@ -33,6 +33,18 @@ class ReadDiagnosticsTests(unittest.TestCase):
                 self.assertNotIn('secret', line)
                 self.assertNotIn('synthetic-token', line)
 
+    @patch('mvp_github.build_opener')
+    def test_transport_preserves_numeric_retry_after_on_server_error(self, build):
+        for value, expected in (('27', 27), ('invalid', None)):
+            with self.subTest(value=value):
+                build.return_value.open.side_effect = HTTPError(
+                    'https://example.invalid/', 503, 'unavailable', {'Retry-After': value}, None,
+                )
+                with self.assertRaises(GitHubRequestError) as observed:
+                    request('/test', 'synthetic-token')
+                self.assertEqual(observed.exception.category, 'http-5xx')
+                self.assertEqual(observed.exception.retry_seconds, expected)
+
     def test_similar_or_extra_exception_data_is_not_disclosed(self):
         class UntrustedValue:
             def __eq__(self, _other):
