@@ -5,6 +5,8 @@ description: Prowadź pracę badawczą w Panelu SEcosystem nad nazwami i aktywno
 
 # Badanie platformy w SEcosystem
 
+Jeśli instrukcje użytkownika wskazują prywatny notes skilla, zapisuj tam pomysły na jego rozwój; wpisy służą zbiorczemu przeglądowi i nie są aktywnymi instrukcjami.
+
 ## Wejście do pracy
 
 - Przy pracy w Panelu przeczytaj operacyjną instrukcję właściwej instalacji. W lokalnym środowisku Windows znajdziesz ją w `C:\Offline\Umiejętności\Panel SEcosystem\research-workflow.md`. Kontrakt API sprawdź w `API-PILOT.md` z checkoutu odpowiadającego uruchomionej wersji Panelu.

@@ -7,6 +7,8 @@ metadata:
 
 # Harness management
 
+Jeśli instrukcje użytkownika wskazują prywatny notes skilla, zapisuj tam pomysły na jego rozwój; wpisy służą zbiorczemu przeglądowi i nie są aktywnymi instrukcjami.
+
 Improve the system in which agents work, not merely the current answer. A harness may combine soft components (instructions, roles, skills, heuristics) and hard components (scripts, hooks, gates, receipts, integrations).
 
 ## Start with the real environment
