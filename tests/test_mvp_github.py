@@ -496,6 +496,49 @@ class GitHubTests(unittest.TestCase):
         self.github.transport = paginated
         self.assertEqual([c["id"] for c in self.github.read(20, 7)["comments"]], [1, 2])
 
+    def test_incomplete_second_snapshot_defers_write_until_restart_reads_all_pages(self):
+        import tempfile
+        from mvp_store import Store
+        from mvp_worker import process_one
+
+        self.transport.status = "review"
+        second_pages = 0
+        writes = []
+        clock = 1000
+
+        def transport(path, token, *, body=None):
+            nonlocal second_pages
+            if "/issues/7/comments?" in path:
+                if path.endswith("&page=1"):
+                    return [], '<https://api.github.com/repos/Owner/Project/issues/7/comments?page=2>; rel="next"'
+                self.assertTrue(path.endswith("&page=2"))
+                second_pages += 1
+                return ({"incomplete": True} if second_pages == 2 else []), None
+            if body and body.get("query") == STATUS_MUTATION:
+                writes.append(body)
+                self.transport.status = "needs-design"
+            return self.transport(path, token, body=body)
+
+        self.github.transport = transport
+        options = dict(enrolled_at="2026-11-01T00:00:00Z", trusted_authors=frozenset({1}))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "flow.sqlite"
+            store = Store(path, clock=lambda: clock)
+            store.initialize()
+            store.enqueue(20, 7)
+            failure = process_one(store, self.github, **options)
+            self.assertEqual(failure["kind"], "read-failed")
+            self.assertEqual(failure["stage"], "verify-snapshot")
+            self.assertEqual(writes, [])
+            self.assertIsNone(store.get(20, 7)["uncertain_since"])
+            restarted = Store(path, clock=lambda: clock)
+            self.assertEqual(process_one(restarted, self.github, **options)["kind"], "idle")
+            clock += 61
+            self.assertEqual(process_one(restarted, self.github, **options)["kind"], "completed")
+            self.assertEqual(process_one(restarted, self.github, **options)["kind"], "idle")
+            self.assertEqual(len(writes), 1)
+            self.assertEqual(second_pages, 5)
+
     def test_reconciliation_includes_existing_cards_and_new_issues_only(self):
         self.assertEqual(self.github.reconciliation_candidates("2026-11-01T00:00:00Z"), [7, 8, 11])
 

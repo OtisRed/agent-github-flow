@@ -32,6 +32,35 @@ Poniższe sekcje obejmują również historyczne próby i ręczną ścieżkę pr
 
 ## Prepared selective promotion
 
+Bieżąca procedura operatora AGF:
+
+1. Potwierdź tryb wybiórczy dla AGF i aktualne pełne SHA `main` oraz `smoke`.
+   Wybierz zamknięty cykl w `done`, komplet powiązanych PR oraz wymagane
+   zależności. Sprawdź ich obecność na `smoke` i wcześniejsze promocje w rejestrze.
+2. Przygotuj kandydata na aktualnym `main` przez
+   [narzędzie budowania](../src/selective_promotion_candidate.py). Porównaj
+   jego drzewo z oczekiwanym zakresem. Otwórz PR kandydata do `main` i zachowaj
+   manifest. Zmiana bazy lub kandydata wymaga ponownego sprawdzenia CI.
+3. Potwierdź zielony `verify` kandydata oraz zaufaną definicję workflow, ID
+   przebiegu, ID zadania i pełny SHA checkoutu z logu. Przy zmianie workflow
+   zastosuj opisane poniżej dwa dowody. Sam status zielonego checka nie
+   zastępuje odczytu testowanego commita.
+4. Przekaż kompletne żądanie kontrolerowi zgodnie z kontraktem poniżej.
+   Pozostaw wykonanie standardowemu przebiegowi kontrolera. Jeśli operacja
+   wymaga ręcznego uruchomienia, użyj tej samej ścieżki wykonawcy dla
+   uzgodnionego kandydata, z tymi samymi kontrolami. Przy niejasnym wyniku
+   odczytaj rejestr i stan PR przed ponowieniem.
+5. Odczytaj squash na `main`, potwierdzenie `[FLOW-PROMOTION]` i wynik PR
+   synchronizacji `main → smoke`. Następnie odczytaj wynik wdrożenia i porównaj
+   pełny SHA działającego kontrolera z `origin/main`, korzystając z
+   [instrukcji wykonawcy](controller-deployment-executor.md).
+
+Przykład rzeczywistego cyklu obejmuje [źródłowy PR #625](https://github.com/OtisRed/agent-github-flow/pull/625),
+[promocję #626](https://github.com/OtisRed/agent-github-flow/pull/626) oraz
+[synchronizację #627](https://github.com/OtisRed/agent-github-flow/pull/627).
+W tym cyklu wdrożony proces potwierdził pełny SHA squasha na `main`.
+
+
 The controller uses its existing nightly and quickfix scheduler for this route. An operator stages one
 request in the absolute `selective_request_path` configured for an opted-in repository. The file must be
 owned by the service account, must be a regular file, and must have no group or other permissions.

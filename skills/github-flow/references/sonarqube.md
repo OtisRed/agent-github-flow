@@ -41,7 +41,11 @@ Ubuntu w WSL z Pythonem 3 i modułem `cryptography` oraz Pythona z pip w
 Windows. Inną dystrybucję wskaż przez `-Distribution`. Skrypt pobiera
 przypięty pakiet coverage przez Windows i uruchamia go w WSL.
 
-Skrypt generuje świeży raport Cobertura XML i LCOV. Przerywa przed skanem,
+Skrypt generuje świeży raport Cobertura XML z liniami i gałęziami Pythona
+oraz LCOV dla JavaScriptu. Osobno zbiera pokrycie procesu odbiornika webhooków
+uruchamianego przez testy. Sonar klasyfikuje plik tych testów jako testy.
+Przed porównywaniem raportów sprawdź ten sam zakres i sposób pomiaru.
+W wyniku zapisz liczbę pokrytych i wszystkich linii oraz gałęzi Pythona. Przerywa przed skanem,
 jeśli testy się nie powiodą albo raportu brakuje. Raporty są usuwane po
 zakończeniu. Pomiar lokalny korzysta z testów jednostkowych i pomija próby
 wymagające uprawnień root lub dodatkowego checkoutu integracyjnego.
