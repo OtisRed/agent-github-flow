@@ -439,6 +439,40 @@ def exclusive(task):
         yield
 
 
+def scheduled_python(xml, script):
+    import xml.etree.ElementTree as ET
+    try:
+        job = ET.fromstring(xml)
+    except ET.ParseError as error:
+        raise ValueError("invalid cleanup task XML") from error
+    actions = job.find("{*}Actions")
+    require(actions is not None and len(actions) == 1 and
+            actions[0].tag.split("}")[-1] == "Exec", "expected one cleanup action")
+    action = actions[0]
+    require(action.findtext("{*}Arguments") == f'-I -B "{script}" retry'
+            and Path(action.findtext("{*}WorkingDirectory") or "") == script.parent,
+            "unexpected cleanup script or arguments")
+    exe = Path(action.findtext("{*}Command") or "")
+    require(exe.is_absolute() and exe.name.lower() == "python.exe" and exe.is_file()
+            and "windowsapps" not in str(exe).lower(), "expected standalone cleanup Python")
+    return exe
+
+
+def use_cleanup_python():
+    # The Store launcher may redirect LocalAppData even when paths print identically.
+    query = Path(os.environ["SystemRoot"]) / "System32" / "schtasks.exe"
+    raw = subprocess.check_output([str(query), "/Query", "/TN", "AGF cleanup", "/XML"])
+    xml = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "oem")
+    installed = Path.home() / ".codex/skills/github-flow/scripts/task.py"
+    exe = scheduled_python(xml, installed)
+    if Path(sys.executable) == exe:
+        return
+    require("AGF_CLEANUP_REEXEC" not in os.environ, "cleanup interpreter mismatch")
+    result = subprocess.run([str(exe), "-I", "-B", str(Path(__file__).absolute()), *sys.argv[1:]],
+                            env=dict(os.environ, AGF_CLEANUP_REEXEC="1"))
+    sys.exit(result.returncode)
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
@@ -460,6 +494,8 @@ def main():
     project.add_argument("repository")
     project.add_argument("--apply", action="store_true")
     args = parser.parse_args()
+    if os.name == "nt" and (args.action == "retry" or getattr(args, "queue", False)):
+        use_cleanup_python()
     if args.action == "project":
         print(json.dumps(project_plan(args.repository, args.apply)))
         return
