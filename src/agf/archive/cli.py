@@ -38,7 +38,8 @@ def main():
         repo_id = project["repository_id"]
         state = config.get("_protected_archive_store")
         if args.apply and state is not None:
-            if config.get("rust_direct_repository_id") == repo_id:
+            from agf.issues.direct import owners
+            if repo_id in owners(config):
                 parser.exit(1, "Use the direct archive owner.\n")
             owner = _lock(config["state_path"] + ".lock")
             if state.fallback_fenced(repo_id,args.issue):
