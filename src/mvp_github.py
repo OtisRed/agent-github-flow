@@ -12,6 +12,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from mvp_decision import STATUSES, _date, _id
 from mvp_errors import GitHubRequestError
+from request_counts import measure
 from mvp_rate_limits import explicit_limit_message, rate_limits
 
 API = "https://api.github.com"
@@ -59,7 +60,7 @@ def request(path, token, *, body=None):
         "Authorization": "Bearer " + token, "Content-Type": "application/json",
         "X-GitHub-Api-Version": "2026-03-10"}, method="GET" if data is None else "POST")
     resource = 'graphql' if path == '/graphql' else 'search' if path.startswith('/search/') else 'core'
-    with rate_limits.attempt(token, resource):
+    with measure(token, resource), rate_limits.attempt(token, resource):
         return _send(req, token, resource)
 
 

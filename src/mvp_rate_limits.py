@@ -40,6 +40,15 @@ class RateLimits:
         if wait > 0 or any(key in self.probes for key in keys):
             raise GitHubRequestError('rate-deferred', retry_seconds=max(5, math.ceil(wait)))
 
+    def app_delay(self):
+        """Time before App REST work can start, independent of Project PAT."""
+        with self.lock:
+            now = self.monotonic()
+            keys = (("app-installation", "core"), ("app-installation", "all"),
+                    ("app-auth", "core"), ("app-auth", "all"))
+            return max(max(0, self.cooldowns.get(k, (0, 0))[0] - now,
+                           1 if k in self.probes else 0) for k in keys)
+
     def issue_reads_paused(self):
         """All status clients share the installation and Project budgets."""
         with self.lock:

@@ -1,5 +1,7 @@
 """Schedule reconciliation alongside live issue events."""
 import queue
+from request_counts import request_scope
+from mvp_rate_limits import rate_limits
 from collections import deque
 import threading
 import time
@@ -106,13 +108,14 @@ def collect_in_background(store, clients, repository_ids, stop):
     def collect():
         try:
             for repository_id in repository_ids:
-                if stop.is_set():
+                if stop.is_set() or rate_limits.issue_reads_paused():
                     break
                 client, enrolled_at = clients[repository_id]
                 started = time.monotonic()
                 try:
                     known = store.known_issue_numbers(repository_id)
-                    candidates = client.reconciliation_candidates(enrolled_at, known)
+                    with request_scope('scan', repository_id):
+                        candidates = client.reconciliation_candidates(enrolled_at, known)
                 except Exception:
                     results.put((repository_id, None, time.monotonic() - started))
                 else:

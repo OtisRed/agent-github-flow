@@ -1,5 +1,7 @@
 """Nightly promotion on the existing controller host."""
 import queue
+from request_counts import request_scope
+from mvp_rate_limits import rate_limits
 import sys
 from contextlib import contextmanager
 from datetime import datetime
@@ -77,24 +79,27 @@ def run_promotions(stop, config, private_key, *, transport=request, quickfix_que
             for repository_id, (project, mode, token) in projects.items():
                 if stop.is_set():
                     break
+                if rate_limits.app_delay():
+                    break  # keep queued quickfix requests, re-evaluate the nightly window
                 if not nightly and repository_id not in requested:
                     continue
-                try:
-                    if mode == 'selective':
-                        if token is None:
-                            result = 'selective-unavailable'
+                with request_scope('promotion', repository_id):
+                    try:
+                        if mode == 'selective':
+                            if token is None:
+                                result = 'selective-unavailable'
+                            elif project.get('deployment_guarded') is True:
+                                result = selective_step(transport, token(), project,
+                                                        deployment_guard=lambda: _deployed_main_guard(config, project))
+                            else:
+                                result = selective_step(transport, token(), project)
                         elif project.get('deployment_guarded') is True:
-                            result = selective_step(transport, token(), project,
-                                                    deployment_guard=lambda: _deployed_main_guard(config, project))
+                            with _deployed_main_guard(config, project) as guarded_ready:
+                                result = promotion_step(transport, token(), project['owner'], project['repository'], deployment_ready=guarded_ready)
                         else:
-                            result = selective_step(transport, token(), project)
-                    elif project.get('deployment_guarded') is True:
-                        with _deployed_main_guard(config, project) as guarded_ready:
-                            result = promotion_step(transport, token(), project['owner'], project['repository'], deployment_ready=guarded_ready)
-                    else:
-                        result = promotion_step(transport, token(), project['owner'], project['repository'])
-                except Exception:
-                    result = 'failed'
+                            result = promotion_step(transport, token(), project['owner'], project['repository'])
+                    except Exception:
+                        result = 'failed'
                 if (mode == 'selective' and result == 'merged') or result not in (
                         'branch-created', 'pull-request-created', 'waiting-checks', 'changed', 'merged', 'unknown',
                         'notice-pending'):

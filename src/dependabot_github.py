@@ -13,8 +13,9 @@ class DependabotGitHub:
         self.path = f"/repos/{client.owner}/{client.repository}"
         self.repository_id = client.repository_id
 
-    def candidates(self):
-        rows = self.client._rest_pages(self.path + "/pulls", self.token(), params={"state": "open"})
+    def candidates(self, rows=None):
+        if rows is None:
+            rows = self.client._rest_pages(self.path + "/pulls", self.token(), params={"state": "open"})
         numbers = []
         for pr in rows:
             if (not isinstance(pr, dict) or not isinstance(pr.get("user"), dict)

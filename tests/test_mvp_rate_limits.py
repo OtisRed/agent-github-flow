@@ -26,6 +26,22 @@ class RateLimitsTests(unittest.TestCase):
         gate_patch.start()
         self.addCleanup(gate_patch.stop)
 
+    def test_delays_ignore_project_and_protect_one_app_probe(self):
+        self.gate.response(self.project, 'core', 429, {})
+        self.assertEqual(self.gate.app_delay(), 0)
+        self.gate.response(self.app, 'core', 403, {'X-RateLimit-Remaining': '0',
+                                                   'X-RateLimit-Reset': '1030'})
+        self.assertEqual(self.gate.app_delay(), 31)
+        self.now += 31
+        with self.gate.attempt(self.app, 'core'):
+            self.assertGreater(self.gate.app_delay(), 0)
+            self.gate.response(self.app, 'core', 429, {'Retry-After': '20'})
+        self.assertEqual(self.gate.app_delay(), 21)
+        self.now += 21
+        with self.gate.attempt(self.app, 'core'):
+            self.assertGreater(self.gate.app_delay(), 0)
+        self.assertEqual(self.gate.app_delay(), 0)
+
     @patch('mvp_github.build_opener')
     def test_429_suppresses_requests_and_backs_off_on_repeated_failures(self, build):
         opener = build.return_value

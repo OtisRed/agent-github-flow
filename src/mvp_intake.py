@@ -13,6 +13,23 @@ from webhook_ingress import ACTIONS, IGNORED_ISSUE_ACTIONS, MAX_BODY, SIGNATURE,
 from pr_admission import pr_issue_number
 
 
+def _notify(wake, repo, number=None):
+    if hasattr(wake, "notify_pr"):
+        wake.notify_pr(repo, number if positive_id(number) else None)
+    else:
+        wake()
+
+
+def _pr_hint(payload, event):
+    if event == "pull_request":
+        return payload.get("number")
+    check = payload.get("check_run")
+    pulls = check.get("pull_requests") if isinstance(check, dict) else None
+    if isinstance(pulls, list) and len(pulls) == 1 and isinstance(pulls[0], dict):
+        return pulls[0].get("number")
+    return None
+
+
 def receive(store, secret, registry, event, signature, body, *, wake_admission=None, status_repositories=None, quickfix_closed=None):
     """Return 'accepted' only after the store commits; never persist a payload."""
     if not isinstance(secret, bytes) or len(secret) < 32 or not isinstance(registry, frozenset) or not registry:
@@ -59,7 +76,7 @@ def receive(store, secret, registry, event, signature, body, *, wake_admission=N
         # The event header is only a wakeup hint; the worker re-reads GitHub.
         # A startup scan recovers a wakeup lost during restart.
         if admission_event:
-            wake_admission()
+            _notify(wake_admission, repository_id, _pr_hint(payload, event))
         if event == "pull_request" and status_repositories is not None and repository_id in status_repositories:
             pr = payload.get("pull_request")
             if isinstance(pr, dict):
@@ -81,7 +98,7 @@ def receive(store, secret, registry, event, signature, body, *, wake_admission=N
         return "invalid"
     if "pull_request" in issue:
         if event == "issue_comment" and callable(wake_admission):
-            wake_admission()
+            _notify(wake_admission, repository_id, issue["number"])
             return "accepted"
         return "ignored"
     if event == "issue_comment":
@@ -90,7 +107,7 @@ def receive(store, secret, registry, event, signature, body, *, wake_admission=N
             return "invalid"
     if status_repositories is not None and repository_id not in status_repositories:
         if callable(wake_admission):
-            wake_admission()
+            _notify(wake_admission, repository_id)
         return "ignored"
     try:
         store.enqueue(repository_id, issue["number"])
@@ -103,5 +120,5 @@ def receive(store, secret, registry, event, signature, body, *, wake_admission=N
         if isinstance(sender, dict) and positive_id(sender.get("id")):
             quickfix_closed(repository_id, sender["id"])
     if callable(wake_admission) and event == "issues":
-        wake_admission()
+        _notify(wake_admission, repository_id)
     return "accepted"
