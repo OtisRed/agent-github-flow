@@ -101,6 +101,35 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(restarted.pending(), [])
         self.assertEqual(mutations, [{"id": "PR_fixture", "sha": sha}])
 
+    def test_acknowledged_merge_with_open_readback_stays_pending_without_second_write(self):
+        from agf.admission.github import AdmissionReader
+
+        sha, base = "a" * 40, "b" * 40
+        pr = {"number": 4, "state": "open", "draft": False, "auto_merge": None, "node_id": "PR_fixture",
+              "head": {"sha": sha, "repo": {"id": 20}},
+              "base": {"ref": "smoke", "sha": base, "repo": {"id": 20}}}
+        mutations = []
+
+        def transport(path, token, *, body=None):
+            if path == "/graphql":
+                mutations.append(body["variables"])
+                return {"data": {"mergePullRequest": {"pullRequest": {"merged": True}}}}, None
+            self.assertEqual(path, "/repos/owner/repo/pulls/4")
+            self.assertIsNone(body)
+            return pr, None
+
+        gateway = AdmissionReader(owner="owner", repository="repo", repository_id=20,
+                                  token=lambda: "fixture", transport=transport, journal=self.journal)
+        with self.assertRaisesRegex(ValueError, "Merge readback unavailable"):
+            gateway.merge(4, sha, base)
+        self.assertEqual(MergeJournal(self.directory.name, 20).pending(), [(4, sha)])
+        self.assertEqual(gateway.reconcile_merges(), 1)
+        self.assertEqual(MergeJournal(self.directory.name, 20).pending(), [(4, sha)])
+        pr.update(state="closed", merged=True)
+        self.assertEqual(gateway.reconcile_merges(), 0)
+        self.assertEqual(MergeJournal(self.directory.name, 20).pending(), [])
+        self.assertEqual(mutations, [{"id": "PR_fixture", "sha": sha}])
+
     def test_world_accessible_state_directory_is_rejected(self):
         os.chmod(self.directory.name, 0o755)
         with self.assertRaises(ValueError):
