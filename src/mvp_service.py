@@ -29,7 +29,8 @@ from mvp_store import Store
 from mvp_worker import process_one
 from promotion_plan import SHA
 from promotion_schedule import promotion_mode, run_promotions
-from selective_promotion_executor import run_prepared_promotion
+from selective_promotion_executor import forward_sync_retry_due, run_prepared_promotion
+from selective_promotion_merge import SelectiveMergeJournal
 from deployment_schedule import run_deployments
 from deployment_source import deployment_checks, deployment_targets
 from deployment_state import DeploymentState
@@ -285,17 +286,28 @@ def run(config):
                 and p.get("promotion_notice_since") is not None
             }
 
-            def selective_step(transport, token, project, *, deployment_guard=None):
+            sync_journal = None
+
+            def selective_retry_due(project):
+                nonlocal sync_journal
+                if os.path.lexists(state.with_name('selective-promotions.sqlite')):
+                    return False
+                if sync_journal is None:
+                    sync_journal = SelectiveMergeJournal(state, require_existing=True)
+                return forward_sync_retry_due(project, sync_journal)
+
+            def selective_step(transport, token, project, *, deployment_guard=None, retry_only=False):
                 if os.path.lexists(state.with_name('selective-promotions.sqlite')):
                     # Keep the old replay guard authoritative until an operator reconciles it.
                     return 'selective-ledger-migration-required'
                 return run_prepared_promotion(transport, token, project, project_token=project_token,
                                               journal_path=state, journal_in_state=True,
                                               notice_token=notice_tokens.get(project["repository_id"]),
-                                              deployment_guard=deployment_guard)
+                                              deployment_guard=deployment_guard, retry_only=retry_only)
 
             promotion_thread = threading.Thread(target=run_promotions, args=(stop, config, private_key),
-                                                kwargs={"quickfix_queue": quickfix_queue, "selective_step": selective_step}, daemon=True)
+                                                kwargs={"quickfix_queue": quickfix_queue, "selective_step": selective_step,
+                                                        "selective_retry_due": selective_retry_due}, daemon=True)
             promotion_thread.start()
         if any(p.get('deployment_enabled') is True for p in config['projects']):
             deployment_thread = threading.Thread(target=run_deployments, args=(stop, config, private_key), daemon=True)
