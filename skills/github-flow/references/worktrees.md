@@ -307,5 +307,14 @@ python -B $task cleanup 123-fix --queue --released --environment not-created
   means no report yet. Compare the ticket IDs before acting on past failures.
   The local file `%LOCALAPPDATA%/AGF/cleanup-last-retry.json` is a diagnostic
   snapshot only. It never authorizes or schedules work.
-- Inspect the printed ticket and the task record on failure. Exit code 1 means at least one pending item or an execution error. After checking **all** pending releases, `python -I -B $task retry` runs the same queue once. After a successful receipt the ticket disappears. The local completed record remains for idempotent verification.
+- Inspect the printed ticket and the task record on failure. A clean managed checkout awaiting host release remains pending as
+  `waiting-host`. Waiting alone exits successfully. A blocked ticket or execution
+  error still fails the run, including in a mixed queue. Inspect `waiting_host`
+  and `blocked` in the last retry report even after a successful run.
+- Run `python -I -B $task queue-status --inspect-local` for a fresh read-only
+  snapshot in `local`. It checks registration, reservation, checkout and scratch
+  files without GitHub or cleanup. `needs-verification` only means the regular
+  retry can proceed to its remaining checks. It is never permission to delete.
+  The host must release protected worktrees. Never infer abandonment from a
+  quiet chat, a clean diff or a missing attachment. After checking **all** pending releases, `python -I -B $task retry` runs the same queue once. After a successful receipt the ticket disappears. The local completed record remains for idempotent verification.
 - To withdraw approval, disable the task, wait until no retry is running, verify the exact ticket identity and remove only that ticket. Inspect any partial cleanup before resuming. To uninstall, use `Unregister-ScheduledTask -TaskName 'AGF cleanup'`. This does not undo completed cleanup.
