@@ -82,11 +82,14 @@ class Workspace(unittest.TestCase):
 
         def api(repo, endpoint, pages=False):
             if "events?" in endpoint:
-                return [dict(event="closed", created_at="now", id=self.event)]
+                return [dict(event="closed", created_at="2026-12-17T14:37:36Z", id=self.event)]
             if "comments?" in endpoint:
                 return self.receipts
             if endpoint == "issues/42":
-                return dict(state="closed", closed_at="now")
+                return dict(number=42, state="closed", created_at="2026-12-16T00:00:00Z",
+                            closed_at="2026-12-17T14:37:35Z")
+            if endpoint == "branches/codex/42":
+                return dict(protected=getattr(self, "protected", False), commit=dict(sha=sha))
             if endpoint == "pulls/47":
                 head = dict(repo=dict(full_name=repo), ref="codex/42", sha=sha)
                 return dict(merged=True, base=dict(ref="smoke"), head=head,
@@ -115,6 +118,8 @@ class Workspace(unittest.TestCase):
             opts = SimpleNamespace(apply=apply, released=True, environment="not-created")
             mod.cleanup(task, task.read(), opts)
 
+        mod.inbox = lambda: self.root.parent / "queue"
+        self.mod, self.task = mod, task
         return clean, work
 
     def test_cleanup(self):
@@ -149,5 +154,77 @@ class Workspace(unittest.TestCase):
         self.git("push", "--force", "origin", "main:codex/42")
         with self.assertRaisesRegex(ValueError, "branch moved"):
             clean()
+        self.assertTrue(work.exists())
+        self.assertFalse(self.receipts)
+
+    def queue(self):
+        _, work = self.fixture()
+        opts = SimpleNamespace(released=True, environment="not-created")
+        self.mod.enqueue(self.task, self.task.read(), opts)
+        return work
+
+    def test_release_and_retry(self):
+        work = self.queue()
+        self.git("worktree", "lock", str(work))
+        with self.assertRaisesRegex(ValueError, "pending"):
+            self.mod.retry()
+        self.assertTrue(work.exists())
+        self.assertFalse(self.receipts)
+        self.git("worktree", "unlock", str(work))
+        self.mod.retry()
+        self.mod.retry()
+        self.assertFalse(work.exists())
+        self.assertEqual(len(self.receipts), 1)
+        self.assertFalse(list(self.mod.inbox().iterdir()))
+
+    def test_interrupted_after_post(self):
+        self.queue()
+        real = self.mod.publish
+
+        def interrupted(*args):
+            real(*args)
+            raise OSError("lost response")
+
+        self.mod.publish = interrupted
+        with self.assertRaisesRegex(ValueError, "pending"):
+            self.mod.retry()
+        self.mod.publish = real
+        self.mod.retry()
+        self.assertEqual(len(self.receipts), 1)
+        self.assertEqual(self.task.read()["state"], "complete")
+
+    def test_new_cycle_blocks_ticket(self):
+        work = self.queue()
+        self.event += 1
+        with self.assertRaisesRegex(ValueError, "pending"):
+            self.mod.retry()
+        self.assertTrue(work.exists())
+        self.assertFalse(self.receipts)
+
+    def test_reopened_last(self):
+        self.fixture()
+        api = self.mod.api
+
+        def reopened(repo, endpoint, pages=False):
+            rows = api(repo, endpoint, pages)
+            if "events?" in endpoint:
+                rows.append(dict(event="reopened", created_at="2026-12-17T14:38:00Z", id=124))
+            return rows
+
+        self.mod.api = reopened
+        with self.assertRaisesRegex(ValueError, "no verified closure"):
+            self.mod.cycle("owner/repo", 42)
+
+    def test_protected_after_queue(self):
+        work = self.queue()
+        self.protected = True
+        with self.assertRaisesRegex(ValueError, "pending"):
+            self.mod.retry()
+        self.assertTrue(work.exists())
+        self.assertFalse(self.receipts)
+
+    def test_no_implicit_consent(self):
+        _, work = self.fixture()
+        self.mod.retry()
         self.assertTrue(work.exists())
         self.assertFalse(self.receipts)
