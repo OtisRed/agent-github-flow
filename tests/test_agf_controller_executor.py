@@ -133,6 +133,8 @@ class ControllerExecutorTests(unittest.TestCase):
 
     def fetch(self, name, data, *, timeout, output=None):
         if name == 'deployment_attestation.py':
+            if json.loads(data).get('purpose') == 'retry-in-flight':
+                return b'{"in_flight":false}'  # synthetic ledger without an operator retry
             return self.authorization
         message = json.loads(data)
         self.assertEqual(message['ref'], 'main')
@@ -275,6 +277,44 @@ class ControllerExecutorTests(unittest.TestCase):
             self.execute(sha, 'status')
         self.assertEqual(executor.current_pin(), sha)
         self.assertEqual(self.command.call_count, 2)
+
+    def test_failed_rollback_activation_stays_rollback_until_baseline_is_observed(self):
+        sha = 'b' * 40
+        baseline_down = False
+
+        def ready(commit, *_):
+            nonlocal baseline_down
+            if commit == sha:
+                baseline_down = True
+                return False
+            return commit == self.baseline and not baseline_down
+
+        self.ready.side_effect = ready
+        output = io.StringIO()
+        with patch.object(executor.sys, 'stderr', output):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.execute(sha)
+        self.assertIn('phase=candidate stage=readiness result=timeout', output.getvalue())
+        self.assertIn('phase=rollback stage=restart result=ok', output.getvalue())
+        self.assertIn('phase=rollback stage=readiness result=timeout', output.getvalue())
+        self.assertEqual(executor.current_pin(), self.baseline)
+        receipt = self.root / (sha + '.json')
+        self.assertEqual(json.loads(receipt.read_bytes())['status'], 'rollback')
+        self.assertEqual(self.command.call_count, 4)
+        self.assertEqual(self.helper.call_count, 2)
+
+        with self.assertRaisesRegex(RuntimeError, '^Attempt requires reconciliation$'):
+            self.execute(sha, 'status')
+        self.assertEqual(json.loads(receipt.read_bytes())['status'], 'rollback')
+
+        baseline_down = False
+        result = self.execute(sha, 'status')
+        self.assertEqual((result['status'], result['observed_commit']), ('failed', self.baseline))
+        self.assertEqual(json.loads(receipt.read_bytes())['status'], 'failed')
+        self.assertEqual(self.execute(sha, 'status'), result)
+        self.assertEqual(self.command.call_count, 4)
+        # Each historical failed reply adds one read-only in-flight ledger check.
+        self.assertEqual(self.helper.call_count, 4)
 
     def test_mismatched_archive_and_stale_attestation_do_not_publish_or_restart(self):
         self.archive_sha = '0' * 40

@@ -14,6 +14,7 @@ from pathlib import Path
 SHA = re.compile(r'^[0-9a-f]{40}$')
 IDENT = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$')
 APPLICATION_ID = 0x41474450
+OPERATOR_PREVIOUS = ('unknown', 'failed')
 
 
 def _request(request):
@@ -162,41 +163,58 @@ class DeploymentState:
                        " WHERE repository_id=? AND deployment_id=? AND status='pending'",
                        (repository_id, attempt_id))
 
-    def operator_retry_context(self, request, *, backup=False):
+    def operator_retry_context(self, request, *, backup=False, previous='unknown'):
         encoded = _request(request)
         with closing(self._connect(readonly=backup)) as db:
             if backup and db.execute("PRAGMA integrity_check").fetchall() != [('ok',)]:
                 raise ValueError('Deployment backup failed integrity check')
-            return self._operator_sequence(db, request, encoded)
+            return self._operator_sequence(db, request, encoded, previous)
 
     @staticmethod
-    def _operator_sequence(db, request, encoded):
+    def _operator_sequence(db, request, encoded, previous='unknown'):
+        if previous not in OPERATOR_PREVIOUS:
+            raise ValueError('Invalid operator retry route')
         repo = request['repository_id']
         row = db.execute(
             "SELECT sequence FROM deployment WHERE repository_id=? AND deployment_id=? AND request=?"
-            " AND status='unknown' AND result IS NULL"
+            " AND status=? AND result IS NULL"
             " AND sequence=(SELECT MAX(sequence) FROM deployment WHERE repository_id=?)"
             " AND NOT EXISTS (SELECT 1 FROM deployment WHERE repository_id=? AND deployment_id<>?"
             " AND status NOT IN ('succeeded','superseded'))",
-            (repo, request['id'], encoded, repo, repo, request['id'])).fetchone()
+            (repo, request['id'], encoded, previous, repo, repo, request['id'])).fetchone()
         return row[0] if row else None
 
-    def authorize_operator_retry(self, request, sequence, proof, approval, backup):
+    @staticmethod
+    def _ensure_operator_table(db, previous):
+        """Create the decision table; widen a legacy unknown-only table only when needed."""
+        columns = (" (repository_id INTEGER NOT NULL,"
+                   " deployment_id TEXT NOT NULL, sequence INTEGER NOT NULL, request TEXT NOT NULL, proof TEXT NOT NULL,"
+                   " approval TEXT NOT NULL, backup TEXT NOT NULL,"
+                   " previous_status TEXT NOT NULL CHECK(previous_status IN ('unknown','failed')),"
+                   " authorized_at TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','used','invalidated')),"
+                   " PRIMARY KEY(repository_id,deployment_id))")
+        row = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='deployment_operator_retry'").fetchone()
+        if row is None:
+            db.execute('CREATE TABLE deployment_operator_retry' + columns)
+        elif previous == 'failed' and "previous_status IN ('unknown','failed')" not in row[0]:
+            # Same transaction as the new decision: rows are copied verbatim or nothing changes.
+            db.execute('CREATE TABLE deployment_operator_retry_v2' + columns)
+            db.execute('INSERT INTO deployment_operator_retry_v2 SELECT repository_id,deployment_id,sequence,request,'
+                       'proof,approval,backup,previous_status,authorized_at,status FROM deployment_operator_retry')
+            db.execute('DROP TABLE deployment_operator_retry')
+            db.execute('ALTER TABLE deployment_operator_retry_v2 RENAME TO deployment_operator_retry')
+
+    def authorize_operator_retry(self, request, sequence, proof, approval, backup, *, previous='unknown'):
         encoded = _request(request)
         with closing(self._connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            if self._operator_sequence(db, request, encoded) != sequence or type(sequence) is not int:
+            if type(sequence) is not int or self._operator_sequence(db, request, encoded, previous) != sequence:
                 raise ValueError('Deployment is no longer eligible for operator retry')
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS deployment_operator_retry (repository_id INTEGER NOT NULL,"
-                " deployment_id TEXT NOT NULL, sequence INTEGER NOT NULL, request TEXT NOT NULL, proof TEXT NOT NULL,"
-                " approval TEXT NOT NULL, backup TEXT NOT NULL, previous_status TEXT NOT NULL CHECK(previous_status='unknown'),"
-                " authorized_at TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','used','invalidated')),"
-                " PRIMARY KEY(repository_id,deployment_id))")
+            self._ensure_operator_table(db, previous)
             written = db.execute(
-                "INSERT OR IGNORE INTO deployment_operator_retry VALUES(?,?,?,?,?,?,?,'unknown',CURRENT_TIMESTAMP,'pending')",
+                "INSERT OR IGNORE INTO deployment_operator_retry VALUES(?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,'pending')",
                 (request['repository_id'], request['id'], sequence, encoded, json.dumps(proof, sort_keys=True),
-                 approval, backup))
+                 approval, backup, previous))
             if written.rowcount != 1:
                 raise ValueError('An operator decision already exists for this deployment')
 
@@ -206,16 +224,68 @@ class DeploymentState:
             if not self._operator_table_exists(db):
                 return None
             row = db.execute(
-                "SELECT sequence,proof FROM deployment_operator_retry WHERE repository_id=? AND deployment_id=?"
-                " AND request=? AND status='pending'", (request['repository_id'], request['id'], encoded)).fetchone()
-            return (row[0], json.loads(row[1])) if row and row[0] == self._operator_sequence(db, request, encoded) else None
+                "SELECT sequence,proof,previous_status FROM deployment_operator_retry WHERE repository_id=?"
+                " AND deployment_id=? AND request=? AND status='pending'",
+                (request['repository_id'], request['id'], encoded)).fetchone()
+            return ((row[0], json.loads(row[1]))
+                    if row and row[0] == self._operator_sequence(db, request, encoded, row[2]) else None)
+
+    def operator_retry_started(self, request, proof):
+        """Check the exact used rollback decision paired with a running attempt."""
+        encoded = _request(request)
+        with closing(self._connect(readonly=True)) as db:
+            if not self._operator_table_exists(db):
+                return False
+            row = db.execute(
+                "SELECT 1 FROM deployment_operator_retry d JOIN deployment a"
+                " ON a.repository_id=d.repository_id AND a.deployment_id=d.deployment_id"
+                " AND a.sequence=d.sequence AND a.request=d.request"
+                " WHERE d.repository_id=? AND d.deployment_id=? AND d.request=? AND d.proof=?"
+                " AND d.previous_status='failed' AND d.status='used' AND a.status='running'",
+                (request['repository_id'], request['id'], encoded, json.dumps(proof, sort_keys=True)),
+            ).fetchone()
+            return row is not None
+
+    def operator_retry_in_flight(self, request):
+        """Read-only: is the exact request's same-sequence used failed-route decision in flight?
+
+        True only when one used decision with previous_status='failed' has the
+        same sequence and encoded request as the deployment row, and that row
+        is running or unknown. Raises on any malformed or ambiguous state.
+        """
+        encoded = _request(request)
+        with closing(self._connect(readonly=True)) as db:
+            db.execute('BEGIN')  # Both reads must observe the same ledger snapshot.
+            attempts = db.execute('SELECT sequence,request,status FROM deployment WHERE repository_id=? AND deployment_id=?',
+                                  (request['repository_id'], request['id'])).fetchall()
+            if len(attempts) > 1:
+                raise ValueError('Ambiguous deployment attempt')
+            if not self._operator_table_exists(db):
+                return False
+            decisions = db.execute('SELECT sequence,request,previous_status,status FROM deployment_operator_retry'
+                                   ' WHERE repository_id=? AND deployment_id=?',
+                                   (request['repository_id'], request['id'])).fetchall()
+        if len(decisions) > 1:
+            raise ValueError('Ambiguous operator decision')
+        if not attempts or not decisions:
+            return False
+        (sequence, saved, status), (decided, decided_request, previous, used) = attempts[0], decisions[0]
+        if (type(sequence) is not int or type(decided) is not int or not isinstance(saved, str)
+                or not isinstance(decided_request, str)):
+            raise ValueError('Malformed deployment state')
+        return (saved == encoded and decided_request == encoded and decided == sequence
+                and previous == 'failed' and used == 'used' and status in ('running', 'unknown'))
 
     def finish_operator_retry(self, request, sequence, proof, *, start):
         encoded = _request(request)
         parameters = (request['repository_id'], request['id'], sequence, encoded)
         with closing(self._connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            if self._operator_sequence(db, request, encoded) != sequence or type(start) is not bool:
+            route = db.execute("SELECT previous_status FROM deployment_operator_retry WHERE repository_id=?"
+                               " AND deployment_id=? AND sequence=? AND request=? AND status='pending'",
+                               parameters).fetchone() if self._operator_table_exists(db) else None
+            previous = route[0] if route else 'unknown'
+            if self._operator_sequence(db, request, encoded, previous) != sequence or type(start) is not bool:
                 raise ValueError('Deployment is no longer eligible for operator retry')
             claimed = db.execute(
                 "UPDATE deployment_operator_retry SET status=? WHERE repository_id=? AND deployment_id=?"
@@ -224,8 +294,9 @@ class DeploymentState:
             if claimed.rowcount != 1:
                 raise ValueError('Operator decision changed')
             if start:
+                # The failed verdict stays in the used decision row (previous_status='failed').
                 changed = db.execute("UPDATE deployment SET status='running' WHERE repository_id=? AND deployment_id=?"
-                                     " AND sequence=? AND request=?", parameters)
+                                     " AND sequence=? AND request=? AND status=?", (*parameters, previous))
                 if changed.rowcount != 1:
                     raise ValueError('Deployment state changed during operator retry')
 

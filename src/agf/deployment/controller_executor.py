@@ -1,4 +1,5 @@
 """Versioned AGF main executor. Install from a reviewed, root-owned release."""
+import hashlib
 import json
 import os
 import re
@@ -8,7 +9,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
 
 import agf.deployment.release_runtime as runtime
@@ -16,6 +17,7 @@ import agf.deployment.release_runtime as runtime
 
 STATE = Path('/var/lib/agf-controller-executor')
 HANDOVER = Path('/etc/agf-controller-executor-handover.json')
+HISTORY = 'operator-retry-history'
 MAX_ARCHIVE = 100 * 1024 * 1024
 TIMEOUT = 740
 RELOAD_TIMEOUT = 60
@@ -103,10 +105,29 @@ def prepare(request):
                 shutil.rmtree(stage)
 
 
-def attest(request):
-    approved = helper('deployment_attestation.py', runtime._request(request).encode(), timeout=75)
+def attest(request, *, proof=None):
+    data = runtime._request(request)
+    if proof is not None:
+        data = json.dumps({'purpose': 'operator-retry', 'request': request, 'proof': proof})
+    approved = helper('deployment_attestation.py', data.encode(), timeout=75)
     if json.loads(approved) != {'confirmed': True}:
         raise ValueError('Deployment authorization changed')
+
+
+def retry_in_flight(request):
+    """Ask the ledger (read-only) whether a used failed-route retry owns this request.
+
+    Any helper failure or reply other than an exact boolean is treated as in
+    flight, so the historical failed receipt is withheld (fail closed).
+    """
+    data = json.dumps({'purpose': 'retry-in-flight', 'request': request}).encode()
+    try:
+        reply = json.loads(helper('deployment_attestation.py', data, timeout=10))
+    except FAILURES + (TypeError, KeyError):
+        return True
+    if not isinstance(reply, dict) or set(reply) != {'in_flight'} or type(reply['in_flight']) is not bool:
+        return True
+    return reply['in_flight']
 
 
 def observe(sha, port):
@@ -141,7 +162,41 @@ def activate(sha, port, phase):
     run_stage(phase, 'readiness', READINESS_TIMEOUT, confirm)
 
 
-def execute(action, request, *, port):
+def retry_proof(request, receipt, port):
+    """Proof bound to the root-owned failed receipt and the observed pinned baseline."""
+    if not receipt.exists():
+        raise RuntimeError('No failed receipt for operator retry')
+    saved = runtime.load_json(receipt)
+    history = STATE / HISTORY / (request['commit'] + '.failed.json')
+    if not isinstance(saved, dict) or history.exists() or history.is_symlink():
+        raise RuntimeError('Attempt is not a confirmed rollback')
+    baseline = saved.get('baseline')
+    if (set(saved) != {'request', 'baseline', 'status'} or saved['request'] != request
+            or saved['status'] != 'failed' or not isinstance(baseline, str) or baseline == request['commit']
+            or current_pin() != baseline or not observe(baseline, port)):
+        raise RuntimeError('Attempt is not a confirmed rollback')
+    runtime.check_release(baseline)
+    evidence = hashlib.sha256(json.dumps({'receipt': saved, 'pin': baseline}, sort_keys=True,
+                                         separators=(',', ':')).encode()).hexdigest()
+    return {'request': request, 'status': 'rolled-back-repeatable', 'baseline': baseline, 'evidence': evidence}
+
+
+def preserve_failed(receipt, commit):
+    """Durable separate copy of the original failed receipt; exists at most once per SHA."""
+    history = STATE / HISTORY
+    history.mkdir(mode=0o700, exist_ok=True)
+    runtime._trusted_path(str(history), directory=True)
+    data = receipt.read_bytes()
+    fd = os.open(history / (commit + '.failed.json'), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as output:
+        output.write(data)
+        output.flush()
+        os.fsync(output.fileno())
+    sync_directory(history)
+    sync_directory(STATE)
+
+
+def execute(action, request, *, port, proof=None):
     commit = request['commit']
     baseline = current_pin()
     if request['id'].startswith('bootstrap-'):
@@ -151,23 +206,57 @@ def execute(action, request, *, port):
 
     receipt = STATE / (commit + '.json')
 
-    def persist(status, previous):
-        runtime.atomic_write(receipt, json.dumps({'request': request, 'baseline': previous,
-                                                'status': status}).encode())
+    def persist(status, previous, retry=None):
+        saved = {'request': request, 'baseline': previous, 'status': status}
+        runtime.atomic_write(receipt, json.dumps(saved | ({'retry': retry} if retry else {})).encode())
+
+    if action == 'operator-retry-proof':
+        return retry_proof(request, receipt, port)
+    if action == 'operator-retry-deploy':
+        # Recheck under the executor lock before any change. A repeated or
+        # concurrent request finds the receipt already marked and cannot restart.
+        if proof != retry_proof(request, receipt, port):
+            raise ValueError('Operator retry proof changed')
+        destination = runtime.release(commit)
+        installed = destination.exists() or destination.is_symlink()
+        if installed:
+            runtime.check_release(commit)
+        with (nullcontext(None) if installed else prepare(request)) as stage:
+            attest(request, proof=proof)
+            if current_pin() != baseline or not observe(baseline, port):
+                raise RuntimeError('Baseline changed')
+            preserve_failed(receipt, commit)
+            retry = proof['evidence']
+            persist('running', baseline, retry)
+            if stage is not None:
+                try:
+                    install(stage, commit)
+                except FAILURES:
+                    if not observe(baseline, port):
+                        raise
+                    persist('failed', baseline, retry)
+                    return runtime.result(request, 'failed', baseline)
+        return switch(request, baseline, port, lambda status: persist(status, baseline, retry))
 
     if receipt.exists():
         saved = runtime.load_json(receipt)
         previous = saved['baseline']
+        retry = saved.get('retry')
         runtime.release(previous)
         if saved['request'] != request:
             raise ValueError('Request differs from the receipt')
         status = saved['status']
         if status == 'running' and action == 'status' and observe(commit, port):
             status = 'succeeded'
-            persist(status, previous)
+            persist(status, previous, retry)
         if status == 'rollback' and action == 'status' and observe(previous, port):
             status = 'failed'
-            persist(status, previous)
+            persist(status, previous, retry)
+        if status == 'failed' and retry is None and retry_in_flight(request):
+            # The original unmarked failure was consumed by an operator retry
+            # that has not yet taken this lock. Send no reply; a legacy
+            # scheduler then leaves the attempt in progress.
+            raise RuntimeError('Historical failure superseded by an operator retry')
         observed = {'succeeded': commit, 'failed': previous}.get(status)
         if observed and observe(observed, port):
             return runtime.result(request, status, observed)
@@ -195,19 +284,23 @@ def execute(action, request, *, port):
             raise
         persist('failed', baseline)
         return runtime.result(request, 'failed', baseline)
+    return switch(request, baseline, port, lambda status: persist(status, baseline))
 
+
+def switch(request, baseline, port, persist):
+    commit = request['commit']
     try:
         runtime.atomic_write(runtime.PIN, runtime.pin_text(commit))
         activate(commit, port, 'candidate')
     except FAILURES:
         print('AGF executor: candidate start failed, restoring baseline', file=sys.stderr, flush=True)
-        persist('rollback', baseline)
+        persist('rollback')
         runtime.atomic_write(runtime.PIN, runtime.pin_text(baseline))
         activate(baseline, port, 'rollback')
         status, observed = 'failed', baseline
     else:
         status, observed = 'succeeded', commit
-    persist(status, baseline)
+    persist(status)
     return runtime.result(request, status, observed)
 
 

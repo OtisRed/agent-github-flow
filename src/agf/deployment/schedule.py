@@ -48,41 +48,48 @@ def run_deployments(stop, config, private_key, *, transport=request, executor_fa
     previous = {}
     while not stop.is_set():
         for project, token in projects:
-            targets = deployment_targets(project)
-            scope_options = ({'selective_state_path': config['state_path']}
-                             if project.get('deployment_promotion_source') == 'selective' else {})
-            if project.get('deployment_historical_pin') is not None:
-                scope_options['historical_pin'] = project['deployment_historical_pin']
-            try:
-                executor = executor_factory(project['deployment_executor'])
-                unresolved = store.unresolved(project['repository_id'])
-                current = store.get(project['repository_id'])
-            except Exception:
-                key = (project['repository_id'], 'setup')
-                if previous.get(key) != 'blocked':
-                    print('FLOW attention: deployment-blocked repo=' + str(key[0]) + ' target=setup', file=sys.stderr, flush=True)
-                    previous[key] = 'blocked'
-                continue
-            with request_scope('deployment', project['repository_id']):
-                turn = _DeploymentTurn(project, token, transport, store, executor, scope_options)
-                guard_path = project.get('deployment_operator_retry_guard')
-                if guard_path is not None and unresolved and unresolved['status'] == 'unknown':
-                    def operator_attempt(pending, decision):
-                        return run_authorized(
-                            store, pending, decision,
-                            lambda candidate: attest(config, candidate, token(), store, transport, recovery=True),
-                            executor_factory(guard_path),
-                        )
-                    if turn.handle_operator_retry(unresolved['request'], operator_attempt):
-                        continue
-                if not turn.can_continue_after_recovery(unresolved, targets):
-                    continue
-                if rate_limits.app_delay():
-                    continue
-                if not turn.reservation_cleared(current, targets):
-                    continue
-                turn.run_targets(stop, targets, previous)
+            _poll_project(stop, config, project, token, store, previous, transport, executor_factory)
         stop.wait(60)
+
+
+def _poll_project(stop, config, project, token, store, previous, transport, executor_factory):
+    targets = deployment_targets(project)
+    scope_options = ({'selective_state_path': config['state_path']}
+                     if project.get('deployment_promotion_source') == 'selective' else {})
+    if project.get('deployment_historical_pin') is not None:
+        scope_options['historical_pin'] = project['deployment_historical_pin']
+    try:
+        executor = executor_factory(project['deployment_executor'])
+        unresolved = store.unresolved(project['repository_id'])
+        current = store.get(project['repository_id'])
+    except Exception:
+        key = (project['repository_id'], 'setup')
+        if previous.get(key) != 'blocked':
+            print('FLOW attention: deployment-blocked repo=' + str(key[0]) + ' target=setup', file=sys.stderr, flush=True)
+            previous[key] = 'blocked'
+        return
+    with request_scope('deployment', project['repository_id']):
+        turn = _DeploymentTurn(project, token, transport, store, executor, scope_options)
+        guard_path = project.get('deployment_operator_retry_guard')
+        if guard_path is not None and unresolved and unresolved['status'] in ('unknown', 'failed'):
+            failed = unresolved['status'] == 'failed'
+
+            def operator_attempt(pending, decision):
+                return run_authorized(
+                    store, pending, decision,
+                    lambda candidate: attest(config, candidate, token(), store, transport, recovery=True,
+                                             **({'failed': True} if failed else {})),
+                    executor_factory(guard_path), 'failed' if failed else 'unknown',
+                )
+            if turn.handle_operator_retry(unresolved['request'], operator_attempt, failed=failed):
+                return
+        if not turn.can_continue_after_recovery(unresolved, targets):
+            return
+        if rate_limits.app_delay():
+            return
+        if not turn.reservation_cleared(current, targets):
+            return
+        turn.run_targets(stop, targets, previous)
 
 
 class _DeploymentTurn:
@@ -97,12 +104,20 @@ class _DeploymentTurn:
         self.executor = executor
         self.scope_options = scope_options
 
-    def handle_operator_retry(self, pending, operator_attempt):
+    def handle_operator_retry(self, pending, operator_attempt, *, failed=False):
         try:
             decision = self.store.pending_operator_retry(pending)
             if decision is None:
                 return False
             if rate_limits.app_delay():
+                return True
+            if failed:
+                # The ordinary status of a rolled-back attempt replays its
+                # original failed receipt; that is the reason for the decision,
+                # not a verdict on it. The guard proof rejects any other receipt,
+                # including a real success, so the decision cannot be misused.
+                result = operator_attempt(pending, decision)
+                print('FLOW deployment: operator-retry-' + result + ' repo=' + str(self.repo_id), flush=True)
                 return True
             try:
                 reconcile_deployment(self.store, pending, self.executor.status(pending))

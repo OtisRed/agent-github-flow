@@ -159,3 +159,33 @@ Usługa może przejść do znanych plików, bez listowania i zapisu w katalogu
 próby. SQLite próby pozostaje prywatna. Klient korzysta z modułów obok skryptu.
 Próba potwierdza UID procesu, ścieżkę wersji i powrót po nieudanym starcie
 atrapy. Nie modyfikuje aktywnego przypięcia wydania produkcyjnego.
+
+## Operator retry after a confirmed rollback (#1015)
+
+`operator-retry-proof` and `operator-retry-deploy` run inside the existing
+socket, `deploy.lock` and `target_request` validation. The proof exists only for
+a root-owned receipt with status `failed`, the same request, a pinned baseline
+that differs from the candidate and is observed ready. Absent, `running`,
+`rollback` or already-retried receipts are not eligible. Deploy recomputes the
+proof under the lock, re-attests after preparing the package, checks the
+exact consumed decision in the ledger, rechecks the baseline and copies the original
+receipt to `operator-retry-history/<sha>.failed.json` (exclusive create, at most
+once per SHA), then marks the receipt `running` with a `retry` evidence field.
+Readback: an unmarked `failed` receipt is the original failure; a marked
+`running`/`rollback` receipt is an in-flight retry and requires reconciliation;
+a marked `succeeded`/`failed` receipt is the proven new outcome.
+
+Ledger: `deployment_operator_retry.previous_status` is `unknown` or `failed`.
+A legacy unknown-only table is widened in the same transaction as the first
+failed-route decision; existing rows are copied verbatim. The failed verdict is
+kept in that used decision row and in the executor history file.
+
+Activation dependency: these actions exist only in an executor release that
+contains this change. The running executor is versioned and root-installed; it
+must be upgraded through the reviewed release procedure before a real retry.
+An older executor rejects the new actions (`Invalid action`), so the decision
+cannot be consumed and nothing restarts. The controller also needs the updated
+operator command and scheduler to authorize and consume a decision for a
+failed attempt. When the live controller predates this change, plan and review
+the activation of these components before retrying the pending commit.
+The existing deployment deadlines still apply.
