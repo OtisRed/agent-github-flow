@@ -465,16 +465,6 @@ class AdmissionReader:
 
     def rerun_blocked_ci(self, number):
         """Request at most one confirmed retry per scan."""
-        targets = self.retry_targets or ((self.workflow, self.workflow_event, self.gate_job),)
-        result = "no-workflow"
-        for workflow, workflow_event, gate_job in targets:
-            result = self._rerun_blocked_ci_target(number, workflow, workflow_event, gate_job)
-            if result not in ("no-workflow", "not-a-failed-run", "not-gate-failure", "shadow-unverified"):
-                return result
-        return result
-
-    def _rerun_blocked_ci_target(self, number, workflow, workflow_event, gate_job):
-        """Rerun only a verified failed admission-wait step for the current PR."""
         token = self.token()
         pr = self._get(f"/pulls/{number}", token)
         if (not isinstance(pr, dict) or pr.get("number") != number or pr.get("state") != "open"
@@ -485,6 +475,16 @@ class AdmissionReader:
         sha = (pr.get("head") or {}).get("sha")
         if not isinstance(sha, str) or not SHA.fullmatch(sha):
             return "not-eligible"
+        targets = self.retry_targets or ((self.workflow, self.workflow_event, self.gate_job),)
+        result = "no-workflow"
+        for workflow, workflow_event, gate_job in targets:
+            result = self._rerun_blocked_ci_target(number, pr, sha, token, workflow, workflow_event, gate_job)
+            if result not in ("no-workflow", "not-a-failed-run", "not-gate-failure", "shadow-unverified"):
+                return result
+        return result
+
+    def _rerun_blocked_ci_target(self, number, pr, sha, token, workflow, workflow_event, gate_job):
+        """Rerun only a verified failed admission-wait step for the current PR."""
         candidates = self._workflow_candidates(number, pr, sha, token, workflow, workflow_event)
         if not candidates:
             return "no-workflow"
