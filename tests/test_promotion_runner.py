@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from promotion_runner import promotion_step, protection_ready
+from agf.promotion.prefix_runner import promotion_step, protection_ready
 from deployment_state import DeploymentState
 from deployment_source import promoted_scope
 
@@ -44,62 +44,62 @@ class RunnerTests(unittest.TestCase):
         for value in ({}, {'required_status_checks': {'strict': True, 'contexts': []}, 'enforce_admins': {'enabled': True}},
                       {'required_status_checks': {'strict': True, 'contexts': ['verify']}, 'enforce_admins': {'enabled': False}}):
             self.assertFalse(protection_ready(value))
-        with patch('promotion_runner.inventory', return_value=self.plan):
+        with patch('agf.promotion.prefix_runner.inventory', return_value=self.plan):
             self.rows['/branches/main/protection'] = {}
             self.assertEqual(self.run_step(), 'protection-required')
             self.assertFalse(self.mutations)
 
     def test_creates_one_branch_then_waits_for_another_step(self):
         self.rows['/git/matching-refs/heads/' + self.branch] = []
-        with patch('promotion_runner.inventory', return_value=self.plan):
+        with patch('agf.promotion.prefix_runner.inventory', return_value=self.plan):
             self.assertEqual(self.run_step(), 'branch-created')
         self.assertEqual(len(self.mutations), 1)
 
     def test_existing_branch_creates_one_pull_request(self):
         path = '/pulls?state=open&base=main&head=example%3Aagf-promotion%2F' + self.sha + '&per_page=100'
         self.rows[path] = []
-        with patch('promotion_runner.inventory', return_value=self.plan):
+        with patch('agf.promotion.prefix_runner.inventory', return_value=self.plan):
             self.assertEqual(self.run_step(), 'pull-request-created')
         self.assertEqual(self.mutations[0]['variables'], {'repo': 'repo', 'head': self.branch})
 
     def test_reopened_first_issue_prevents_all_writes(self):
         waiting = dict(self.plan, plan={'kind': 'waiting', 'reason': 'open-issue'})
-        with patch('promotion_runner.inventory', return_value=waiting):
+        with patch('agf.promotion.prefix_runner.inventory', return_value=waiting):
             self.assertEqual(self.run_step(), 'waiting')
         self.assertFalse(self.mutations)
 
     def test_candidate_without_current_main_never_creates_branch_or_pr(self):
         blocked = dict(self.plan, plan={'kind': 'blocked', 'reason': 'candidate-missing-main'})
-        with patch('promotion_runner.inventory', return_value=blocked):
+        with patch('agf.promotion.prefix_runner.inventory', return_value=blocked):
             self.assertEqual(self.run_step(), 'blocked')
         self.assertFalse(self.mutations)
 
     def test_existing_branch_with_wrong_tip_is_blocked(self):
         self.rows['/git/matching-refs/heads/' + self.branch][0]['object']['sha'] = 'c' * 40
-        with patch('promotion_runner.inventory', return_value=self.plan):
+        with patch('agf.promotion.prefix_runner.inventory', return_value=self.plan):
             with self.assertRaises(ValueError):
                 self.run_step()
         self.assertFalse(self.mutations)
 
     def test_waits_for_clean_check_status(self):
         self.rows['/pulls/7']['mergeable_state'] = 'unstable'
-        with patch('promotion_runner.inventory', return_value=self.plan):
+        with patch('agf.promotion.prefix_runner.inventory', return_value=self.plan):
             self.assertEqual(self.run_step(), 'waiting-checks')
         self.assertFalse(self.mutations)
 
     def test_changed_issue_or_head_blocks_merge(self):
         changed = dict(self.plan, smoke='c' * 40)
-        with patch('promotion_runner.inventory', side_effect=[self.plan, changed]):
+        with patch('agf.promotion.prefix_runner.inventory', side_effect=[self.plan, changed]):
             self.assertEqual(self.run_step(), 'changed')
         self.assertFalse(self.mutations)
 
     def test_guarded_merge_uses_exact_reviewed_sha(self):
-        with patch('promotion_runner.inventory', return_value=self.plan):
+        with patch('agf.promotion.prefix_runner.inventory', return_value=self.plan):
             self.assertEqual(self.run_step(), 'merged')
         self.assertEqual(self.mutations[0]['variables'], {'id': 'pr', 'sha': self.sha})
 
     def test_deployment_gate_blocks_before_any_github_mutation(self):
-        with patch('promotion_runner.inventory', return_value=self.plan):
+        with patch('agf.promotion.prefix_runner.inventory', return_value=self.plan):
             outcome = promotion_step(self.transport, 'test-token', 'example', 'repo', deployment_ready=lambda sha: False)
         self.assertEqual(outcome, 'deployment-blocked')
         self.assertFalse(self.mutations)
@@ -180,7 +180,7 @@ class RunnerTests(unittest.TestCase):
                                 'mergeable_state': 'clean' if clean else 'behind'}, None
                     return self.rows[path], None
 
-                with patch('promotion_runner.inventory', return_value=plan):
+                with patch('agf.promotion.prefix_runner.inventory', return_value=plan):
                     self.assertEqual(promotion_step(transport, 'token', 'example', 'repo'), 'branch-created')
                     candidate = refs[0]['object']['sha']
                     self.assertEqual(git('merge-base', candidate, main), main)
@@ -194,7 +194,7 @@ class RunnerTests(unittest.TestCase):
                         promotion_step(transport, 'token', 'example', 'repo')
                     refs[0]['object']['sha'] = candidate
 
-                with patch('promotion_runner.inventory', side_effect=[plan, dict(plan, main='f' * 40)]):
+                with patch('agf.promotion.prefix_runner.inventory', side_effect=[plan, dict(plan, main='f' * 40)]):
                     self.assertEqual(promotion_step(transport, 'token', 'example', 'repo'), 'changed')
                     self.assertFalse(merges)
 
@@ -204,7 +204,7 @@ class RunnerTests(unittest.TestCase):
                 store.reserve(request)
                 store.transition(request, 'reserved', 'running')
                 store.transition(request, 'running', 'succeeded')
-                with store.promotion_guard(20) as ready, patch('promotion_runner.inventory', return_value=plan):
+                with store.promotion_guard(20) as ready, patch('agf.promotion.prefix_runner.inventory', return_value=plan):
                     self.assertEqual(promotion_step(transport, 'token', 'example', 'repo', deployment_ready=ready),
                                      'merged')
                 merged, = merges
@@ -237,7 +237,7 @@ class RunnerTests(unittest.TestCase):
             request = {'id': 'old', 'repository_id': 20, 'target': 'main', 'commit': self.main, 'changes': []}
             store.reserve(request); store.transition(request, 'reserved', 'running'); store.transition(request, 'running', 'succeeded')
             self.plan['accepted_scope'] = {'changes': ['issue-1'], 'commits': [self.sha]}
-            with store.promotion_guard(20) as ready, patch('promotion_runner.inventory', return_value=self.plan):
+            with store.promotion_guard(20) as ready, patch('agf.promotion.prefix_runner.inventory', return_value=self.plan):
                 def verified_transport(path, token, *, body=None):
                     if path == '/graphql':
                         self.assertEqual(store.promotion_receipt(20, self.sha)['scope'], self.plan['accepted_scope'])

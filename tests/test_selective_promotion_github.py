@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from selective_promotion_github import observe_candidate
+from agf.promotion.github import observe_candidate
 
 
 class SelectiveGithubTests(unittest.TestCase):

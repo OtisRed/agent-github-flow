@@ -14,11 +14,11 @@ from mvp_credentials import read_private_file
 from mvp_decision import _id
 from mvp_errors import GitHubRequestError
 from mvp_github import API, MAX_RESPONSE, GitHub, _NoRedirect
-from selective_promotion_flow import verify_and_squash
-from selective_promotion_github import observe_candidate
-from selective_forward_sync import publish_forward_sync
-from promotion_notice import publish_promotion_notices
-from selective_promotion_merge import (
+from agf.promotion.flow import verify_and_squash
+from agf.promotion.github import observe_candidate
+from agf.promotion.forward_sync import publish_forward_sync
+from agf.promotion.notice import publish_promotion_notices
+from agf.promotion.merge import (
     SelectiveMergeJournal, SquashNotSent, _validated_manifest, request_github_squash,
 )
 

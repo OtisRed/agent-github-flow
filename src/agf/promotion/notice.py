@@ -4,8 +4,8 @@ import json
 from mvp_decision import _date
 from mvp_errors import GitHubRequestError
 from deployment_source import pull_request_merge_oid
-from promotion_plan import SHA
-from selective_promotion_github import ObservationError, _completed_cycle, _pages, _require
+from agf.promotion.prefix_plan import SHA
+from agf.promotion.github import ObservationError, _completed_cycle, _pages, _require
 
 
 def notice_body(owner, repo, cycle, pr, squash):

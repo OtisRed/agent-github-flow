@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from promotion_schedule import run_promotions
+from agf.promotion.schedule import run_promotions
 from deployment_state import DeploymentState
 
 
@@ -33,9 +33,9 @@ class PromotionScheduleTests(unittest.TestCase):
         config = {'app_id': 1, 'installation_id': 2, 'projects': [
             {'repository_id': n, 'owner': 'example', 'repository': str(n), 'promotion_enabled': True}
             for n in (3, 4)]}
-        with patch('promotion_schedule.AppToken', return_value=lambda: 'fixture'), \
-                patch('promotion_schedule.promotion_step', return_value='waiting') as step, \
-                patch('promotion_schedule.datetime') as clock:
+        with patch('agf.promotion.schedule.AppToken', return_value=lambda: 'fixture'), \
+                patch('agf.promotion.schedule.promotion_step', return_value='waiting') as step, \
+                patch('agf.promotion.schedule.datetime') as clock:
             clock.now.return_value = SimpleNamespace(hour=12)
             run_promotions(StopAfterTwoWaits(), config, b'fixture', quickfix_queue=work)
         self.assertEqual(step.call_count, 1)
@@ -56,9 +56,9 @@ class PromotionScheduleTests(unittest.TestCase):
                         work.put(repository_id)
                     stop = StopAfterTwoWaits()
                     stop.waits = 1
-                    with patch('promotion_schedule.AppToken', return_value=lambda: 'fixture') as tokens, \
-                            patch('promotion_schedule.promotion_step', return_value='waiting') as prefix, \
-                            patch('promotion_schedule.datetime') as clock:
+                    with patch('agf.promotion.schedule.AppToken', return_value=lambda: 'fixture') as tokens, \
+                            patch('agf.promotion.schedule.promotion_step', return_value='waiting') as prefix, \
+                            patch('agf.promotion.schedule.datetime') as clock:
                         selective = Mock(return_value='waiting')
                         clock.now.return_value = SimpleNamespace(hour=hour)
                         run_promotions(stop, config, b'fixture', quickfix_queue=work, selective_step=selective)
@@ -76,9 +76,9 @@ class PromotionScheduleTests(unittest.TestCase):
         stop = StopAfterTwoWaits()
         due = Mock(side_effect=[True, False])
         selective = Mock(return_value='waiting-checks')
-        with patch('promotion_schedule.AppToken', return_value=lambda: 'fixture'), \
-                patch('promotion_schedule.promotion_step') as prefix, \
-                patch('promotion_schedule.datetime') as clock:
+        with patch('agf.promotion.schedule.AppToken', return_value=lambda: 'fixture'), \
+                patch('agf.promotion.schedule.promotion_step') as prefix, \
+                patch('agf.promotion.schedule.datetime') as clock:
             clock.now.return_value = SimpleNamespace(hour=12)
             run_promotions(stop, config, b'fixture', selective_step=selective, selective_retry_due=due)
         selective.assert_called_once()
@@ -101,10 +101,10 @@ class PromotionScheduleTests(unittest.TestCase):
         transport = Mock()
         errors = io.StringIO()
 
-        with patch('promotion_schedule.AppToken', return_value=lambda: 'fixture'), \
-                patch('promotion_schedule.datetime') as clock, \
-                patch('promotion_schedule.rate_limits.app_delay', return_value=0), \
-                patch('promotion_schedule.promotion_step') as prefix, \
+        with patch('agf.promotion.schedule.AppToken', return_value=lambda: 'fixture'), \
+                patch('agf.promotion.schedule.datetime') as clock, \
+                patch('agf.promotion.schedule.rate_limits.app_delay', return_value=0), \
+                patch('agf.promotion.schedule.promotion_step') as prefix, \
                 contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
             clock.now.return_value = SimpleNamespace(hour=12)
             run_promotions(stop, config, b'fixture', transport=transport,
@@ -125,8 +125,8 @@ class PromotionScheduleTests(unittest.TestCase):
         work.put(3)
         due = Mock(side_effect=[True, False])
         selective = Mock(side_effect=['notice-complete', 'merged'])
-        with patch('promotion_schedule.AppToken', return_value=lambda: 'fixture'), patch(
-            'promotion_schedule.datetime'
+        with patch('agf.promotion.schedule.AppToken', return_value=lambda: 'fixture'), patch(
+            'agf.promotion.schedule.datetime'
         ) as clock:
             clock.now.return_value = SimpleNamespace(hour=12)
             run_promotions(StopAfterTwoWaits(), config, b'fixture', quickfix_queue=work,
@@ -139,9 +139,9 @@ class PromotionScheduleTests(unittest.TestCase):
              'promotion_enabled': True, 'promotion_mode': 'selective'},
         ]}
         output = io.StringIO()
-        with patch('promotion_schedule.AppToken') as token, \
-                patch('promotion_schedule.promotion_step') as prefix, \
-                patch('promotion_schedule.datetime') as clock, contextlib.redirect_stderr(output):
+        with patch('agf.promotion.schedule.AppToken') as token, \
+                patch('agf.promotion.schedule.promotion_step') as prefix, \
+                patch('agf.promotion.schedule.datetime') as clock, contextlib.redirect_stderr(output):
             clock.now.return_value = SimpleNamespace(hour=4)
             run_promotions(StopAfterTwoWaits(), config, b'fixture')
         token.assert_not_called()
@@ -153,9 +153,9 @@ class PromotionScheduleTests(unittest.TestCase):
         config = {'app_id': 1, 'installation_id': 2, 'projects': [
             {'repository_id': 3, 'owner': 'example', 'repository': 'repo', 'promotion_enabled': True}]}
         output = io.StringIO()
-        with patch('promotion_schedule.AppToken', return_value=lambda: 'synthetic-token'), \
-                patch('promotion_schedule.promotion_step', return_value='waiting-checks'), \
-                patch('promotion_schedule.datetime') as clock, contextlib.redirect_stderr(output):
+        with patch('agf.promotion.schedule.AppToken', return_value=lambda: 'synthetic-token'), \
+                patch('agf.promotion.schedule.promotion_step', return_value='waiting-checks'), \
+                patch('agf.promotion.schedule.datetime') as clock, contextlib.redirect_stderr(output):
             clock.now.side_effect = [SimpleNamespace(hour=4), SimpleNamespace(hour=5)]
             run_promotions(stop, config, b'not-a-key')
         self.assertIn('FLOW attention: promotion-incomplete repo=3', output.getvalue())
@@ -165,9 +165,9 @@ class PromotionScheduleTests(unittest.TestCase):
         config = {'app_id': 1, 'installation_id': 2, 'projects': [
             {'repository_id': 3, 'owner': 'example', 'repository': 'repo', 'promotion_enabled': True}]}
         output = io.StringIO()
-        with patch('promotion_schedule.AppToken', return_value=lambda: 'synthetic-token'), \
-                patch('promotion_schedule.promotion_step', return_value='waiting'), \
-                patch('promotion_schedule.datetime') as clock, contextlib.redirect_stderr(output):
+        with patch('agf.promotion.schedule.AppToken', return_value=lambda: 'synthetic-token'), \
+                patch('agf.promotion.schedule.promotion_step', return_value='waiting'), \
+                patch('agf.promotion.schedule.datetime') as clock, contextlib.redirect_stderr(output):
             clock.now.side_effect = [SimpleNamespace(hour=4), SimpleNamespace(hour=5)]
             run_promotions(stop, config, b'not-a-key')
         self.assertEqual(output.getvalue(), '')
@@ -185,10 +185,10 @@ class PromotionScheduleTests(unittest.TestCase):
             def step(_transport, _token, _owner, _repo, *, deployment_ready):
                 return 'merged' if deployment_ready('a'*40) else 'deployment-blocked'
             output = io.StringIO()
-            with patch('promotion_schedule.AppToken', return_value=lambda: 'fixture'), \
-                    patch('promotion_schedule.trusted_executor', return_value=executor), \
-                    patch('promotion_schedule.promotion_step', side_effect=step), \
-                    patch('promotion_schedule.datetime') as clock, contextlib.redirect_stderr(output):
+            with patch('agf.promotion.schedule.AppToken', return_value=lambda: 'fixture'), \
+                    patch('agf.promotion.schedule.trusted_executor', return_value=executor), \
+                    patch('agf.promotion.schedule.promotion_step', side_effect=step), \
+                    patch('agf.promotion.schedule.datetime') as clock, contextlib.redirect_stderr(output):
                 clock.now.side_effect = [SimpleNamespace(hour=4), SimpleNamespace(hour=5)]
                 run_promotions(StopAfterTwoWaits(), config, b'fixture')
             self.assertIn('promotion-deployment-blocked', output.getvalue())

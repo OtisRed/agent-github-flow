@@ -2,8 +2,8 @@
 from urllib.parse import urlencode
 
 from deployment_source import strict_candidate_matches, strict_promotion_branch
-from promotion_inventory import inventory
-from promotion_plan import SHA
+from agf.promotion.prefix_inventory import inventory
+from agf.promotion.prefix_plan import SHA
 
 
 CREATE_REF = '''mutation($repo:ID!,$name:String!,$oid:GitObjectID!){

@@ -13,8 +13,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_errors import GitHubRequestError
 from mvp_store import Store
-from selective_promotion_executor import run_prepared_promotion
-from selective_promotion_merge import SelectiveMergeJournal, request_github_squash, selective_merge_step
+from agf.promotion.executor import run_prepared_promotion
+from agf.promotion.merge import SelectiveMergeJournal, request_github_squash, selective_merge_step
 
 
 class SelectiveMergeTests(unittest.TestCase):
@@ -169,10 +169,10 @@ class SelectiveMergeTests(unittest.TestCase):
                     return run_prepared_promotion(transport, "fixture", project,
                                                   project_token="fixture", journal_path=path)
 
-                with patch("selective_promotion_executor.read_private_file",
+                with patch("agf.promotion.executor.read_private_file",
                            return_value=json.dumps(staged).encode()), patch(
-                    "selective_promotion_executor.observe_candidate", side_effect=observe
-                ), patch("selective_promotion_flow.verify_candidate_ci", return_value=proof):
+                    "agf.promotion.executor.observe_candidate", side_effect=observe
+                ), patch("agf.promotion.flow.verify_candidate_ci", return_value=proof):
                     sent = failure == "squash-response"
                     self.assertEqual(run(), "unknown" if sent else "failed")
                     self.assertEqual(len(self.writes), int(sent))

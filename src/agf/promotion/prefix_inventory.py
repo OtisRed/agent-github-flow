@@ -2,7 +2,7 @@
 import re
 from urllib.parse import urlencode
 
-from promotion_plan import SHA, closed_prefix, issue_reference
+from agf.promotion.prefix_plan import SHA, closed_prefix, issue_reference
 from deployment_source import approved_scope, pull_request_merge_oid
 
 

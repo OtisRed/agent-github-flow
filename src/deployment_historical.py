@@ -2,7 +2,7 @@
 
 from deployment_source import SHA, branch_head, pull_request_merge_oid
 from mvp_decision import _date
-from selective_promotion_github import _pages, _merged_sources
+from agf.promotion.github import _pages, _merged_sources
 
 
 def validate_historical_pin(pin):

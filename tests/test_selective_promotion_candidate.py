@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from selective_promotion_candidate import CandidateError, build_candidate
-from selective_promotion_plan import plan_selective
+from agf.promotion.candidate import CandidateError, build_candidate
+from agf.promotion.selective_plan import plan_selective
 
 
 def git(repo, *args):
