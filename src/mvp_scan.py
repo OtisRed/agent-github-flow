@@ -2,6 +2,50 @@
 import queue
 import threading
 import time
+from dataclasses import dataclass
+from datetime import timedelta
+
+
+@dataclass(frozen=True)
+class MaintenancePlan:
+    nightly: bool
+    backup: bool
+    collect: bool
+    advance_deadline: bool
+
+
+def plan_maintenance(now, monotonic_now, *, last_night, next_scan, pending_scans,
+                     backup_pending, collecting, has_projects):
+    """Decide which maintenance operations are due before polling ready work."""
+    nightly = now.hour >= 2 and now.date() != last_night
+    pending = pending_scans or (nightly and has_projects)
+    backup = backup_pending or nightly
+    due = (pending or backup) and (nightly or monotonic_now >= next_scan)
+    collect = due and pending and not collecting
+    return MaintenancePlan(nightly, due and backup, collect, due and (collect or not pending))
+
+
+def initial_night(now):
+    today = now.date()
+    return today if now.hour >= 2 else today - timedelta(days=1)
+
+
+def plan_work(*, ready_issue, scan_backlog, pending_scans, backup_pending, collecting):
+    """Prioritize queued work and allow archive only after reconciliation."""
+    if ready_issue:
+        return "issue"
+    if scan_backlog:
+        return "stage"
+    if pending_scans or backup_pending or collecting:
+        return "wait"
+    return "archive"
+
+
+def record_candidates(pending, backlog, *, collection_epoch, current_epoch, repository_id, candidates):
+    """Keep useful candidates from an older collection without completing a newer scan."""
+    backlog.extend((repository_id, number) for number in candidates)
+    if collection_epoch == current_epoch:
+        pending.discard(repository_id)
 
 
 def stage_one(store, backlog):

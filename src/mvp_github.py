@@ -128,6 +128,7 @@ class GitHub:
         self.app_token, self.project_token, self.transport = app_token, project_token, transport
         self.pr_flow_token = pr_flow_token
         self._last = None
+        self._card_locator = None
 
     def read_pr_candidates(self, issue_number):
         if self.pr_flow_token is None:
@@ -493,6 +494,51 @@ class GitHub:
         return self._read_project_card(matches[0], issue_id)[3]
 
 
+    def _find_card(self, issue_number, issue_id):
+        # Keep a locator for the last complete read, never a cached card or status.
+        locator, self._card_locator = self._card_locator, None
+        if locator is not None and locator[0] == issue_id:
+            _, numeric_id, node_id, project_url = locator
+            path = f"/users/{self.project_owner}/projectsV2/{self.project_number}/items/{numeric_id}"
+            try:
+                card, _ = self.transport(path, self.project_token)
+            except GitHubRequestError as exc:
+                if exc.category != "http-404":
+                    raise
+            else:
+                if isinstance(card, dict) and isinstance(card.get("content"), dict):
+                    content = card["content"]
+                    repo_url = content.get("repository_url")
+                    if (_id(card.get("id")) and card["id"] == numeric_id and card.get("node_id") == node_id
+                            and card.get("project_url") == project_url and card.get("content_type") == "Issue"
+                            and "archived_at" in card and card["archived_at"] is None
+                            and content.get("node_id") == issue_id and type(content.get("number")) is int
+                            and content["number"] == issue_number
+                            and isinstance(repo_url, str)
+                            and repo_url.casefold() == (API + f"/repos/{self.owner}/{self.repository}").casefold()):
+                        return card
+
+        matches = []
+        for item in self._project_items():
+            if (not isinstance(item, dict) or not _node(item.get("node_id"))
+                    or item.get("content_type") not in ("Issue", "PullRequest", "DraftIssue")
+                    or "archived_at" not in item):
+                raise ValueError("Invalid Project item")
+            content = item.get("content")
+            if item["content_type"] == "Issue" and (not isinstance(content, dict) or not _node(content.get("node_id"))):
+                raise ValueError("Project issue identity unavailable")
+            if item["content_type"] == "Issue" and content["node_id"] == issue_id:
+                if item["archived_at"] is not None:
+                    raise ValueError("Project card is archived")
+                matches.append(item)
+        if len(matches) > 1:
+            raise ValueError("Ambiguous Project card")
+        if not matches:
+            archived = self._archived_item(issue_number, issue_id)
+            if archived is not None:
+                matches.append(archived)
+        return matches[0] if matches else None
+
     def read(self, repository_id, issue_number):
         self._last = None
         if repository_id != self.repository_id or type(issue_number) is not int or issue_number <= 0:
@@ -529,44 +575,29 @@ class GitHub:
         if any(not isinstance(item["created_at"], str) or type(item["id"]) is not int for item in reopens):
             raise ValueError("Invalid reopen event")
         reopens.sort(key=lambda item: (item["created_at"], item["id"]))
-        items = self._project_items()
-        matches = []
-        for item in items:
-            if (not isinstance(item, dict) or not _node(item.get("node_id"))
-                    or item.get("content_type") not in ("Issue", "PullRequest", "DraftIssue")
-                    or "archived_at" not in item):
-                raise ValueError("Invalid Project item")
-            content = item.get("content")
-            if item["content_type"] == "Issue" and (not isinstance(content, dict) or not _node(content.get("node_id"))):
-                raise ValueError("Project issue identity unavailable")
-            if item["content_type"] == "Issue" and content["node_id"] == issue["node_id"]:
-                if item["archived_at"] is not None:
-                    raise ValueError("Project card is archived")
-                matches.append(item)
-        if len(matches) > 1:
-            raise ValueError("Ambiguous Project card")
-        if not matches:
-            archived = self._archived_item(issue_number, issue["node_id"])
-            if archived is not None:
-                matches.append(archived)
+        card = self._find_card(issue_number, issue["node_id"])
         variables = {"owner": self.project_owner, "number": self.project_number}
-        if not matches:
+        if card is None:
             data = self._graphql(PROJECT_ID_QUERY, variables)
             project = (data.get("user") or {}).get("projectV2") or {}
             if not _node(project.get("id")):
                 raise ValueError("Unknown Project")
             return {"complete": True, "missing_card": True, "state": issue["state"].upper(),
                     "created_at": issue.get("created_at"), "updated_at": issue.get("updated_at")}
-        item_id = matches[0].get("node_id")
+        item_id = card.get("node_id")
         if not _node(item_id):
             raise ValueError("Invalid Project card")
-        project_id, field_id, mapping, status = self._read_project_card(matches[0], issue["node_id"])
-        archived = matches[0]["archived_at"] is not None
-        # Re-read the issue header after paginated reads. The worker also reads
+        project_id, field_id, mapping, status = self._read_project_card(card, issue["node_id"])
+        archived = card["archived_at"] is not None
+        # Re-read the issue header after collecting the snapshot. The worker also reads
         # the complete snapshot twice before it attempts a status change.
         again, _ = self.transport(path, token)
         if any(issue.get(key) != again.get(key) for key in ("node_id", "state", "created_at", "updated_at")):
             raise ValueError("Issue changed during read")
+        numeric_id = card.get("id")
+        project_url = card.get("project_url")
+        if not archived and _id(numeric_id) and isinstance(project_url, str):
+            self._card_locator = (issue["node_id"], numeric_id, item_id, project_url)
         self._last = {"repo": repository_id, "number": issue_number, "project": project_id, "item": item_id,
                       "field": field_id, "options": mapping, "missing": False, "archived": archived,
                       "state": issue["state"]}
