@@ -540,7 +540,7 @@ class GitHub:
                 matches.append((item["id"], item["isArchived"]))
         return matches == [(card_id, False)]
 
-    def _find_card(self, issue_number, issue_id, *, verify_hint=False, record_path=None):
+    def _find_card(self, issue_number, issue_id, *, verify_hint=False, record_path=None, full_read=None):
         # Keep a locator for the last complete read, never a cached card or status.
         locator, self._card_locator = self._card_locator, None
         hint = self.scan_locators.pop(issue_number, None)
@@ -572,6 +572,14 @@ class GitHub:
                             if record_path is not None:
                                 record_path("shortcut" if using_hint else "reuse")
                             return card
+
+        if full_read is not None:
+            card = full_read(issue_number, issue_id)
+            if card is None:
+                card = self._archived_item(issue_number, issue_id)
+            if record_path is not None:
+                record_path("rust-fallback" if using_hint and hint is not None else "rust-full")
+            return card
 
         matches = []
         for item in self._project_items():
