@@ -28,6 +28,7 @@ from agf.controller.reconciliation import (
     plan_maintenance, plan_work, queue_report, stage_one,
 )
 from agf.controller.store import Store, sqlite_busy
+from agf.controller.postgres import PostgresQueueError
 from agf.controller.postgres_release import PostgresRelease, ReleaseQueue
 from agf.issues.worker import process_one
 from agf.issues.rust_decision import selection
@@ -277,6 +278,7 @@ def migrate_v1(config):
 
 def run(config, *, postgres_controller=None):
     engine = None
+    runtime_queue = None
     children = direct.Fleet()
     state = Path(config["state_path"])
     _private_directory(state.parent)
@@ -311,6 +313,8 @@ def run(config, *, postgres_controller=None):
             store = ReleaseQueue(sqlite_store, postgres_controller.store, selected_direct)
             store.check(p["repository_id"] for p in config["projects"] if p.get("status_enabled") is not False)
             sqlite_store.enable_scheduling()
+            postgres_controller.store.enable_runtime_queue()
+            runtime_queue = postgres_controller.store
         if not isolated:
             engine = native.Worker(owner) if owner else None
             project_token = None
@@ -538,6 +542,10 @@ def run(config, *, postgres_controller=None):
                                                   collection_epoch=scan_results_epoch, current_epoch=scan_epoch)
             try:
                 row = next_row()
+            except PostgresQueueError:
+                print("FLOW attention: queue-read-unavailable", file=sys.stderr, flush=True)
+                stop.wait(1)
+                continue
             except (sqlite3.OperationalError, direct.QueueBusy) as error:
                 _pause_busy_queue(error, stop)
                 continue
@@ -643,6 +651,8 @@ def run(config, *, postgres_controller=None):
                 server.shutdown()
                 thread.join(timeout=10)
             server.server_close()
+        if runtime_queue is not None:
+            runtime_queue.close_runtime_queue()
         os.close(fd)
 
 
