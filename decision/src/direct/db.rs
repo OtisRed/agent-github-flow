@@ -77,17 +77,7 @@ fn complete(t: &Transaction, repo: i64, row: &Row, d: &V, wake: bool) -> Result<
             params![repo, row.n, row.g, proof, now()],
         )?;
     }
-    if matches!(
-        repo,
-        1177770130
-            | 1389497586
-            | 1441717950
-            | 1444254170
-            | 1445437304
-            | 1450293166
-            | 1462623765
-            | 1465201818
-    ) {
+    if uses_workspace_ready(repo) {
         t.execute(
             "DELETE FROM workspace_ready WHERE repository_id=? AND issue_number=?",
             key,
@@ -103,16 +93,85 @@ fn complete(t: &Transaction, repo: i64, row: &Row, d: &V, wake: bool) -> Result<
     }
     Ok(())
 }
-fn owner_ids(p: &V, repo: i64) -> Result<String> {
+pub(super) fn uses_workspace_ready(repo: i64) -> bool {
+    matches!(
+        repo,
+        1177770130
+            | 1389497586
+            | 1441717950
+            | 1444254170
+            | 1445437304
+            | 1450293166
+            | 1462623765
+            | 1465201818
+            | 1519280514
+    )
+}
+pub(super) fn owner_ids(p: &V, repo: i64) -> Result<String> {
     let Some(list) = p.get("direct_owners") else {
         return Ok(json!([repo]).to_string());
     };
     let ids = list.as_array().ok_or_else(|| anyhow::anyhow!("owners"))?;
-    ensure!((2..=6).contains(&ids.len()) && ids.contains(&json!(repo)), "owners");
+    let cap = if cfg!(feature = "postgres-storage")
+        && matches!(s(&p["state_backend"]), "postgres" | "postgres-release") {
+        7
+    } else {
+        6
+    };
+    ensure!(
+        (2..=cap).contains(&ids.len()) && ids.contains(&json!(repo)),
+        "owners"
+    );
     for (i, item) in ids.iter().enumerate() {
         ensure!(id(item)? > 0 && !ids[..i].contains(item), "invalid owner");
     }
     Ok(list.to_string())
+}
+
+pub(super) fn validate_quarantine(
+    repo: i64,
+    n: i64,
+    row: &Row,
+    request: &V,
+    rev: i64,
+) -> Result<()> {
+    let op = &row.op;
+    ensure!(
+        request["repo"] == repo
+            && request["live"] == row.g
+            && op["repo"] == repo
+            && op["num"] == n
+            && op["version"] == 14
+            && op["phase"] == "sent"
+            && op["review"] == true
+            && op["attempt"] == 3
+            && matches!(s(&op["kind"]), "status" | "handoff")
+            && op["quarantine"].is_null()
+            && id(&op["generation"])? <= row.g
+            && id(&op["due"])? <= now()
+            && op["revision"] == rev
+            && op["id"] == request["id"]
+            && s(&op["id"]).len() == 64
+            && s(&op["effect"]).len() == 64
+            && s(&op["card"]).len() == 64,
+        "quarantine"
+    );
+    Ok(())
+}
+pub(super) fn rejected_generation(
+    row: &Row, op: &V, event: &str, finish: bool,
+) -> Result<Option<i64>> {
+    if event != "rejected-stale" {
+        return Ok(None);
+    }
+    let generation = id(&op["rejected_generation"])?;
+    ensure!(
+        finish && op["phase"] == "sent" && op["revision"] == 2 && op["attempt"] == 0
+            && matches!(s(&op["kind"]), "status" | "archive" | "park")
+            && op["generation"] == row.g && generation > row.g,
+        "unsafe refusal"
+    );
+    Ok(Some(generation))
 }
 
 impl Db {
@@ -186,13 +245,32 @@ impl Db {
         })
     }
     pub fn stage(&mut self, n: i64, nightly: bool) -> Result<()> {
-        self.enqueue(n, nightly, false)
+        ensure!(
+            self.enqueue(n, nightly, false)?,
+            "database busy before enqueue"
+        );
+        Ok(())
     }
-    pub fn enqueue(&mut self, n: i64, nightly: bool, live: bool) -> Result<()> {
+
+    // False means BEGIN IMMEDIATE failed before any enqueue statement ran.
+    // Once a transaction starts, every error remains a refused operation.
+    pub fn enqueue(&mut self, n: i64, nightly: bool, live: bool) -> Result<bool> {
         let repo = self.repo;
-        let t = self
+        let t = match self
             .c
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+        {
+            Ok(transaction) => transaction,
+            Err(error)
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ) =>
+            {
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        };
         let key = [repo, n];
         if nightly {
             ensure!(!t.query_row("SELECT EXISTS(SELECT 1 FROM issues WHERE repository_id=? AND issue_number=? AND
@@ -212,7 +290,7 @@ impl Db {
         )?
         .execute(params![live, now(), repo, n])?;
         t.commit()?;
-        Ok(())
+        Ok(true)
     }
     pub fn cooldown(&self, until: i64) -> Result<()> {
         if until > now() {
@@ -228,11 +306,26 @@ impl Db {
             )?
             .query_row([self.repo], |r| r.get(0))?)
     }
+    pub fn resume_cooldown(&self, pending: i64) -> Result<i64> {
+        let persisted = self.pause()?;
+        // A previous turn could have received a rate limit and then failed
+        // to persist it. Keep the deadline until SQLite accepts the write.
+        if pending > persisted {
+            self.cooldown(pending)?;
+        }
+        Ok(pending.max(persisted))
+    }
     fn transaction(&mut self, row: &Row) -> Result<Transaction<'_>> {
+        self.transaction_for(row, None)
+    }
+    fn transaction_for(&mut self, row: &Row, rejected: Option<i64>) -> Result<Transaction<'_>> {
         let t = self
             .c
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure!(t.query_row("SELECT EXISTS(SELECT 1 FROM issues WHERE repository_id=? AND issue_number=? AND generation=? AND generation>max(completed_generation,blocked_generation))",[self.repo,row.n,row.g],|r|r.get::<_,bool>(0))?,"generation");
+        let exact = rejected.is_none().then_some(row.g);
+        ensure!(t.query_row("SELECT EXISTS(SELECT 1 FROM issues WHERE repository_id=? AND issue_number=?
+            AND (generation=? OR generation>=?) AND generation>max(completed_generation,blocked_generation))",
+            params![self.repo,row.n,exact,rejected], |r|r.get::<_,bool>(0))?,"generation");
         Ok(t)
     }
     pub fn reserve(&mut self, row: &Row, mut op: V) -> Result<V> {
@@ -281,26 +374,7 @@ impl Db {
         let mut op = row.op.clone();
         let rev = id(&request["revision"])?;
         let ticket = id(&request["ticket"])?;
-        ensure!(
-            request["repo"] == repo
-                && request["live"] == row.g
-                && op["repo"] == repo
-                && op["num"] == n
-                && op["version"] == 14
-                && op["phase"] == "sent"
-                && op["review"] == true
-                && op["attempt"] == 3
-                && matches!(s(&op["kind"]), "status" | "handoff")
-                && op["quarantine"].is_null()
-                && id(&op["generation"])? <= row.g
-                && id(&op["due"])? <= now()
-                && op["revision"] == rev
-                && op["id"] == request["id"]
-                && s(&op["id"]).len() == 64
-                && s(&op["effect"]).len() == 64
-                && s(&op["card"]).len() == 64,
-            "quarantine"
-        );
+        validate_quarantine(repo, n, &row, request, rev)?;
         let t = self.transaction(&row)?;
         let uid = std::fs::metadata("/proc/self")?.uid();
         op["quarantine"] = json!({"uid":uid,"ticket":ticket,"live":row.g,"checks":0,"at":now()});
@@ -317,7 +391,8 @@ impl Db {
     }
     pub fn save(&mut self, row: &Row, op: &mut V, event: &str, finish: bool) -> Result<()> {
         let repo = self.repo;
-        let t = self.transaction(row)?;
+        let rejected = rejected_generation(row, op, event, finish)?;
+        let t = self.transaction_for(row, rejected)?;
         let rev = id(&op["revision"])?;
         require_one(t.execute(
             "DELETE FROM native_ops WHERE repo=? AND num=? AND id=? AND revision=?",
@@ -327,7 +402,7 @@ impl Db {
         audit(&t, op, event)?;
         if finish {
             let positive = matches!(event, "observed" | "receipt");
-            ensure!(positive || op["phase"] == "prepared", "unsafe");
+            ensure!(positive || rejected.is_some() || op["phase"] == "prepared", "unsafe");
             require_one(t.execute("UPDATE issues SET retry_after=NULL,error_code=NULL,
           comment_id=coalesce(CASE WHEN ? THEN uncertain_comment_id END,comment_id),comment_digest=coalesce(CASE WHEN ? THEN uncertain_comment_digest END,comment_digest),
           uncertain_since=NULL,uncertain_generation=NULL,uncertain_target=NULL,uncertain_comment_id=NULL,uncertain_comment_digest=NULL
@@ -389,6 +464,81 @@ impl Db {
             move_tail(&t, repo, row.n)?;
         }
         t.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seventh_owner_is_only_available_to_the_postgres_integration() {
+        let mut profile = json!({"direct_owners":[1,2,3,4,5,6,7]});
+        assert!(owner_ids(&profile, 1).is_err());
+        profile["state_backend"] = json!("postgres");
+        assert_eq!(
+            owner_ids(&profile, 1).is_ok(),
+            cfg!(feature = "postgres-storage")
+        );
+        profile["direct_owners"] = json!([1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(owner_ids(&profile, 1).is_err());
+    }
+
+    #[test]
+    fn a_busy_cooldown_is_persisted_before_the_next_turn() -> Result<()> {
+        let path = "file:agf-pending-cooldown-test?mode=memory&cache=shared";
+        let holder = Connection::open(path)?;
+        holder.execute_batch(
+            "CREATE TABLE direct_budget(repo INTEGER PRIMARY KEY, until_time INTEGER NOT NULL)",
+        )?;
+        let db = Db {
+            c: Connection::open(path)?,
+            repo: 1,
+            owners: "[1]".into(),
+        };
+        let deadline = now() + 120;
+        holder.execute_batch("BEGIN IMMEDIATE")?;
+        assert!(db.resume_cooldown(deadline).is_err());
+        holder.execute_batch("ROLLBACK")?;
+        assert_eq!(db.pause()?, 0);
+        assert_eq!(db.resume_cooldown(deadline)?, deadline);
+        assert_eq!(db.pause()?, deadline);
+        assert_eq!(db.resume_cooldown(0)?, deadline);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_busy_begin_reports_not_started() -> Result<()> {
+        let path = "file:agf-wake-contention-test?mode=memory&cache=shared";
+        let holder = Connection::open(path)?;
+        holder.execute_batch(
+            "CREATE TABLE issues(repository_id, issue_number, generation,
+                completed_generation DEFAULT 0, blocked_generation DEFAULT 0, retry_after,
+                UNIQUE(repository_id, issue_number));
+             CREATE TABLE work_queue(position INTEGER PRIMARY KEY, repository_id, issue_number,
+                UNIQUE(repository_id, issue_number));
+             CREATE TABLE queue_info(position INTEGER PRIMARY KEY, live, queued_at);",
+        )?;
+        let mut db = Db {
+            c: Connection::open(path)?,
+            repo: 1,
+            owners: "[1]".into(),
+        };
+        db.c.busy_timeout(Duration::ZERO)?;
+        holder.execute_batch("BEGIN IMMEDIATE")?;
+        assert!(!db.enqueue(9, false, true)?);
+        holder.execute_batch("ROLLBACK")?;
+        assert!(db.enqueue(9, false, true)?);
+        let generation: i64 =
+            db.c.query_row("SELECT generation FROM issues", [], |row| row.get(0))?;
+        assert_eq!(generation, 1);
+
+        holder.execute_batch("DROP TABLE queue_info")?;
+        assert!(db.enqueue(9, false, true).is_err());
+        let generation: i64 =
+            db.c.query_row("SELECT generation FROM issues", [], |row| row.get(0))?;
+        assert_eq!(generation, 1);
         Ok(())
     }
 }

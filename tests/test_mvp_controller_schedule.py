@@ -196,6 +196,7 @@ class NightlyControllerTests(unittest.TestCase):
         server = Mock()
         thread = Mock()
         store = Mock()
+        store.release_binding.return_value = None
         store.next_pending.return_value = None
         store.queue_stats.return_value = (0, 0, 0)
 

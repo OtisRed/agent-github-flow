@@ -424,7 +424,7 @@ impl Api {
         }
         Ok(V::Array(prs))
     }
-    pub fn write(&mut self, n: i64, x: &V, op: &V, target: &str) -> Result<()> {
+    pub fn write(&mut self, n: i64, x: &V, op: &V, target: &str) -> Result<Option<i64>> {
         super::lease(&self.cfg)?;
         let kind = s(&op["kind"]);
         match kind {
@@ -440,13 +440,20 @@ impl Api {
                 );
             }
             "archive" | "park" | "status" => {
-                ensure!(
-                    self.project_call(json!(["commit", n, op["id"], op["revision"]]))? == true,
-                    "not confirmed"
-                );
+                let reply = self.project_call(json!(["commit", n, op["id"], op["revision"]]))?;
+                if reply != true {
+                    let generation = id(&reply["generation"])?;
+                    ensure!(
+                        generation > id(&op["generation"])?
+                            && reply == json!({"refused":"stale-generation","id":op["id"],
+                                "revision":op["revision"],"generation":generation}),
+                        "not confirmed"
+                    );
+                    return Ok(Some(generation));
+                }
             }
             _ => bail!("kind"),
         }
-        Ok(())
+        Ok(None)
     }
 }
