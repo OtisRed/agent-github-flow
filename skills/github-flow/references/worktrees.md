@@ -1,6 +1,25 @@
 # Worktree location and lifecycle
 
-For each Git repository under `C:\Offline\Repozytoria`, the target location is `<primary-checkout>/worktrees/<task-or-issue>`. It is a local ignored directory, not another tracked copy of the project. If the active host requires a managed worktree lifecycle and chooses a different location, use that host's creation and archive tools and preserve its chosen location; do not duplicate or move a live worktree just to match the target path. This host constraint does not change the target for other workflows. If the host refuses to archive the active primary worktree, first select another existing workspace through the host; do not bypass that guard with Git deletion. Identify the primary checkout with Git's worktree registry; when already in a linked worktree, do not nest a new root under it. A future monorepo shares a root per actual Git repository; a project without a Git repository is not ready for Git worktrees. Detect paths, reparse points, worktree registrations and existing files before making changes.
+Use the primary checkout's ignored .worktrees/ and .tmp/ in every repository. Keep legacy locations until their owners migrate. Never nest or move an active checkout.
+
+## One entry point
+
+Run the trusted installed github-flow skill's `scripts/task.py` with Python 3.12+, Git and authenticated gh. Set `$task` to that absolute script path. During the AGF pilot use the reviewed smoke version. Run from the primary checkout. Use this same command across repositories when adopting the lifecycle. Check origin, local instructions and host ownership first. Do not start a parallel lifecycle beside a mandatory project adapter.
+
+```powershell
+python -B $task start 123-fix
+python -B $task register 123-fix --pr 456
+python -B $task register 123-fix --disposable report.txt
+python -B $task cleanup 123-fix
+# Only after all release checks below and explicit authority
+python -B $task cleanup 123-fix --apply --released --environment not-created
+```
+
+- Start checks both branches as below and prints checkout, scratch directory and exact base. Use a unique key per task. For quickfix use e.g. `quickfix-unique42`, then register `--issue 123 --pr 456` before review. Immediately register every draft. Use one key per PR. For multiple PRs or machines per issue reconcile all resources manually before one combined receipt.
+- Keep one-off outputs exclusively in the printed primary `.tmp/<key>/`. Register each disposable file by basename once final. Only flat, regular, single-link files matching recorded SHA-256 are eligible. Unknown files, nested directories or changes require inspection. Do not put credentials, user data or persistent environments here.
+- The checkout normally lives at `.worktrees/<key>/`. With a mandatory Codex host use `start 123-fix --codex` and attach the printed path to the chat. Always find it via primary `.worktrees/<key>.json`. Keep this local record for retries. Never commit it, copy it between clones or reuse a completed key. After interrupted creation or a stale lock, inspect the actual refs, record, directory and running processes before any repair.
+- Plan is read-only. Fetch beforehand if remote-tracking refs may lag. Only after verifying done, exclusive use, no protected/shared branch, no other PR resources, no unrecorded leftovers and full authority, pass `--released`. This is the operator's attestation, not automatic process detection. Release managed folders through their host first. Never force removal. Choose `--environment not-created`, `removed` after separate verified teardown, or `retained` only for an agreed persistent environment.
+- Apply synchronizes main and smoke, verifies closure and merged PR, removes eligible resources and posts the current cycle receipt as the authenticated trusted user. Read back the issue. If blocked, record the reason per the contract below and retry after resolution. For legacy/unregistered work, no-code, transfers, detached active chats or ambiguous cases use the manual checks below. Never post success for partial work. A completed record prevents reusing the key. No scheduled job is installed.
 
 ## Before creating a task worktree
 
@@ -8,7 +27,7 @@ For each Git repository under `C:\Offline\Repozytoria`, the target location is `
 2. Compare each local branch with its fetched counterpart. An equal branch needs no write, including a dirty main whose commit already matches. For a branch that is strictly behind and checked out, first confirm that checkout is clean, then fast-forward it with git merge --ff-only using the fetched SHA. For a branch that is behind and unoccupied, recheck the worktree registry and use git update-ref with its expected old SHA. A missing, unoccupied local branch can be created as a tracking branch from the fetched ref once its SHA matches the recorded value. If either branch is ahead, diverged, dirty and needs an update, unavailable, or changes during verification, report the discrepancy and stop before creating the worktree. Preserve existing edits and commits.
 3. Re-read both local and remote-tracking refs and confirm they match the recorded SHAs for their respective branches. Create the worktree from the exact recorded origin/smoke SHA using the applicable worktree tool, then verify the new worktree HEAD equals that SHA.
 
-Before first use, ensure `worktrees/` is ignored and contains no tracked entries: use `git ls-files -- worktrees/` and verify the effective rule with `git check-ignore -v --no-index worktrees/<probe>`. Prefer an existing project rule. For a local-only setup, an anchored `/worktrees/` rule in the main Git directory's `info/exclude` avoids changing tracked project files; preserve existing rules, use the Git-resolved path, and verify afterwards. Local exclude does not travel to other clones. Do not create or modify a separate Project manifest just for this preference.
+Before first use verify both directories are untracked and ignored. Start adds missing local rules to Git info/exclude. Prefer anchored /.worktrees/ and /.tmp/ entries in the project .gitignore for all clones.
 
 When an issue reaches verified `done`, promptly inspect its associated worktree, not every worktree in the repository. A PR merge, passing CI, age, or an old snapshot alone is not `done`. Re-read the live issue/Project state, PR and branch relationship; a failed read is unknown. Confirm the registry and exact canonical path, repository ownership, no lock, no running consumer, clean tracked and untracked state, no unpreserved work or unique commits, and integration/preservation of the branch. Check ignored files and junctions too: normal `git status` can miss user data. Treat secrets, user-created files, unknown ignored data, unverified status, dirty or locked worktrees, active PRs and active consumers as needs-review; do not delete them merely because the issue says done.
 

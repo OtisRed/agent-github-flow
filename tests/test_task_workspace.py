@@ -1,0 +1,153 @@
+import importlib.util
+import os
+from types import SimpleNamespace
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/github-flow/scripts/task.py"
+
+
+class Workspace(unittest.TestCase):
+    def setUp(self):
+        scratch = SCRIPT.parents[3] / ".tmp"
+        scratch.mkdir(exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / "project"
+        self.root.mkdir()
+        self.git("init", "-b", "main")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "user.name", "test")
+        self.git("commit", "--allow-empty", "-m", "base")
+        self.git("branch", "smoke")
+        self.git("init", "--bare", "../remote")
+        self.git("remote", "add", "origin", str(self.root.parent / "remote"))
+        self.git("push", "origin", "main", "smoke")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, text=True,
+                                       stderr=subprocess.STDOUT).strip()
+
+    def cli(self, *args, ok=True):
+        result = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=self.root,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, ok, result.stderr)
+        return result.stdout
+
+    def test_isolated(self):
+        self.cli("start", "42")
+        self.cli("start", "quickfix-two")
+        self.cli("start", "42", ok=False)
+        self.cli("start", "../bad", ok=False)
+        scratch = self.root / ".tmp/42/example"
+        scratch.write_text("test")
+        self.cli("register", "42", "--pr", "47", "--disposable", "example")
+        self.cli("register", "42", "--pr", "48", ok=False)
+        self.cli("register", "quickfix-two", "--issue", "77")
+        record = json.loads((self.root / ".worktrees/42.json").read_text())
+        self.assertEqual(record["pr"], 47)
+        self.assertEqual(record["base"], self.git("rev-parse", "origin/smoke"))
+        self.assertTrue((self.root / ".worktrees/42/.git").exists())
+        self.assertIn("example", record["files"])
+        self.assertFalse(self.git("status", "--porcelain"))
+
+    def test_ahead(self):
+        self.git("commit", "--allow-empty", "-m", "local")
+        self.cli("start", "42", ok=False)
+        self.assertFalse((self.root / ".worktrees/42").exists())
+
+    def fixture(self):
+        self.cli("start", "42")
+        work = self.root / ".worktrees/42"
+        (work / "change").write_text("ok")
+        self.git("-C", str(work), "add", "change")
+        self.git("-C", str(work), "commit", "-m", "change")
+        sha = self.git("rev-parse", "codex/42")
+        self.git("push", "origin", "codex/42", "codex/42:smoke")
+        self.cli("register", "42", "--pr", "47")
+        self.git("fetch", "origin")
+        spec = importlib.util.spec_from_file_location("agf_task", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        old = Path.cwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.root)
+        self.receipts = []
+        self.event = 123
+
+        def api(repo, endpoint, pages=False):
+            if "events?" in endpoint:
+                return [dict(event="closed", created_at="now", id=self.event)]
+            if "comments?" in endpoint:
+                return self.receipts
+            if endpoint == "issues/42":
+                return dict(state="closed", closed_at="now")
+            if endpoint == "pulls/47":
+                head = dict(repo=dict(full_name=repo), ref="codex/42", sha=sha)
+                return dict(merged=True, base=dict(ref="smoke"), head=head,
+                            merge_commit_sha=sha, body="Refs #42")
+            self.assertTrue(endpoint.startswith("pulls?"))
+            return []
+
+        real = mod.run
+
+        def run(*args, **kwargs):
+            if args[0] != "gh":
+                return real(*args, **kwargs)
+            if args[-1] == ".id":
+                return "7"
+            self.assertTrue(args[-1].startswith("body="))
+            self.receipts.append(dict(user=dict(id=7), body=args[-1][5:],
+                                      created_at="now", updated_at="now"))
+            return ""
+
+        mod.run = run
+        mod.api = api
+        mod.repository = lambda: "owner/repo"
+        task = mod.Task("42")
+
+        def clean(apply=True):
+            opts = SimpleNamespace(apply=apply, released=True, environment="not-created")
+            mod.cleanup(task, task.read(), opts)
+
+        return clean, work
+
+    def test_cleanup(self):
+        clean, work = self.fixture()
+        scratch = self.root / ".tmp/42/out"
+        scratch.write_text("test")
+        self.cli("register", "42", "--disposable", "out")
+        clean(False)
+        self.assertTrue(work.exists() and scratch.exists())
+        self.assertFalse(self.receipts)
+        scratch.write_text("changed")
+        with self.assertRaises(ValueError):
+            clean()
+        scratch.write_text("test")
+        (work / "mine").write_text("local")
+        with self.assertRaises(ValueError):
+            clean()
+        (work / "mine").unlink()
+        clean()
+        self.assertFalse(work.exists() or scratch.exists())
+        self.assertFalse(self.git("branch", "--list", "codex/42"))
+        self.assertFalse(self.git("ls-remote", "origin", "refs/heads/codex/42"))
+        clean()
+        self.assertEqual(len(self.receipts), 1)
+        self.assertIn("Cycle: 123\nScope: code", self.receipts[0]["body"])
+        self.event += 1
+        with self.assertRaises(ValueError):
+            clean()
+
+    def test_moved_remote(self):
+        clean, work = self.fixture()
+        self.git("push", "--force", "origin", "main:codex/42")
+        with self.assertRaisesRegex(ValueError, "branch moved"):
+            clean()
+        self.assertTrue(work.exists())
+        self.assertFalse(self.receipts)
