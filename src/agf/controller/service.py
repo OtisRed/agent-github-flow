@@ -29,6 +29,7 @@ from agf.controller.reconciliation import (
 from agf.controller.store import Store
 from agf.issues.worker import process_one
 from agf.issues.rust_decision import selection
+from agf.issues import direct, native, project_gate, protected
 from agf.promotion.prefix_plan import SHA
 from agf.promotion.schedule import promotion_mode, run_promotions
 from agf.promotion.executor import forward_sync_retry_due, notice_retry_due, run_prepared_promotion
@@ -190,16 +191,36 @@ def validate_config(config):
                 raise ValueError("Invalid PR handoff configuration")
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate project")
-    selection(config)
+    direct.selection(config, native.selection(config, selection(config)) or selection(config))
     return config
 
 
 def _load(path):
     def unique_selection(pairs):
-        if sum(k == "rust_decision_repository_id" for k, _ in pairs) > 1:
+        if any(sum(k == key for k, _ in pairs) > 1 for key in ("rust_decision_repository_id", native.KEY, direct.KEY, protected.PROFILE, "project_token_path", "projects")):
             raise ValueError("Duplicate Rust decision selection")
         return dict(pairs)
     return validate_config(json.loads(read_private_file(path), object_pairs_hook=unique_selection))
+
+
+def _load_archive(path, *, standalone_report=False):
+    config = _load(path)
+    if standalone_report and not any(k.startswith("rust_") for k in config):
+        # Legacy cleanup reports can run before controller initialization.
+        # Never treat an inaccessible or malformed existing DB as absent.
+        try:
+            os.lstat(config["state_path"])
+        except FileNotFoundError:
+            config["_protected_archive_store"] = None
+            return config
+    state = Store(config["state_path"])
+    # Never use any marker supplied in user JSON. Bind the actual local store.
+    guarded = direct.KEY in config or state.direct_schema()
+    protected.check(guarded or protected.PROFILE not in config, "unguarded-fallback")
+    config["_protected_archive_store"] = state if guarded else None
+    if guarded:
+        protected.readiness(config["project_token_path"], protected.profile(config))
+    return config
 
 
 def initialize(config):
@@ -228,6 +249,8 @@ def migrate_v1(config):
 
 
 def run(config):
+    engine = None
+    child = None
     state = Path(config["state_path"])
     _private_directory(state.parent)
     # Verify owner, file type and permissions without reading its content.
@@ -244,11 +267,24 @@ def run(config):
     wake_admission = AdmissionWake()
     try:
         store = Store(state)
-        store.next_pending()  # fail closed on a missing or incompatible database
+        guarded = direct.KEY not in config and store.direct_schema() is True
         selected = selection(config)
+        owner = native.selection(config, selected)
+        engine = native.Worker(owner) if owner else None
+        selected_direct = direct.selection(config, owner or selected)
+        project_token = None
+        if selected_direct or guarded:
+            project_token = project_gate.memory_token(config["project_token_path"], protected.profile(config))
+        elif protected.PROFILE in config:
+            raise protected.NotReady("unguarded-fallback")
+        if selected_direct is None:
+            store.next_pending()  # fail closed on a missing or incompatible database
+        if owner is not None:
+            store.bind_native(owner)
         store.enable_scheduling()
         webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
-        project_token = Credential(read_private_file(config['project_token_path']).decode('utf-8').strip(), 'project-pat')
+        if project_token is None:
+            project_token = Credential(read_private_file(config['project_token_path']).decode('utf-8').strip(), 'project-pat')
         private_key = load_app_private_key(read_private_file(config["app_key_path"]))
         registry = validate_registry([(config["installation_id"], p["repository_id"]) for p in config["projects"]])
         clients = {}
@@ -271,6 +307,10 @@ def run(config):
                             project_owner=project["project_owner"], project_number=project["project_number"],
                             app_token=token, project_token=project_token, pr_flow_token=pr_flow_token)
             clients[repository_id] = (client, project["enrolled_at"], frozenset(project["trusted_author_ids"]), pr_flow)
+            if repository_id == selected_direct:
+                child = direct.Direct(state, fd, project, token, pr_flow_token,project_token=project_token)
+                store.live_worker = child
+                client.transport = project_gate.Pool()
             if project.get("archive_require_evidence") is True:
                 archive_gates[repository_id] = archive_evidence(config, project, private_key)
             # A separate read-only client avoids sharing the worker's mutable
@@ -279,7 +319,15 @@ def run(config):
             scan_client = GitHub(repository_id=repository_id, owner=project["owner"], repository=project["repository"],
                                  project_owner=project["project_owner"], project_number=project["project_number"],
                                  app_token=scan_token, project_token=project_token)
+            if repository_id == selected_direct:
+                scan_client.transport = project_gate.Pool()
             scan_clients[repository_id] = (scan_client, project["enrolled_at"])
+        if selected_direct and child is None:
+            raise RuntimeError("Missing direct worker")
+
+        def next_row():
+            return child.pick(rotation.selection(), store) if child else store.next_pending(rotation.selection())
+
         readers = build_readers(config, private_key, store=store, clients=clients)
         quickfix_queue = queue.SimpleQueue()
         promotion_authors = {p['repository_id']: p['trusted_author_ids'] for p in config['projects']
@@ -337,7 +385,7 @@ def run(config):
             admission_thread.start()
         zone = ZoneInfo("Europe/Warsaw")
         last_night = initial_night(datetime.now(zone))
-        pending_scans = set(clients)  # startup reconciliation
+        pending_scans = set(scan_clients)  # startup reconciliation
         scan_backlog = ScanBacklog()
         rotation = Rotation()
         next_report = time.monotonic() + 60
@@ -350,6 +398,7 @@ def run(config):
             {repository_id: client[0] for repository_id, client in clients.items()}, archive_gates,
             now=lambda: datetime.now(zone), lock=lambda: _lock(str(state) + ".archive.lock"),
             enqueue=store.enqueue_now, wait=stop.wait,
+            store=store if owner or store.guarded() is True else None, direct=child,
         )
         backup_pending = True
         next_scan = time.monotonic()
@@ -370,7 +419,7 @@ def run(config):
                 collecting=scan_results is not None, has_projects=bool(clients))
             if maintenance.nightly:
                 scan_epoch += 1
-                pending_scans.update(clients)
+                pending_scans.update(scan_clients)
                 scan_in_progress = bool(pending_scans) or bool(scan_backlog)
                 scan_reason = "nightly"
                 backup_pending = True
@@ -403,7 +452,7 @@ def run(config):
             if scan_results is not None:
                 scan_results = drain_scan_results(scan_results, clients, pending_scans, scan_backlog,
                                                   collection_epoch=scan_results_epoch, current_epoch=scan_epoch)
-            row = store.next_pending(rotation.selection())
+            row = next_row()
 
             def work_plan():
                 return plan_work(ready_issue=row is not None, scan_backlog=bool(scan_backlog),
@@ -413,8 +462,12 @@ def run(config):
             work = work_plan()
             if work == "stage" or (scan_backlog and rotation.scan_due() and row and row["foreground"]):
                 try:
-                    stage_one(store, scan_backlog)
-                    row = store.next_pending(rotation.selection())
+                    if child and scan_backlog.peek()[0]==child.repo:
+                        child.stage(scan_backlog.peek()[1])
+                        scan_backlog.popleft()
+                    else:
+                        stage_one(store, scan_backlog)
+                    row = next_row()
                 except Exception:
                     print("FLOW attention: reconciliation-failed", file=sys.stderr, flush=True)
                     stop.wait(1)
@@ -438,8 +491,16 @@ def run(config):
             step_started = time.monotonic()
             work = 'event' if row['foreground'] else 'background'
             with worker_step(work, row['repository_id']) as step:
-                result = process_one(store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
-                                     pr_flow=pr_flow, rust_repository_id=selected)
+                if child is not None and row["repository_id"] == selected_direct:
+                    result = child.perform()
+                    print("FLOW direct: " + json.dumps({k:result.get(k,{}) for k in ("rust","broker")}), flush=True)
+                    if result["kind"] == "refused":
+                        raise RuntimeError("Direct worker refused")
+                elif engine is not None and row["repository_id"] == owner:
+                    result = engine.process(store, client, row, enrolled_at, authors, pr_flow)
+                else:
+                    result = process_one(store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
+                                         pr_flow=pr_flow, rust_repository_id=selected)
                 step.finish(result)
             print("FLOW worker: step seconds=" + str(round(time.monotonic() - step_started, 1)), flush=True)
             if result["kind"] in ("read-failed", "blocked", "write-uncertain", "awaiting-card"):
@@ -451,6 +512,10 @@ def run(config):
             if result["kind"] in ("rescan", "read-failed", "waiting"):
                 stop.wait(1)
     finally:
+        if child is not None:
+            child.close()
+        if engine is not None:
+            engine.close()
         stop.set()
         wake_admission.set()
         if admission_thread is not None:
@@ -467,14 +532,113 @@ def run(config):
         os.close(fd)
 
 
+def operations(config, args):
+    state = Path(config["state_path"])
+    _private_directory(state.parent)
+    info = os.stat(state, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError("Unsafe state")
+    fd = _lock(str(state) + ".lock")
+    try:
+        store = Store(state)
+        if args.action == "inspect-native":
+            print(json.dumps(dict(operations=store.inspect_native(), errors=store.errors(),
+                                  history=store.history(args.operation) if args.operation else [])))
+            return
+        owner = native.selection(config, selection(config))
+        direct_id = direct.selection(config, owner or selection(config))
+        if args.action == "downgrade-native":
+            if owner is not None or direct_id is not None:
+                raise ValueError("Disable worker first")
+            store.downgrade()
+            return
+        if args.action == "quarantine-native" and not direct_id:
+            raise ValueError("Direct owner required")
+        if direct_id:
+            project, = [p for p in config["projects"] if p["repository_id"] == direct_id]
+            op, = [o for o in store.inspect_native() if o["repo"] == direct_id and o["id"] == args.operation
+                   and o["revision"] == args.revision and o["live"] == args.generation and o["review"]
+                   and o["due"] <= time.time()]
+            if not args.ticket or args.ticket <= 0:
+                raise ValueError("Missing change number")
+            protected_token = project_gate.memory_token(config["project_token_path"], protected.profile(config))
+            if args.action == "quarantine-native":
+                if args.issue != op["num"]:
+                    raise ValueError("Issue mismatch")
+                child = direct.Direct(state,fd,project,None,project_token=protected_token)
+                try:
+                    reply = child.exchange(dict(action="quarantine",repo=direct_id,num=args.issue,
+                        id=args.operation,revision=args.revision,live=args.generation,ticket=args.ticket))
+                    if reply != {"kind":"quarantined"}:
+                        raise ValueError("Not quarantined")
+                    print("FLOW quarantine: unresolved; no replay")
+                    return
+                finally:
+                    child.close()
+            key = load_app_private_key(read_private_file(config["app_key_path"]))
+            app_args = config["app_id"], config["installation_id"], direct_id, key
+            pr = AppToken(*app_args,purpose="pr_handoff") if project.get("pr_flow_enabled") else None
+            child = direct.Direct(state,fd,project,AppToken(*app_args),pr,
+                                  project_token=protected_token)
+            try:
+                result = child.perform("confirm",key=dict(repository_id=direct_id,issue_number=op["num"],generation=args.generation),
+                                       manual=dict(id=args.operation,revision=args.revision,live=args.generation,ticket=args.ticket))
+                if result["kind"] != "rescan":
+                    raise ValueError("Not confirmed")
+                return
+            finally:
+                child.close()
+        if not owner or not args.ticket or args.ticket <= 0:
+            raise ValueError("Missing owner or change number")
+        op, = [o for o in store.inspect_native() if o["repo"] == owner and o["id"] == args.operation
+               and o["revision"] == args.revision and o["live"] == args.generation and o["review"]
+               and o["due"] <= time.time()]
+        store.bind_native(owner)
+        store.enable_scheduling()
+        project, = [p for p in config["projects"] if p["repository_id"] == owner]
+        key = load_app_private_key(read_private_file(config["app_key_path"]))
+        app = AppToken(config["app_id"], config["installation_id"], owner, key)
+        token = Credential(read_private_file(config["project_token_path"]).decode().strip(), "project-pat")
+        client = GitHub(repository_id=owner, owner=project["owner"], repository=project["repository"],
+                        project_owner=project["project_owner"], project_number=project["project_number"],
+                        app_token=app, project_token=token,
+                        pr_flow_token=AppToken(config["app_id"], config["installation_id"], owner, key,
+                                               purpose="pr_handoff") if project.get("pr_flow_enabled") else None)
+        pr = dict(app_author_id=project["pr_flow_app_author_id"]) if project.get("pr_flow_enabled") else None
+        engine = native.Worker(owner)
+        try:
+            result = engine.process(store, client, store.get(owner, op["num"]), project["enrolled_at"],
+                                    frozenset(project["trusted_author_ids"]), pr,
+                                    (args.operation, args.revision, args.generation, args.ticket))
+            print(json.dumps(result))
+            if result["kind"] != "rescan":
+                raise ValueError("Still uncertain")
+        finally:
+            engine.close()
+    finally:
+        os.close(fd)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Private agent-github-flow MVP service")
-    parser.add_argument("action", choices=("initialize", "initialize-deployment", "migrate-v1", "run"))
+    parser.add_argument("action", choices=("initialize", "initialize-deployment", "migrate-v1", "run",
+                                           "inspect-native", "confirm-native", "downgrade-native", "quarantine-native", "readiness-native"))
+    parser.add_argument("--operation")
+    for flag in ("revision", "generation", "ticket", "issue"):
+        parser.add_argument("--"+flag, type=int)
     parser.add_argument("config", help="Path to a private service-owned JSON config")
     args = parser.parse_args()
     try:
         config = _load(args.config)
-        if args.action == "initialize":
+        if args.action in ("initialize","initialize-deployment","migrate-v1") and protected.PROFILE in config:
+            protected.check(direct.KEY in config, "unguarded-fallback")
+        if direct.KEY in config and args.action in ("initialize","initialize-deployment","migrate-v1"):
+            protected.readiness(config["project_token_path"], protected.profile(config))
+        if args.action == "readiness-native":
+            print("FLOW storage and process ready:", protected.readiness(config["project_token_path"], protected.profile(config)))
+        elif args.action.endswith("-native"):
+            operations(config, args)
+        elif args.action == "initialize":
             initialize(config)
         elif args.action == "initialize-deployment":
             path = config.get('deployment_state_path')
@@ -486,6 +650,8 @@ def main():
             migrate_v1(config)
         else:
             run(config)
+    except protected.NotReady as exc:
+        raise SystemExit("FLOW protection blocked: " + str(exc)) from None
     except Exception as exc:
         # Do not print file contents, tokens, paths or HTTP response bodies.
         raise SystemExit("FLOW service failed: " + type(exc).__name__) from None

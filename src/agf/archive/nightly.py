@@ -9,7 +9,9 @@ from request_counts import request_scope
 
 
 class NightlyArchive:
-    def __init__(self, clients, evidence, *, now, lock, enqueue, wait):
+    def __init__(self, clients, evidence, *, now, lock, enqueue, wait, store=None, direct=None):
+        self.direct = direct
+        self.store = store
         self.clients = clients
         self.evidence = evidence
         self.now = now
@@ -35,6 +37,8 @@ class NightlyArchive:
             progress.stage = "plan"
             try:
                 with request_scope('archive', repository_id):
+                    if self.direct and repository_id==self.direct.repo:
+                        client.transport.begin(1000)
                     self.backlog.extend((repository_id, candidate) for candidate in
                                            archive_candidates(client, self.now()))
                 self.pending.remove(repository_id)
@@ -58,8 +62,7 @@ class NightlyArchive:
                     return True
                 try:
                     with request_scope('archive', repository_id):
-                        outcome = archive_one(self.clients[repository_id], candidate, self.now(),
-                                              evidence=self.evidence.get(repository_id), progress=progress)
+                        outcome = self._one(repository_id, candidate, progress)
                 finally:
                     os.close(lock)
                 if outcome == "changed":
@@ -83,3 +86,24 @@ class NightlyArchive:
             print("FLOW archive: nightly " + ("failed" if self.failed else "complete"), flush=True)
             self.in_progress = False
         return False
+
+    def _one(self, repo, candidate, progress):
+        if self.store and not (self.direct and repo==self.direct.repo):
+            from agf.controller.store import Store
+            if isinstance(self.store,Store) and self.store.fallback_fenced(repo,candidate[0]):
+                return "skipped"
+        client = self.clients[repo]
+        options = dict(evidence=self.evidence.get(repo), progress=progress)
+        if self.direct and repo==self.direct.repo:
+            client.transport.begin()
+            options["guarded"] = lambda first:self.direct.park(candidate[0],first)
+        elif self.store:
+            row = self.store.get(repo, candidate[0])
+            if row and (row["error_code"] or "").startswith(("v11-", "v12-", "v13-", "v14-")):
+                return "skipped"
+            if repo == self.store.native_repository:
+                from agf.issues.recovery import nightly_write
+                if not row or row["generation"] != row["completed_generation"]:
+                    return "skipped"
+                options["guarded"] = lambda first: nightly_write(self.store, client, row, candidate, first)
+        return archive_one(client, candidate, self.now(), **options)

@@ -21,6 +21,27 @@ sys.path.insert(0, str(ROOT / "src"))
 
 @unittest.skipUnless(os.name == "posix" and importlib.util.find_spec("cryptography"), "POSIX and cryptography required")
 class ServiceTests(unittest.TestCase):
+    def test_standalone_cleanup_exception_requires_absent_state_and_legacy_config(self):
+        from unittest.mock import patch
+        from agf.controller import service
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "controller.sqlite"
+            config = {"state_path": str(path), "_protected_archive_store": "untrusted"}
+            with patch.object(service, "_load", side_effect=lambda _: dict(config)):
+                loaded = service._load_archive("fixture", standalone_report=True)
+                self.assertIsNone(loaded["_protected_archive_store"])
+                with self.assertRaises(sqlite3.OperationalError):
+                    service._load_archive("fixture")
+                config["rust_decision_repository_id"] = 20
+                with self.assertRaises(sqlite3.OperationalError):
+                    service._load_archive("fixture", standalone_report=True)
+                self.assertFalse(path.exists())
+                del config["rust_decision_repository_id"]
+                path.touch()
+                with self.assertRaisesRegex(ValueError, "Unknown or incomplete"):
+                    service._load_archive("fixture", standalone_report=True)
+
     def test_migration_requires_stopped_service_lock(self):
         from agf.controller.service import _lock, initialize, migrate_v1
         from agf.controller.store import Store

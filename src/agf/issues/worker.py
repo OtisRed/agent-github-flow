@@ -6,7 +6,7 @@ must not retry status writes. Only a single worker may execute this function.
 """
 from contextlib import nullcontext
 
-from agf.controller.store import checkpoint_status
+from agf.controller.store import Store, checkpoint_status
 from agf.issues.decision import decide
 from mvp_errors import GitHubRequestError, read_failure
 from request_counts import background_reread
@@ -55,6 +55,8 @@ def _process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_fl
     if row is None:
         return {"kind": "idle"}
     repo, number, generation = row["repository_id"], row["issue_number"], row["generation"]
+    if isinstance(store, Store) and store.fallback_fenced(repo,number):
+        return {"kind":"waiting"}
     try:
         reader = github.read
         if (row.get("foreground") == 0 and row["uncertain_since"] is None

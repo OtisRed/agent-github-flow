@@ -1,5 +1,7 @@
 # Mapa dokumentacji
 
+- [Próba v17 dla pojedynczego repozytorium](decision/PILOT-PL.md) — różnice względem v10, test wydania i ograniczenia powrotu.
+
 - [Mapa src i testów AGF](docs/source-map.md) — odpowiedzialność pakietów, polecenia i scenariusze uruchamiane przez CI.
 
 - [Historyczna promocja przed rejestrem wdrożeń](docs/deployment-historical.md) — jawne, wąskie rozliczenie rzeczywistej historii bez odtwarzania potwierdzenia.
