@@ -1,7 +1,7 @@
 """One conservative promotion step; GitHub remains the source of truth."""
 from urllib.parse import urlencode
 
-from deployment_source import strict_candidate_matches, strict_promotion_branch
+from agf.deployment.source import strict_candidate_matches, strict_promotion_branch
 from agf.promotion.prefix_inventory import inventory
 from agf.promotion.prefix_plan import SHA
 

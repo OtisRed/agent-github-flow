@@ -31,9 +31,9 @@ from agf.promotion.prefix_plan import SHA
 from agf.promotion.schedule import promotion_mode, run_promotions
 from agf.promotion.executor import forward_sync_retry_due, notice_retry_due, run_prepared_promotion
 from agf.promotion.merge import SelectiveMergeJournal
-from deployment_schedule import run_deployments
-from deployment_source import deployment_checks, deployment_targets
-from deployment_state import DeploymentState
+from agf.deployment.schedule import run_deployments
+from agf.deployment.source import deployment_checks, deployment_targets
+from agf.deployment.state import DeploymentState
 from agf.admission.service import AdmissionWake, build_readers, run_admission
 from agf.admission.github import normalize_retry_targets
 from webhook_ingress import validate_registry
@@ -104,7 +104,7 @@ def validate_config(config):
             raise ValueError("Invalid selective forward-sync configuration")
         source = project.get('deployment_promotion_source', 'prefix')
         if 'deployment_historical_pin' in project:
-            from deployment_historical import validate_historical_pin
+            from agf.deployment.historical import validate_historical_pin
             validate_historical_pin(project['deployment_historical_pin'])
             if source != 'prefix' or project.get('deployment_enabled') is not True or project.get('deployment_guarded') is not True:
                 raise ValueError('Historical pin requires guarded prefix deployment')

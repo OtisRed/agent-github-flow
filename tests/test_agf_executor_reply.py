@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1] / 'src'
 sys.path.insert(0, str(SRC))
-import agf_pilot_executor as pilot
+import agf.deployment.release_runtime as pilot
 
 
 class ExecutorReplyTests(unittest.TestCase):
@@ -19,7 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
-import agf_pilot_executor as pilot
+import agf.deployment.release_runtime as pilot
 
 def handle(action, request, *, port):
     print('handling', file=sys.stderr)

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from deployment_source import approved_scope, branch_head, deployment_targets, verify_head_and_ci
+from agf.deployment.source import approved_scope, branch_head, deployment_targets, verify_head_and_ci
 
 
 class SourceTests(unittest.TestCase):
