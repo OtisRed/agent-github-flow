@@ -8,7 +8,7 @@ from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from mvp_errors import GitHubRequestError, read_failure, format_read_failure, report_read_failure
-from mvp_github import request
+from agf.github.transport import request
 
 
 class ReadDiagnosticsTests(unittest.TestCase):
@@ -24,7 +24,7 @@ class ReadDiagnosticsTests(unittest.TestCase):
             (ValueError('secret-body'), 'invalid-data'),
         ]
         for error, expected in cases:
-            with self.subTest(expected=expected), patch('mvp_github.build_opener') as build:
+            with self.subTest(expected=expected), patch('agf.github.transport.build_opener') as build:
                 build.return_value.open.side_effect = error
                 with self.assertRaises(GitHubRequestError) as observed:
                     request('/test', 'synthetic-token')
@@ -33,7 +33,7 @@ class ReadDiagnosticsTests(unittest.TestCase):
                 self.assertNotIn('secret', line)
                 self.assertNotIn('synthetic-token', line)
 
-    @patch('mvp_github.build_opener')
+    @patch('agf.github.transport.build_opener')
     def test_transport_preserves_numeric_retry_after_on_server_error(self, build):
         for value, expected in (('27', 27), ('invalid', None)):
             with self.subTest(value=value):

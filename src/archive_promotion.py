@@ -8,7 +8,8 @@ from deployment_source import pull_request_merge_oid
 from mvp_credentials import AppToken, read_private_file
 from mvp_decision import _date, _id
 from mvp_errors import GitHubRequestError
-from mvp_github import GitHub, request
+from agf.github.transport import request
+from mvp_github import GitHub
 from agf.promotion.prefix_plan import SHA
 from agf.promotion.notice import notice_body, notice_exists, notice_required
 from agf.promotion.schedule import promotion_mode
