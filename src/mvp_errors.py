@@ -4,7 +4,7 @@ import sys
 
 CAUSES = frozenset({'http-401', 'http-403', 'http-404', 'http-429', 'http-4xx', 'http-5xx',
                     'http-other', 'rate-deferred', 'graphql-rate-limit', 'timeout', 'network', 'invalid-data', 'issue-changed', 'other'})
-STAGES = frozenset({'snapshot', 'pr-handoff', 'verify-snapshot', 'unarchive'})
+STAGES = frozenset({'snapshot', 'pr-handoff', 'verify-snapshot', 'unarchive', 'done-batch'})
 
 
 class GitHubRequestError(RuntimeError):

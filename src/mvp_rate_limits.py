@@ -18,6 +18,14 @@ class Credential(str):
         return result
 
 
+def is_confirmed_rate_limit(error):
+    """Distinguish a known limit from a permission error or server delay."""
+    return isinstance(error, GitHubRequestError) and (
+        error.category in ("http-429", "rate-deferred", "graphql-rate-limit")
+        or (error.category == "http-403" and error.retry_seconds is not None)
+    )
+
+
 def header_integer(headers, name):
     value = headers.get(name, '')
     return int(value) if isinstance(value, str) and re.fullmatch(r'[0-9]{1,10}', value) else None

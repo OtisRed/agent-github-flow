@@ -1,11 +1,14 @@
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_errors import GitHubRequestError
 from promotion_notice import notice_body, publish_promotion_notices
+from selective_promotion_executor import forward_sync_retry_due, notice_retry_due, run_prepared_promotion
 from selective_promotion_merge import SelectiveMergeJournal
 
 
@@ -16,7 +19,10 @@ class PromotionNoticeTests(unittest.TestCase):
         self.db = Path(directory.name, "state.sqlite")
         self.project = {"repository_id": 1, "owner": "Owner", "repository": "repo",
                         "promotion_notice_since": "2026-11-26T03:00:00Z", "admission_sync_bot_id": 7}
-        self.manifest = {"sources": [{"issue": 3, "cycle": 4, "pr": 2}, {"issue": 3, "cycle": 4, "pr": 6}]}
+        self.manifest = {"repository_id": 1, "main": "b" * 40, "smoke": "c" * 40,
+                         "candidate": "d" * 40, "tree": "e" * 40,
+                         "sources": [{"issue": 3, "cycle": 4, "pr": 2, "sha": "f" * 40, "method": "merge"},
+                                     {"issue": 3, "cycle": 4, "pr": 6, "sha": "1" * 40, "method": "merge"}]}
         self.comments = []
         self.posts = 0
         self.closure = 4
@@ -38,7 +44,7 @@ class PromotionNoticeTests(unittest.TestCase):
         if suffix == "git/ref/heads/main":
             return {"object": {"sha": self.squash}}, None
         if suffix == "issues/3":
-            return {"number": 3, "state": "closed", "state_reason": "completed",
+            return {"number": 3, "node_id": "issue-fixture", "state": "closed", "state_reason": "completed",
                     "created_at": "2026-11-24T00:00:00Z", "closed_at": "2026-11-25T00:00:00Z"}, None
         if suffix.startswith("issues/3/events?"):
             return [{"id": self.closure, "event": "closed", "created_at": "2026-11-25T00:00:00Z"}], None
@@ -78,6 +84,91 @@ class PromotionNoticeTests(unittest.TestCase):
         self.closure = 8
         self.assertTrue(self.publish())
         self.assertEqual(self.posts, 0)
+
+    def notice_executor(self, *, sync=False):
+        project = dict(self.project, project_owner="Owner", project_number=1,
+                       selective_request_path="fixture", selective_sync_enabled=sync)
+        staged = {"manifest": self.manifest, "pr": 5, "policy": {"app_id": 9}, "run_id": 12, "job_id": 11}
+        return project, json.dumps(staged).encode()
+
+    def test_confirmed_squash_and_pending_notice_survive_restart_together(self):
+        journal = SelectiveMergeJournal(self.db, queue_notices=True)
+        self.assertTrue(journal.reserve(1, 8, dict(self.manifest, sources=[])))
+        self.assertIsNone(journal.due_notice_retry(1))
+        self.assertTrue(journal.confirm(1, 8, self.squash))
+        restarted = SelectiveMergeJournal(self.db)
+        self.assertEqual(restarted.due_notice_retry(1), 8)
+        self.assertEqual(restarted.read(1, 8)[1], self.squash)
+
+    def test_notice_retries_after_sync_and_after_staged_request_is_removed(self):
+        project, staged = self.notice_executor(sync=True)
+        now = 100
+
+        def transport(path, token, *, body=None):
+            if path.endswith("/pulls/5") and now < 200:
+                raise GitHubRequestError("http-5xx")
+            return self.transport(path, token, body=body)
+
+        def run(*, retry_only=False):
+            return run_prepared_promotion(transport, "fixture", project, project_token="fixture",
+                                          journal_path=self.db, notice_token=lambda: "fixture",
+                                          retry_only=retry_only)
+
+        with patch("selective_promotion_executor.read_private_file", return_value=staged) as staged_file, patch(
+            "selective_promotion_executor.verify_and_squash", return_value="merged"
+        ) as merge, patch("selective_promotion_executor.GitHub.active_project_status", return_value="done"), patch(
+            "selective_promotion_executor.publish_forward_sync",
+            side_effect=[GitHubRequestError("http-5xx"), "merged"]
+        ) as sync, patch("selective_promotion_merge.time", side_effect=lambda: now), patch(
+            "selective_promotion_executor.time", side_effect=lambda: now
+        ):
+            self.assertEqual(run(), "forward-sync-retry")
+            journal = SelectiveMergeJournal(self.db)
+            self.assertFalse(notice_retry_due(project, journal))
+            now = 160
+            self.assertTrue(notice_retry_due(project, journal))
+            self.assertEqual(run(retry_only=True), "notice-retry")
+            self.assertEqual(self.posts, 0)
+            self.assertTrue(forward_sync_retry_due(project, journal))
+            now = 161
+            self.assertEqual(run(retry_only=True), "merged")
+            self.assertEqual(self.posts, 0)
+            staged_file.side_effect = FileNotFoundError
+            now = 220
+            journal = SelectiveMergeJournal(self.db)
+            self.assertTrue(notice_retry_due(project, journal))
+            self.assertEqual(run(retry_only=True), "notice-complete")
+            self.assertEqual(run(retry_only=True), "idle")
+            self.assertFalse(notice_retry_due(project, journal))
+            self.assertEqual(self.posts, 1)
+            self.assertEqual(len(self.comments), 1)
+            self.assertEqual(sync.call_count, 2)
+            merge.assert_called_once()
+
+    def test_uncertain_notice_is_read_only_on_every_retry_until_exhausted(self):
+        project, staged = self.notice_executor()
+        self.failure = "lost-without-comment"
+        now = 100
+        def run(*, retry_only=False):
+            return run_prepared_promotion(self.transport, "fixture", project, project_token="fixture",
+                                          journal_path=self.db, notice_token=lambda: "fixture",
+                                          retry_only=retry_only)
+
+        with patch("selective_promotion_executor.read_private_file", return_value=staged), patch(
+            "selective_promotion_executor.verify_and_squash", return_value="merged"
+        ), patch("selective_promotion_executor.GitHub.active_project_status", return_value="done"), patch(
+            "selective_promotion_merge.time", side_effect=lambda: now
+        ):
+            self.assertEqual(run(), "notice-retry")
+            for now, expected in ((160, "notice-retry"), (220, "notice-retry"), (280, "notice-exhausted")):
+                self.assertEqual(run(retry_only=True), expected)
+                self.assertEqual(self.posts, 1)
+            now = 1000
+            journal = SelectiveMergeJournal(self.db)
+            self.assertFalse(notice_retry_due(project, journal))
+            self.assertEqual(run(), "notice-exhausted")
+            self.assertEqual(self.posts, 1)
+            self.assertEqual(self.comments, [])
 
     def test_conflicting_notice_from_same_app_blocks_a_second_comment(self):
         self.comments.append({"body": notice_body("Owner", "repo", 4, 5, "b" * 40),
