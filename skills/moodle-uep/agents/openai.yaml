@@ -1,0 +1,4 @@
+interface:
+  display_name: "Moodle UEP"
+  short_description: "Przygotowanie i aktualizacja kursów Moodle UEP"
+  default_prompt: "Użyj $moodle-uep, aby dokończyć wskazany kurs na podstawie aktualnych ustaleń i sprawdzić zmiany w widoku studenta."
