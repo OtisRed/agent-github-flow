@@ -28,7 +28,9 @@ def backup_database(state, repository_id, expected_boundary=None):
         raise ValueError('unsafe-state')
     source = sqlite3.connect(state.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
     try:
-        if source.execute('PRAGMA application_id').fetchone()[0] != 0x4147464D or source.execute('PRAGMA user_version').fetchone()[0] != 2:
+        application_id = source.execute('PRAGMA application_id').fetchone()[0]
+        schema_version = source.execute('PRAGMA user_version').fetchone()[0]
+        if application_id != 0x4147464D or schema_version not in (2, 14):
             raise ValueError('invalid-state')
         boundary = source.execute('SELECT enrolled_at FROM project_boundaries WHERE repository_id=?', (repository_id,)).fetchone()
         if expected_boundary is None and boundary is not None:
