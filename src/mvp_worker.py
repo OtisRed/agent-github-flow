@@ -169,5 +169,6 @@ def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flo
             store.enqueue_now(repo, number)
     store.complete(repo, number, generation, comment_id=decision.get("comment_id"),
                    comment_digest=decision.get("comment_digest"), reopen_id=decision.get("reopen_id"),
-                   recheck=decision.get("recheck", False))
+                   recheck=decision.get("recheck", False),
+                   workspace_ready=target == "agent-ready" and current["state"] == "OPEN")
     return {"kind": "completed"}
