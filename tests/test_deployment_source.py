@@ -3,10 +3,19 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from deployment_source import approved_scope, branch_head, verify_head_and_ci
+from deployment_source import approved_scope, branch_head, deployment_targets, verify_head_and_ci
 
 
 class SourceTests(unittest.TestCase):
+    def test_deployment_targets_follow_project_scope(self):
+        for project, expected in (
+            ({"deployment_main_only": True}, ("main",)),
+            ({"deployment_smoke_only": True}, ("smoke",)),
+            ({}, ("main", "smoke")),
+        ):
+            with self.subTest(project=project):
+                self.assertEqual(deployment_targets(project), expected)
+
     def setUp(self):
         self.sha = 'a'*40
         self.heads = [self.sha, self.sha]
