@@ -7,6 +7,18 @@ i pobierania git jako `agent-flow` z krótkotrwałym tokenem App do odczytu.
 Nie uruchamia kodu kandydata jako root. Odrzuca ścieżki wychodzące poza
 katalog wydania, dowiązania i inne specjalne wpisy archiwum.
 
+## Rozłączenie przy restarcie
+
+Restart kontrolera może zakończyć klienta przed wysłaniem odpowiedzi przez
+niezależnego wykonawcę. Po potwierdzonym i zapisanym sukcesie operacji
+`deploy` wykonawca zgłasza wtedy w dzienniku `deployment succeeded, client
+disconnected` i kończy pracę kodem 0. Sam kod zakończenia nie potwierdza
+wdrożenia. Sprawdź `status` tego samego żądania, pełny SHA procesu i gotowość.
+Nie ponawiaj wdrożenia z powodu utraconej odpowiedzi. Błąd zapisu stanu,
+nieudane wdrożenie i utrata odpowiedzi na `status` nie korzystają z tego wyjątku.
+Aktywacja poprawki wymaga przełączenia niezależnego wykonawcy na wydanie
+z nowym `agf_pilot_executor.py`.
+
 ## Jednorazowa aktywacja po odbiorze
 
 1. Wybierz zrecenzowaną wersję zawierającą ten wykonawca, jego pliki z pilota
