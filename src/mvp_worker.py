@@ -5,8 +5,16 @@ reopens and Project card, and bind the card to the configured repository. It
 must not retry status writes. Only a single worker may execute this function.
 """
 from mvp_decision import decide
-from mvp_errors import read_failure
+from mvp_errors import GitHubRequestError, read_failure
 from mvp_store import checkpoint_status
+
+
+def _defer_read(store, repository, issue, error):
+    delay = error.retry_seconds if type(error) is GitHubRequestError else None
+    if isinstance(delay, int):
+        store.defer(repository, issue, seconds=min(3600, max(1, delay)))
+    else:
+        store.defer(repository, issue)
 
 
 def _intent_intact(row, snapshot, trusted_authors):
@@ -39,7 +47,7 @@ def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flo
     try:
         current = github.read(repo, number)
     except Exception as exc:
-        store.defer(repo, number)
+        _defer_read(store, repo, number, exc)
         return read_failure('snapshot', exc)
 
     if isinstance(current, dict) and current.get("missing_card") is True:
@@ -69,7 +77,7 @@ def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flo
             github.unarchive(repo, number)
             observed = github.read(repo, number)
         except Exception as exc:
-            store.defer(repo, number)
+            _defer_read(store, repo, number, exc)
             return read_failure('unarchive', exc)
         if (observed.get("archived_card") is not False or observed.get("item_id") != current.get("item_id")
                 or observed.get("project_id") != current.get("project_id")):
@@ -99,7 +107,7 @@ def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flo
             handoff = process_pr_handoff(store, github, row, current, decision,
                                          trusted_authors=trusted_authors, **pr_flow)
         except Exception as exc:
-            store.defer(repo, number)
+            _defer_read(store, repo, number, exc)
             return read_failure('pr-handoff', exc)
         if handoff in ("rescan", "handoff-posted"):
             return {"kind": "rescan"}
@@ -117,7 +125,7 @@ def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flo
     try:
         fresh = github.read(repo, number)
     except Exception as exc:
-        store.defer(repo, number)
+        _defer_read(store, repo, number, exc)
         return read_failure('verify-snapshot', exc)
     latest = store.get(repo, number)
     if fresh != current or latest is None or latest["generation"] != generation:

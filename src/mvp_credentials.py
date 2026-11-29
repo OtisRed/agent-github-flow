@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 
 from mvp_github import request
+from mvp_rate_limits import Credential
 
 
 def read_private_file(path):
@@ -83,7 +84,7 @@ class AppToken:
                                   separators=(",", ":")).encode())
         message = (header + "." + payload).encode("ascii")
         jwt = message.decode("ascii") + "." + _b64(self._key.sign(message, padding.PKCS1v15(), hashes.SHA256()))
-        response, _ = self.transport(f"/app/installations/{self.installation_id}/access_tokens", jwt,
+        response, _ = self.transport(f"/app/installations/{self.installation_id}/access_tokens", Credential(jwt, 'app-auth'),
             body={"repository_ids": [self.repository_id], "permissions": self.permissions})
         if not isinstance(response, dict):
             raise ValueError("Invalid App token response")
@@ -105,5 +106,5 @@ class AppToken:
                 raise ValueError("Invalid expiry")
         except (AttributeError, TypeError, ValueError, OverflowError) as exc:
             raise ValueError("Invalid App token expiry") from None
-        self._cached, self._expires = token, expires.timestamp()
-        return token
+        self._cached, self._expires = Credential(token, 'app-installation'), expires.timestamp()
+        return self._cached

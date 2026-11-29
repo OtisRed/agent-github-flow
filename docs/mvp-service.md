@@ -57,3 +57,7 @@ Po ustawieniu `promotion_notice_since` dla wybiórczej promocji archiwizacja wym
 ## Dopisanie zaufanego autora
 
 Istniejący projekt można rozszerzyć o zaufanego autora wyłącznie jawnym trybem helpera `register_project.py --plan --update --authors-only`, a następnie `--apply --update --authors-only` z aktualnym `expected_config_sha256`. Podaj pełną dotychczasową listę autorów w tej samej kolejności i dopisz nowe identyfikatory; usunięcie, zmiana kolejności oraz jednoczesna zmiana flag są odrzucane. Obowiązują te same blokady, walidacja, kopie i kontrola granicy co przy aktualizacji projektu. Przed zastosowaniem sprawdź tożsamość konta i rzeczywiste uprawnienia, ponieważ zmiana przyznaje autorowi zaufanie kontrolera. Sam plan nie potwierdza działania flow.
+
+## Limity GitHub API
+
+Kontroler zapisuje status 403 lub 429, typ poświadczenia oraz dostępne liczniki i czas resetu. Log nie zawiera tokenów, adresów żądań ani treści odpowiedzi. Zwykłe 403 pozostaje błędem odczytu. Odpowiedź potwierdzająca limit odkłada dalsze żądania w odpowiedniej puli do wskazanego terminu. Bez terminu odczekanie rośnie od minuty do 15 minut. Po odroczeniu tylko jedna równoczesna próba sprawdza dostępność puli. Wygenerowanie kolejnego tokenu instalacji nie zeruje odroczenia. Odroczenie transportu jest w pamięci procesu, a termin ponowienia danego odczytu trafia do istniejącej kolejki SQLite. Transport sam nie ponawia zapisów.
