@@ -12,6 +12,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from mvp_decision import STATUSES, _date
 from mvp_errors import GitHubRequestError
+from mvp_rate_limits import explicit_limit_message, rate_limits
 
 API = "https://api.github.com"
 MAX_RESPONSE = 8_000_000
@@ -57,6 +58,12 @@ def request(path, token, *, body=None):
     req = Request(API + path, data=data, headers={"Accept": "application/vnd.github+json",
         "Authorization": "Bearer " + token, "Content-Type": "application/json",
         "X-GitHub-Api-Version": "2026-03-10"}, method="GET" if data is None else "POST")
+    resource = 'graphql' if path == '/graphql' else 'search' if path.startswith('/search/') else 'core'
+    with rate_limits.attempt(token, resource):
+        return _send(req, token, resource)
+
+
+def _send(req, token, resource):
     try:
         with build_opener(_NoRedirect()).open(req, timeout=10) as response:
             raw = response.read(MAX_RESPONSE + 1)
@@ -64,9 +71,23 @@ def request(path, token, *, body=None):
                 raise ValueError("GitHub response too large")
             if not raw and response.status in (201, 202, 204):
                 return None, response.headers.get("Link")
-            return json.loads(raw), response.headers.get("Link")
+            result = json.loads(raw)
+            if resource == 'graphql' and isinstance(result, dict) and isinstance(result.get('errors'), list):
+                if any(isinstance(item, dict) and item.get('type') == 'RATE_LIMITED' for item in result['errors']):
+                    delay = rate_limits.response(token, resource, response.status, response.headers, rate_error=True)
+                    raise GitHubRequestError('graphql-rate-limit', retry_seconds=delay)
+            return result, response.headers.get("Link")
     except HTTPError as exc:
         code = exc.code
+        delay = None
+        if code in (403, 429):
+            explicit = False
+            if code == 403 and exc.fp is not None:
+                try:
+                    explicit = explicit_limit_message(exc.read(4096))
+                except OSError:
+                    pass
+            delay = rate_limits.response(token, resource, code, exc.headers or {}, rate_error=explicit)
         if code in (401, 403, 404, 429):
             category = 'http-' + str(code)
         elif type(code) is int and 400 <= code < 500:
@@ -75,7 +96,7 @@ def request(path, token, *, body=None):
             category = 'http-5xx'
         else:
             category = 'http-other'
-        raise GitHubRequestError(category) from None
+        raise GitHubRequestError(category, retry_seconds=delay) from None
     except URLError as exc:
         raise GitHubRequestError('timeout' if isinstance(exc.reason, TimeoutError) else 'network') from None
     except TimeoutError:
@@ -293,6 +314,11 @@ class GitHub:
     def reconciliation_candidates(self, enrolled_at, known_issues=None):
         """Collect existing cards and issues created after enrollment, without writes."""
         boundary = _date(enrolled_at)
+        if self.transport is request:
+            # Every complete snapshot requires the personal Project. Check its
+            # cooldown before spending installation requests on the same issue.
+            rate_limits.check(self.project_token, 'core')
+            rate_limits.check(self.project_token, 'graphql')
         token = self.app_token()
         repo_path = f"/repos/{self.owner}/{self.repository}"
         repo, _ = self.transport(repo_path, token)
@@ -370,6 +396,11 @@ class GitHub:
         self._last = None
         if repository_id != self.repository_id or type(issue_number) is not int or issue_number <= 0:
             raise ValueError("Unknown issue")
+        if self.transport is request:
+            # Every complete snapshot requires the personal Project. Check its
+            # cooldown before spending installation requests on the same issue.
+            rate_limits.check(self.project_token, 'core')
+            rate_limits.check(self.project_token, 'graphql')
         token = self.app_token()
         repo_path = f"/repos/{self.owner}/{self.repository}"
         repo, _ = self.transport(repo_path, token)

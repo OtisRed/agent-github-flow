@@ -18,6 +18,7 @@ from mvp_credentials import AppToken, read_private_file
 from archive_promotion import archive_evidence
 from mvp_archive import archive_candidates, archive_one
 from mvp_decision import _date
+from mvp_rate_limits import Credential
 from mvp_errors import report_read_failure
 from mvp_github import GitHub
 from mvp_http import make_server
@@ -221,7 +222,7 @@ def run(config):
         store = Store(state)
         store.next_pending()  # fail closed on a missing or incompatible database
         webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
-        project_token = read_private_file(config["project_token_path"]).decode("utf-8").strip()
+        project_token = Credential(read_private_file(config['project_token_path']).decode('utf-8').strip(), 'project-pat')
         private_key = read_private_file(config["app_key_path"])
         registry = validate_registry([(config["installation_id"], p["repository_id"]) for p in config["projects"]])
         clients = {}
