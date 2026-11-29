@@ -163,9 +163,18 @@ export function diagnose(requestedPath, live = false, explicitProject = null, ob
   if (!identity) { add('github-live', 'unverified', 'A unique GitHub remote is required for live reads.', 'Resolve repository identity before retrying.'); return report; }
   const api = `repos/${identity.owner}/${identity.repo}`;
   if (profile.runtime) {
-    for (const [target, evidence] of Object.entries(profile.runtime)) {
-      const head = json(run('gh', ['api', api + '/branches/' + target], root));
-      evidence.expected = head.ok && fullSha.test(head.data?.commit?.sha ?? '') ? head.data.commit.sha : null;
+    const targets = Object.entries(profile.runtime);
+    const refs = targets.map(([target]) => 'refs/heads/' + target);
+    const remoteHeads = run('git', ['ls-remote', '--heads', '--', names[0], ...refs], root);
+    const heads = new Map();
+    if (remoteHeads.ok) {
+      for (const line of remoteHeads.text.split(/\r?\n/)) {
+        const [sha, ref] = line.split('\t');
+        if (fullSha.test(sha) && refs.includes(ref)) heads.set(ref, sha);
+      }
+    }
+    for (const [target, evidence] of targets) {
+      evidence.expected = heads.get('refs/heads/' + target) ?? null;
       evidence.state = compareVersion(evidence.expected, evidence.observed);
     }
   }
