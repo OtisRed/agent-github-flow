@@ -5,7 +5,8 @@
 
 
 - [Standard i ustalone zasady](docs/standard.md) — uzgodnienia, zakres pierwszej wersji i otwarte decyzje.
-- [Uruchomienie własnego GitHub Flow](docs/bootstrap.md) — obecne ręczne kroki i warunek zakończenia bootstrapu.
+- [Profil kontrolera](docs/controller-deployment-profile.md) i [wykonawca wdrożeń AGF](docs/controller-deployment-executor.md) — uruchomienie, weryfikacja SHA i odzyskiwanie.
+- [Bootstrap AGF](docs/bootstrap.md) — zapis historyczny pierwszego uruchomienia.
 - [Onboarding nowego i istniejącego projektu](skills/github-flow/references/mvp-onboarding.md) — kolejność setupu, bezpieczne przełączenie i dowody działania.
 - [Format przekazania FLOW](docs/flow.md) — składnia i granice parsera.
 - [README](README.md) — cel i stan projektu.
