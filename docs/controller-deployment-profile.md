@@ -22,13 +22,13 @@ Powrót polecenia i kod zakończenia potwierdzają koniec tej próby. Wynik jest
 
 ## Produkcja
 
-Operator wdraża przejrzane wydanie kontrolera. Promocja GitHub zmienia gałąź `main`. Aktywacja usługi na Mikrusie jest osobnym krokiem.
+Po wybiórczej promocji własnego repozytorium AGF zleca wdrożenie [wersjonowanemu wykonawcy](controller-deployment-executor.md). Zapisz SHA scalonego `main` i odczytaj wynik wskazanego wdrożenia. Zielona promocja na GitHubie sama nie potwierdza aktywacji usługi.
 
-1. Odczytaj stan usługi, PID, identyfikator uruchomienia i czas startu przez `systemctl show agent-github-flow-mvp.service -p ActiveState -p MainPID -p InvocationID -p ExecMainStartTimestamp`. Sprawdź cel symlinku przez `readlink -f /opt/agent-github-flow-mvp/current` i czas jego modyfikacji przez `stat -c '%y' /opt/agent-github-flow-mvp/current` bez opcji `-L`. Jeśli proces wystartował przed zmianą linku, aktualny cel linku nie jest dowodem jego wersji.
-2. Nazwa katalogu `main-<pełny SHA>` wskazuje commit do porównania. Porównaj SHA-256 jego pliku `src/mvp_service.py` z plikiem w rozwiązanym katalogu wydania. Pobierz bajty z Git przez `git show <SHA>:src/mvp_service.py` i z konkretnego katalogu wydania. W obu kopiach znormalizuj CRLF do LF przed obliczeniem sumy, np. przez `hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest()`. Zgodność pojedynczego pliku potwierdza tylko ten plik.
-3. Ponownie odczytaj PID, identyfikator uruchomienia i cel symlinku. Jeśli którykolwiek się zmienił, powtórz pomiar. Potwierdzenie SHA działającego procesu wymaga dowodu uruchomienia tej samej instancji z niezmiennego wydania, którego zawartość sprawdzono względem commita. Obecna jednostka startuje przez zmienny link `current` i nie zapisuje tego powiązania. Gdy masz tylko nazwę wydania, czas, PID i sumę pliku, odnotuj SHA wskazanego wydania, a SHA procesu oznacz `unverified`.
-4. Porównaj wskazane wydanie z `git ls-remote origin refs/heads/main`. Zapisz obie wartości, czas i zakres dowodu. Przy rozbieżności ustal z operatorem, jakie zmiany wymagają wdrożenia. Gniazdo alertów ma własny cykl aktywacji.
+1. Odczytaj stan, PID, identyfikator uruchomienia i czas startu przez `systemctl show agent-github-flow-mvp.service -p ActiveState -p MainPID -p InvocationID -p ExecMainStartTimestamp`. Ustal ścieżkę wydania uruchomioną przez ten PID i porównaj ją z przypięciem wdrożenia.
+2. Powiąż pełny SHA niezmiennego wydania z dowodem wykonawcy i SHA `main`. Ponownie odczytaj PID i identyfikator uruchomienia. Jeżeli znasz jedynie cel zmiennego linku `current` lub sumę pojedynczego pliku, odnotuj wersję procesu jako `unverified`.
+3. Zapisz obserwowany SHA, czas i zakres dowodu. Przy rozbieżności sprawdź zapis próby wdrożenia. Gniazdo alertów ma własny cykl aktywacji. Ręczną aktywację i powrót prowadź według instrukcji wykonawcy.
 
+Poniższe sekcje obejmują również historyczne próby i ręczną ścieżkę przygotowania kandydata.
 
 ## Prepared selective promotion
 

@@ -1,11 +1,10 @@
 # Agent GitHub Flow
 
-Wspólny proces pracy agentowej i automatyzacja GitHub dla projektów. Pierwsza rzeczywista próba kontrolera obejmuje jeden wybrany projekt; podłączenie VSone oraz tego repozytorium wymaga osobnego kontrolowanego przełączenia.
+AGF obsługuje wspólny proces GitHub od issue i tablicy po integrację oraz promocję. Centralny kontroler na Mikrusie używa GitHub App i prywatnej bazy SQLite. Repozytoria zachowują własne testy, środowiska i decyzje o odbiorze.
 
-Repozytorium jest na etapie **bootstrapu**. Kontroler MVP uruchomiono na Mikrusie dla jednego projektu: rzeczywiste przekazanie, zapis checkpointu i odzyskanie po restarcie sprawdzono na jednej karcie. Na komputerze właściciela ustawiono kopie bazy i przetestowano ręczne uruchomienie harmonogramu. Nocne uzgadnianie i kopia według harmonogramu, odzyskiwanie po utracie serwera i kolejne projekty nadal wymagają weryfikacji.
+- [Mapa dokumentacji](docs.md) i [instrukcje dla agentów](AGENTS.md) opisują, od czego zacząć.
+- [Skill GitHub Flow](skills/github-flow/SKILL.md) zawiera kontrakt pracy, onboarding i diagnostykę. Bieżący rejestr projektów i tryby promocji odczytuj z konfiguracji kontrolera oraz GitHuba.
+- Kod kontrolera jest w src, konfiguracja usług w deploy, narzędzia operatora w scripts, a testy kontrolera w tests. Materiały prób znajdują się w spikes.
+- [Profil AGF](agf-deployment.json) opisuje smoke i main. [Instrukcja](docs/controller-deployment-profile.md) wskazuje, jak potwierdzić działające wydanie.
 
-- [Standard i ustalone zasady](docs/standard.md)
-- [Instrukcje pracy nad repozytorium](AGENTS.md)
-- [Mapa dokumentacji](docs.md)
-
-Sekrety aplikacji i prywatne dane projektów nie należą do tego publicznego repozytorium.
+Poświadczenia, prywatna konfiguracja i kopie SQLite pozostają poza repozytorium.
