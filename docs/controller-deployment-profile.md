@@ -211,6 +211,8 @@ gdy decyzja o zachowaniu została ustalona. Wynik zgłasza zaufany użytkownik
 GitHuba na podstawie sprawdzenia na maszynie. Sam komentarz nie mierzy jej
 stanu.
 
+Worktree i gałąź rozliczaj osobno. Po zwolnieniu gałęzi przez odpięcie aktywnego czatu od tego samego SHA można zapisać `Branches: removed` po weryfikacji obu refów i jednocześnie `Worktrees: blocked`, jeżeli Codex nadal chroni folder. Taki wpis potwierdza usunięcie gałęzi. Blokada worktree nadal wstrzymuje archiwizację karty. Szczegóły opisuje [procedura worktree](../skills/github-flow/references/worktrees.md#release-a-merged-branch-while-the-chat-still-uses-its-worktree).
+
 Przy blokadzie podaj przyczynę w osobnym komentarzu. Po ponownym sprawdzeniu
 dodaj nowy pełny wpis. Odczyt wymaga aktualnego cyklu i najnowszego
 nieedytowanego wpisu od zaufanego użytkownika. Przed ponowieniem publikacji
