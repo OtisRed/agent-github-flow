@@ -55,3 +55,9 @@ Use a real, bounded issue: verify App and Project reads, an observed `[FLOW]` st
 Leave older backlog cards and product work to their proper owners; record any uncompleted migration as actionable follow-up. Report missing access or a blocked setup honestly. The owner and agent perform smoke together, and only the owner decides whether to close the issue; promotion and deployment remain separate facts.
 
 During project preparation record both runtime targets following [deployment profiles](deployment-profile.md). Verify what is actually running before delivery.
+
+## Optional local analysis
+
+If the project uses SonarQube, follow [local SonarQube setup](sonarqube.md)
+to create or reuse the project and run its first analysis on demand.
+Keep this opt-in and separate from CI admission.
