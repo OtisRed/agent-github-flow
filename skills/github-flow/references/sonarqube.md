@@ -1,0 +1,51 @@
+# Lokalny SonarQube na żądanie
+
+Wspólny lokalny serwer SonarQube działa pod http://127.0.0.1:9000.
+Uruchamia go istniejący launcher Windows. Sonar jest opcjonalną diagnostyką
+projektu. Kontrole admission, CI oraz smoke mają własny kontrakt.
+
+## Podłącz AGF
+
+1. Upewnij się, że masz Docker Desktop, Node.js, npm i lokalny launcher
+   SonarQube. Domyślna ścieżka launchera to
+   `C:\Offline\Narzędzia\SonarQube\SonarQube.ps1`. Możesz wskazać inną
+   ścieżkę za pomocą `-LauncherPath`.
+2. Uruchom `./scripts/sonar.ps1 -Action Setup`. Przy pierwszym podpięciu
+   skrypt poprosi w ukrytym polu o token użytkownika SonarQube z dostępem
+   administracyjnym do projektów i uprawnieniem do analizy. Setup wyszukuje
+   dokładny klucz z `sonar-project.properties`, tworzy prywatny projekt, jeśli
+   go brakuje, i wystawia osobny token analizy tego projektu. Token analizy
+   zapisuje zaszyfrowany przez Windows DPAPI dla bieżącego użytkownika w
+   `%LOCALAPPDATA%\SonarQube-Projects`. Token setupu służy wyłącznie do
+   jednorazowego podpięcia.
+3. Uruchom `./scripts/sonar.ps1`. Skrypt uruchomi SonarQube, użyje przypiętej
+   wersji SonarScanner for NPM i poczeka na przetworzenie analizy. Sprawdź
+   wynik i Quality Gate w panelu z linku. Wynik przetwarzania `SUCCESS`
+   oznacza zapis analizy. Jakość kodu ocenia osobny Quality Gate.
+4. Po odczycie wyników możesz zatrzymać SonarQube przez launcher
+   z `-Action Stop`. Zatrzymanie wspólnego serwera zostaw użytkownikowi,
+   żeby zbieżne analizy mogły się zakończyć.
+
+Jeżeli zapisany token nadal działa, kolejne uruchomienia Setup zwracają
+`reused`. Przy utracie pliku DPAPI, zmianie konta Windows lub unieważnieniu
+tokenu najpierw sprawdź nazwę projektowego tokenu w panelu
+(`local-<klucz>-<nazwa-komputera>`). Cofnij dokładnie ten poprzedni token,
+odłóż niedziałający plik DPAPI i ponów Setup. Przy niepewnym wyniku zapisu
+najpierw sprawdź stan w panelu.
+
+## Podłącz kolejny projekt
+
+1. Możesz wygenerować konfigurację przez Setup z parametrami `-RepositoryRoot <ścieżka-repo> -ProjectKey <unikalny-klucz> -Sources <katalogi>`. Przejrzyj wygenerowany plik. Jeśli wolisz ustawić szczegóły od razu, dodaj do repozytorium `sonar-project.properties` z własnym
+   `sonar.projectKey`, rzeczywistymi ścieżkami `sonar.sources` i ewentualnie
+   `sonar.tests` oraz raportem pokrycia. Użyj wzoru AGF. Dodaj
+   `/.scannerwork/` do ignorowanych plików.
+2. Dla projektu obsługiwanego przez ten sam skaner uruchom wspólny
+   skrypt z wersji AGF z `-RepositoryRoot <ścieżka-repo>` i
+   `-Action Setup`. Powtórz z `-Action Analyze`. Typowy projekt może
+   udostępnić własne krótkie polecenie ustawiające swój katalog. Repozytorium
+   używające innego skanera zachowuje własną ścieżkę analizy.
+3. Potwierdź zgodny klucz, wynik Compute Engine i link do wyników. VSone
+   korzysta ze swojego istniejącego `sonar:agent`.
+
+[Parametry analizy](https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/analysis-parameters/parameters-not-settable-in-ui) ·
+[Tokeny projektu](https://docs.sonarsource.com/sonarqube-community-build/user-guide/managing-tokens)
