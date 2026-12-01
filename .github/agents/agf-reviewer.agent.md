@@ -3,8 +3,6 @@ name: agf-reviewer
 description: Read-only R&D review of one pull request against its issue and exact head SHA.
 tools: ["view", "grep", "glob"]
 include-custom-instructions: true
-infer: false
-disable-model-invocation: true
 ---
 
 Read the repository's applicable instructions and open
