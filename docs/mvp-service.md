@@ -1,6 +1,6 @@
 # Usługa MVP
 
-`mvp_service.py` uruchomiono 4.11.2026 na Mikrusie dla jednego projektu. Jeden proces obsługuje lokalny serwer HTTP i workera; nginx kieruje HTTPS do właściwej ścieżki na `127.0.0.1`. Oddzielne tożsamości App i PAT, rzeczywisty webhook, zmianę statusu, checkpoint i odzyskanie po restarcie sprawdzono na jednej karcie. Nie jest to jeszcze dowód nocnego przebiegu ani gotowości kolejnych projektów.
+Historia uruchomienia: `mvp_service.py` uruchomiono 4.11.2026 na Mikrusie dla jednego projektu. Jeden proces obsługuje lokalny serwer HTTP i workera; nginx kieruje HTTPS do właściwej ścieżki na `127.0.0.1`. Oddzielne tożsamości App i PAT, rzeczywisty webhook, zmianę statusu, checkpoint i odzyskanie po restarcie sprawdzono na jednej karcie. Nie jest to jeszcze dowód nocnego przebiegu ani gotowości kolejnych projektów. Bieżącą konfigurację projektów sprawdzaj w rejestrze kontrolera. [Profil wdrożenia](controller-deployment-profile.md) opisuje działające środowiska.
 
 Katalog `deploy` zawiera jednostkę systemd z nieuprzywilejowanym kontem i regułę nginx dla istniejącej domeny; te elementy zostały zastosowane. GitHub App subskrybuje `issues` i `issue_comment`. Zdarzenia ze wszystkich repozytoriów instalacji docierają na serwer, lecz kontroler przyjmuje do obsługi wyłącznie projekty wpisane do prywatnej konfiguracji. Podpisane zdarzenia z pozostałych repozytoriów znanej instalacji są potwierdzane i pomijane; nieznana instalacja i błędny podpis są odrzucane. Powtórna dostawa może powodować kolejny odczyt, ale nie powinna zmieniać prawidłowego stanu.
 

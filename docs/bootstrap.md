@@ -1,4 +1,6 @@
-# Uruchomienie własnego GitHub Flow
+# Uruchomienie własnego GitHub Flow — historia
+
+Opis pierwszego uruchomienia. Dla działających projektów stosuj [aktualny onboarding](../skills/github-flow/references/mvp-onboarding.md) i [kontrakt](../skills/github-flow/references/contract.md).
 
 Ta instrukcja opisuje **tymczasowy bootstrap** tego repozytorium. Docelowe zasady znajdują się w [standardzie](standard.md). Dopóki wskazane niżej automaty nie są rzeczywiście wdrożone i sprawdzone, czynności opisane jako ręczne wykonuje agent w ramach bieżącego zlecenia. Sam dokument niczego nie uruchamia ani nie zastępuje ustawień GitHuba.
 
