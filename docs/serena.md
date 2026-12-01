@@ -25,6 +25,24 @@ działa lokalnie. Instalacja, cache i logi pozostają na komputerze.
    Sprawdź, czy chat widzi narzędzia Sereny. Działający port potwierdza
    nasłuch, a dostępne narzędzia potwierdzają połączenie klienta.
 
+## Podłącz repozytorium lub worktree
+
+Sprawdź ścieżkę checkoutu i obecność pliku projektu:
+
+```powershell
+$repo = git rev-parse --show-toplevel
+if ($LASTEXITCODE -ne 0) { throw 'Uruchom polecenie z checkoutu Git.' }
+$config = Join-Path $repo '.serena/project.yml'
+if (!(Test-Path -LiteralPath $config -PathType Leaf)) {
+    serena project create $repo
+    if ($LASTEXITCODE -ne 0) { throw 'Tworzenie konfiguracji Sereny nie powiodło się.' }
+}
+```
+
+Dla istniejącego pliku przejdź od razu do aktywacji. Gdy Serena proponuje
+języki, wybierz języki używane przez projekt. Przejrzyj wygenerowaną
+konfigurację przed jej ewentualnym dodaniem do Git.
+
 ## Sprawdź właściwy projekt
 
 1. Ustal pełną ścieżkę checkoutu bieżącego czatu, na przykład przez
