@@ -1,4 +1,4 @@
-# Standard pracy — bootstrap
+# Standard pracy AGF
 
 Ten dokument zapisuje zaakceptowane wspólne zasady i otwarte zagadnienia. Nie zmienia istniejących instrukcji ani automatyzacji innych repozytoriów. Uzgodnione zasady wdrażamy w projektach świadomie; ich sam zapis nie jest dowodem wdrożenia.
 
@@ -6,7 +6,7 @@ Ten dokument zapisuje zaakceptowane wspólne zasady i otwarte zagadnienia. Nie z
 
 - Jeden jednolity porządek pracy agentowej od issue do zakończenia dla różnych projektów; lokalnie pozostają konieczny kontekst, środowisko i sposób weryfikacji.
 - Wspólna logika i zasady są rozwijane w publicznym repozytorium Agent GitHub Flow. Docelowy kontroler MVP działa centralnie na Mikrusie i odbiera webhook GitHub App; Actions pozostają m.in. do CI. App obsługuje operacje repozytoriów, a kontroler korzysta z klasycznego tokenu użytkownika dla osobistych GitHub Projectów. Poświadczenia i prywatny kontekst projektu nie trafiają do publicznego repozytorium.
-- Sam Agent GitHub Flow korzysta z własnego procesu. Pierwszą rzeczywistą integrację kontrolera wykonujemy na SECosystem; VSone podłączymy później, bez konieczności opróżnienia jego backlogu.
+- Agent GitHub Flow korzysta z własnego procesu. Rejestr Mikrusa i bieżący stan GitHuba określają, które projekty są podłączone i jakie funkcje włączono.
 - Wspólny flow jest produktem tego repozytorium i po bootstrapie korzysta ze zwykłej ścieżki produktowej. Szczegóły pierwszego uruchomienia i lokalnych zmian pipeline’u w projektach pozostają otwarte.
 - Każdy projekt ma własny GitHub Project. Dla przyszłego monorepo Reflex każda wtyczka ma mieć własny backlog; jeden Project i widoki filtrowane etykietą to propozycja do dopracowania.
 
@@ -70,7 +70,7 @@ Dokładny [format maszynowy i parser](flow.md) dostarczono w tym repozytorium. P
 - Pozytywny wynik smoke i decyzja o zamknięciu to osobne fakty. Po wyraźnej decyzji właściciela agent zamyka issue i sprawdza zarówno jego stan, jak i zgodność karty z `done`. Samo przejście stanu, zielone CI ani brak odpowiedzi właściciela nie są takim werdyktem.
 - Jeśli smoke ujawnił problem lub nie mógł się odbyć, issue pozostaje otwarte. Agent zapisuje wynik i następny krok w kontrakcie oraz przekazuje pracę przez `[FLOW]` do stanu odpowiadającego rzeczywistej dalszej pracy. Po ponownym otwarciu issue istniejący właściciel statusu przywraca je do pracy według reguł projektu; kontroler MVP zaczyna od `needs-design` i nie stosuje dawnych przekazań.
 - Setup Projectu sprawdza wbudowane i inne istniejące automaty. Reguła zamykająca issue po przesunięciu karty do `done` jest wyłączona; synchronizacja statusu po zamknięciu ma jednoznacznego właściciela.
-- Kolejka promocji działa raz na dobę w nocy i promuje najdłuższy ciągły zamknięty prefiks `smoke`. Promocja do `main` przygotowuje wydanie; samo wydanie jest osobnym krokiem.
+- W trybie prefiksowym kontroler promuje najdłuższy ciągły zamknięty prefiks `smoke`. AGF używa trybu wybiórczego dla zatwierdzonego zestawu zmian. Konfiguracja może wstrzymać promocję lub pozostawić ją projektowi. Szczegóły są w [instrukcji promocji](nightly-promotion.md). Dowód wdrożenia odczytuje się osobno.
 - Ważne operacje mają jednego właściciela zapisu. Po zmianie trzeba odczytać wynik; niepewnego lub częściowego zapisu nie ponawia się w ciemno. Świeży stan GitHuba, kontrole, review, integracja, smoke, zamknięcie i promocja są oddzielnymi dowodami.
 - Wspólna reguła porządkowania tablic: nocny kontroler ma archiwizować kartę `done` po co najmniej 14 pełnych dobach od zamknięcia issue, bez wyjątków dla `NOT_PLANNED` i `handed-off`. Archiwizacja nie usuwa issue, jego historii ani karty i nie zmienia zasad promocji. Przed jej włączeniem trzeba wdrożyć i sprawdzić przywracanie tej samej karty po ponownym otwarciu issue, także po pominiętym webhooku. Przygotowanie: [#131](https://github.com/OtisRed/agent-github-flow/issues/131) i [#132](https://github.com/OtisRed/agent-github-flow/issues/132); sam zapis zasady nie oznacza włączenia archiwizacji.
 - Po zakończeniu całego właściwego flow porządkujemy worktree po potwierdzeniu zachowania pracy i zakończenia użycia; gałęzi ani historii nie usuwamy automatycznie. Docelowo repozytoria pod `C:\Offline\Repozytoria` używają ignorowanego katalogu `worktrees/` w głównym checkoutcie. Jeśli host wymaga własnego zarządzanego worktree w innym miejscu, korzystamy z jego właściciela i nie przenosimy ani nie powielamy aktywnej pracy wyłącznie dla ścieżki.
@@ -92,9 +92,9 @@ Dokładny [format maszynowy i parser](flow.md) dostarczono w tym repozytorium. P
 - Wspólny skill aktualizujemy jako jedną instrukcję. Sprawdź zawartość aktywnej kopii względem dostarczonego źródła; sesja, która wcześniej wczytała instrukcje, może zachować starszą treść do końca rozmowy. Sam zapis w repozytorium nie dowodzi aktualizacji aktywnego skilla ani otwartych sesji.
 - Role są globalne; agent może wykonywać kilka ról, a rozmowy mogą być osobne dla poszczególnych ról. Osobny globalny skill `expert-panel` ma obsługiwać perspektywy w osobnych plikach, dobierane do problemu. Wybór i szczegóły poszczególnych ról i soczewek odłożono do osobnej rozmowy.
 
-## Potwierdzony stan tego repozytorium
+## Jak sprawdzić działanie
 
-Dokumentacyjny bootstrap i parser `[FLOW]` zostały dostarczone oraz sprawdzone z właścicielem. Na `smoke` są też początkowe CI i odczytowe preflighty dostępu. Nie oznacza to pełnego zakończenia [bootstrapu automatyzacji](bootstrap.md): reakcja na komentarze, nocna samonaprawa i kolejka promocji nadal wymagają implementacji i wspólnego smoke. Przed pracą sprawdź faktyczny stan gałęzi, uprawnień i kontroli.
+Przed pracą odczytaj aktualny stan projektu i gałęzi na GitHubie oraz konfigurację kontrolera. Po wdrożeniu porównaj pełny SHA procesu według [profilu kontrolera](controller-deployment-profile.md). Dowody uruchomienia i ograniczenia danej próby zapisuj w issue.
 
 ## Incydent wymagający uwagi właściciela
 
@@ -104,11 +104,6 @@ Pierwsze wykrycie problemu otwiera issue w repozytorium projektu. Automat rozpoz
 
 Monitor przekazuje wyłącznie metadane potrzebne do diagnozy i pierwszy krok naprawy. Próbę odbiorową wykonuje się na osobnym oznaczonym incydencie: wymusza się awarię, powtarza kontrolę i potwierdza zdrowy stan rzeczywistego źródła. Należy sprawdzić liczbę issue i wpisów po ponowieniu. Wycofanie poprzedniego kanału wymaga działającego następcy. Termin pierwszej naturalnej kontroli i jej wynik zapisuje się osobno. [Pilot Dydaktyki](https://github.com/OtisRed/dydaktyka/issues/220)
 
-## Otwarte zagadnienia
+## Dalsze prace
 
-1. Dokończenie bootstrapu tego repozytorium: rzeczywiste wdrożenie i sprawdzenie brakujących automatów oraz ścieżki promocji.
-2. Uprawnienia GitHub App, przechowywanie klucza, wyzwalanie Actions, rozpoznawanie komentarzy i nocnych przebiegów oraz obsługa konfliktów.
-3. Powtarzalne podłączanie kolejnych projektów oraz sprawdzanie wspólnego wydania, konfiguracji i odzyskiwania.
-4. Szczegółowe reguły PR i review, zapis smoke i wykonanie zamknięcia po decyzji właściciela; release i odzyskiwanie promocji.
-5. Wdrożenie szablonu issue, usunięcie starych szablonów VSone i rzeczywiste przełączenie jego automatów na wspólny proces.
-6. Osobne omówienie ról i soczewek, struktury `expert-panel` oraz bezpiecznego podłączenia skilla do Codexa.
+Bieżące decyzje i zaległości są na [liście zgłoszeń AGF](https://github.com/OtisRed/agent-github-flow/issues). Pierwsze uruchomienie opisuje [historia bootstrapu](bootstrap.md).

@@ -2,9 +2,11 @@
 
 Przed istotną pracą przeczytaj ten plik, `CLAUDE.md`, jeśli istnieje, oraz `docs.md`. Sprawdź aktualny stan repozytorium i właściwe issue, zanim uznasz zadanie za gotowe. Zachowuj niezwiązane zmiany.
 
-Repozytorium jest w fazie bootstrapu: [standard](docs/standard.md) opisuje uzgodniony kierunek, a nie dowód wdrożenia automatów. Rozróżniaj działającą konfigurację, ustalone zasady i otwarte decyzje. Nie zakładaj istnienia GitHub App, Project, Actions ani gałęzi `smoke` bez sprawdzenia.
+AGF korzysta ze [wspólnego skilla](skills/github-flow/SKILL.md) i jego [kontraktu](skills/github-flow/references/contract.md). Kontroler na Mikrusie obsługuje tablicę, admission i promocję zgodnie z bieżącą konfiguracją.
 
-Docelowo samo repozytorium korzysta ze wspólnego flow: gałąź zadania od `smoke`, draft PR do `smoke`, review i właściwe kontrole, wspólny smoke właściciela i agenta, decyzja właściciela o zamknięciu issue oraz nocna promocja do `main`. Jednorazowy bootstrap wymaga osobnego opisania, zanim ten mechanizm może sam się obsługiwać.
+Zaczynaj od aktualnego issue i izolowanej gałęzi od świeżego `smoke`. Otwórz draft PR do `smoke` z jednym `Refs #N`. Przed admission zapisz review bieżącego SHA z DA. Po integracji przeprowadź wspólny smoke i zamknij issue po decyzji właściciela.
+
+AGF korzysta z [promocji wybiórczej](docs/nightly-promotion.md). Sprawdź tryb, wynik promocji i działające wydanie osobno. Po odbiorze wykonaj [procedurę worktree](skills/github-flow/references/worktrees.md) i zapisz wynik lub konkretną blokadę.
 
 Nie publikuj sekretów, tokenów, kluczy ani prywatnych danych projektów. Zmiany wykonuj proporcjonalnie do zakresu i raportuj rzeczywiste wyniki weryfikacji.
 

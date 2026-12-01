@@ -7,7 +7,7 @@
   },
   "main": {
     "location": "server",
-    "start": "The operator activates a reviewed immutable main release for agent-github-flow-mvp.service on Mikrus. GitHub promotion changes the branch; service activation is a separate operation.",
-    "verify": "Check the running service PID and start time, resolve its current release and verify the full revision against origin/main as described in docs/controller-deployment-profile.md. Check operational alerts separately."
+    "start": "After AGF selective promotion the versioned executor deploys the reviewed immutable main release on Mikrus. Consult the executor runbook for recovery and operator activation.",
+    "verify": "Read the deployment result, correlate the live service PID and invocation with its immutable release and compare its full SHA with origin/main. Check operational alerts separately."
   }
 }
