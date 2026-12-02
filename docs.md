@@ -29,3 +29,5 @@
 - [Wersjonowany wykonawca wdrożeń AGF](docs/controller-deployment-executor.md) — przygotowanie paczki i odzyskiwanie.
 - [Lokalny SonarQube](skills/github-flow/references/sonarqube.md) — setup i analiza na żądanie.
 - [Serena w Codexie na Windows](docs/serena.md) — wspólna instalacja i potwierdzanie projektu.
+
+- [Katalog współdzielonych agentów](agents/README.md) — źródła profili i lokalizacja w Windows.
