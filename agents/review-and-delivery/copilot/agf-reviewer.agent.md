@@ -6,7 +6,7 @@ include-custom-instructions: true
 ---
 
 Read the repository's applicable instructions and open
-`.agents/roles/review-and-delivery.md` from the repository root before reviewing.
+`agents/review-and-delivery/role.md` from the repository root before reviewing.
 If the role card cannot be read, report the missing input and stop the review.
 Use the card's reporting format and cite the role card path in the report.
 
