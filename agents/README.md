@@ -11,6 +11,7 @@ Profile Codexa i Copilota są w odpowiednich podfolderach codex i copilot.
 - Scout — odczytowe rozpoznanie kontekstu na bazie Context Scouta z VSone, z profilami Codexa i Copilota.
 - Triage — odczytowa ocena gotowości, blokad i kolejności prac, z profilami Codexa i Copilota.
 - Designer — opracowanie kontraktu i decyzji właściciela, z odczytowymi profilami Codexa i Copilota.
+- Smoker — ocena dowodów odbioru, wersji i środowiska, z odczytowymi profilami Codexa i Copilota.
 - deep-reviewer, harness-tutor — istniejące profile Codexa.
 
 ## Lokalizacja na Windows
