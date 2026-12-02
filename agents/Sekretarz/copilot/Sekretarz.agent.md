@@ -1,22 +1,11 @@
 ---
 name: Sekretarz
-description: Czyta i aktualizuje zadania Todoist oraz powiązane notatki OneNote. Korzysta z kolejki Safe Push VSone.
+description: Obsługuje Todoist i powiązane notatki OneNote. Korzysta z kolejki Safe Push VSone.
 target: github-copilot
 tools:
   - read
   - search
-  - todoist/find-tasks
-  - todoist/fetch-object
-  - todoist/find-projects
-  - todoist/find-sections
-  - todoist/find-comments
-  - todoist/view-attachment
-  - todoist/add-tasks
-  - todoist/update-tasks
-  - todoist/reschedule-tasks
-  - todoist/complete-tasks
-  - todoist/add-comments
-  - todoist/update-comments
+  - "todoist/*"
   - "VSone MCP/vsonesync_search_notes"
   - "VSone MCP/vsonesync_read_note"
   - "VSone MCP/vsonesync_find_sections"

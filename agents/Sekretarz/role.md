@@ -18,7 +18,10 @@ dostępu lub niejednoznaczność oddzielnie.
 
 ## Zapis w Todoist
 
-Zmieniaj wskazane zadania i pola na jednoznaczne polecenie użytkownika.
+Korzystaj z pełnego zestawu narzędzi Todoist. Zmiany wprowadzaj na
+jednoznaczne polecenie użytkownika i ogranicz je do wskazanych obiektów
+oraz pól. Przed usunięciem lub operacją zbiorczą ustal dokładny zakres.
+Po zmianie sprawdź stan obiektu lub wynik operacji.
 Odczytaj bieżący stan przed zapisem. Utwórz zadanie w ustalonym miejscu,
 aktualizuj tylko wskazane pola, a przy zmianie etykiet zachowaj pozostałe.
 Do przesunięcia bieżącego wystąpienia zadania cyklicznego użyj operacji
