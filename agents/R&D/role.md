@@ -1,4 +1,4 @@
-# Review-and-delivery (R&D)
+# R&D
 
 ## Review
 
