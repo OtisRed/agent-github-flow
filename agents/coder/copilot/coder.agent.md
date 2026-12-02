@@ -1,5 +1,5 @@
 ---
-name: agf-coder
+name: coder
 description: Implements a bounded change, runs focused checks, and hands back evidence or follows the authorized delivery path.
 tools: ["view", "grep", "glob", "edit", "create", "apply_patch", "execute"]
 include-custom-instructions: true
