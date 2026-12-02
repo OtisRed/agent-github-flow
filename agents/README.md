@@ -5,7 +5,7 @@ podfolder. Karta roli, jeśli współdzielą ją różni klienci, jest w role.md
 Profile Codexa i Copilota są w odpowiednich podfolderach codex i copilot.
 
 - R&D — wspólna karta R&D i dwa profile odczytowe.
-- coordinator — karta Koordynatora i profil Copilota z delegowaniem.
+- Koordynator — wspólna karta i profil Copilota z delegowaniem.
 - coder — wspólna rola wykonawcza na bazie Codera z VSone, z profilami Codexa i Copilota.
 - deep-reviewer, fast-locator, harness-tutor — istniejące profile Codexa.
 
