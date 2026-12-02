@@ -13,6 +13,9 @@ Profile Codexa i Copilota są w odpowiednich podfolderach codex i copilot.
 - Triage — odczytowa ocena gotowości, blokad i kolejności prac, z profilami Codexa i Copilota.
 - Designer — opracowanie kontraktu i decyzji właściciela, z odczytowymi profilami Codexa i Copilota.
 - Smoker — ocena dowodów odbioru, wersji i środowiska, z odczytowymi profilami Codexa i Copilota.
+- Debugger — diagnoza i weryfikacja ograniczonych napraw, z profilami Codexa i Copilota.
+- QA — jakość kodu i testów oraz poprawki jakościowe, z profilami Codexa i Copilota.
+- Spiker — ograniczone próby wykonalności, z profilami Codexa i Copilota.
 - deep-reviewer, harness-tutor — istniejące profile Codexa.
 
 ## Lokalizacja na Windows
