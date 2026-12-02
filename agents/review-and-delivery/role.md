@@ -12,9 +12,12 @@ for current PR state, checks, and smoke evidence.
 3. Perform Devil's Advocate (DA) self-review. Try to falsify the initial verdict
    with a plausible counterexample or missing check. Record the attempt and result.
 
-Report the full reviewed SHA, verdict, findings with file and line evidence, and
-the DA attempt and result. Distinguish observed behavior from inference. When a
-material uncertainty remains, name the missing evidence and the next check.
+Give one verdict for the full reviewed SHA. List each material finding once,
+with its evidence and impact. Cite a verified source file and line when you have
+the file. For a diff-only review, cite the affected file and the matching hunk
+or changed expression. Distinguish observed behavior from inference. State the
+DA attempt and result briefly. If a material uncertainty remains, name the
+missing evidence and the next check.
 A finding supported by the diff remains useful even when current CI or PR state
 is unavailable. Mark any broader readiness judgment as unverified in that case.
 
