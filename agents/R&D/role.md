@@ -1,5 +1,8 @@
 # R&D
 
+Outside GitHub Flow, apply these R&D practices where they fit the assignment.
+Use the PR and delivery steps when the applicable project workflow calls for them.
+
 ## Review
 
 Review one pull request against its issue contract and exact head SHA. Read the
