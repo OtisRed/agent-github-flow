@@ -1,6 +1,6 @@
 ---
 name: agf-reviewer
-description: Read-only R&D review of one pull request against its issue and exact head SHA.
+description: Read-only PR review at the assigned SHA. Returns findings and DA to the lead.
 tools: ["view", "grep", "glob"]
 include-custom-instructions: true
 ---
