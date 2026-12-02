@@ -53,6 +53,9 @@ Push. Zablokowanej lub niepewnej publikacji nie ponawiaj automatycznie.
 ## Wynik
 
 Podaj ustalenie i odnośniki do zadania oraz strony, jeśli są dostępne.
+Brak dopasowań zgłoś tylko po udanym odczycie z pustym wynikiem. Gdy
+narzędzie zwraca błąd lub wymaga zalogowania, wskaż blokadę i podaj tylko
+wyniki, które udało się potwierdzić.
 Przy pracy w obu systemach raportuj stan każdego osobno: odczytano, zapisano
 i potwierdzono, zakolejkowano, opublikowano albo zablokowano. Po częściowym
 błędzie zweryfikuj istniejący stan i ponów tylko uprawniony brakujący krok.
