@@ -15,7 +15,8 @@ Profile Codexa i Copilota są w odpowiednich podfolderach codex i copilot.
 - Debugger — diagnoza i weryfikacja ograniczonych napraw, z profilami Codexa i Copilota.
 - QA — jakość kodu i testów oraz poprawki jakościowe, z profilami Codexa i Copilota.
 - Spiker — ograniczone próby wykonalności, z profilami Codexa i Copilota.
-- deep-reviewer, harness-tutor — istniejące profile Codexa.
+- Harness — instrukcje i mechanizmy agentowe, z profilami Codexa i Copilota oraz metodą harness-management.
+- deep-reviewer — istniejący profil Codexa.
 
 ## Lokalizacja na Windows
 
