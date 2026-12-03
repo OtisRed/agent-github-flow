@@ -5,9 +5,9 @@ podfolder. Karta roli, jeśli współdzielą ją różni klienci, jest w role.md
 Profile Codexa i Copilota są w odpowiednich podfolderach codex i copilot.
 
 - R&D — wspólna karta R&D i dwa profile odczytowe.
-- Koordynator — wspólna karta i profil Copilota z delegowaniem.
-- Sekretarz — wspólna karta i profil Copilota do pracy z Todoist i OneNote.
-- Bibliotekarz — wspólna karta i profil Copilota do odczytu Scite i Zotero.
+- Koordynator — wspólna karta oraz profile Codexa i Copilota z delegowaniem.
+- Sekretarz — wspólna karta oraz profile Codexa i Copilota do pracy z Todoist i OneNote.
+- Bibliotekarz — wspólna karta oraz profile Codexa i Copilota do odczytu Scite i Zotero.
 - coder — wspólna rola wykonawcza na bazie Codera z VSone, z profilami Codexa i Copilota.
 - Scout — odczytowe rozpoznanie kontekstu na bazie Context Scouta z VSone, z profilami Codexa i Copilota.
 - Triage — odczytowa ocena gotowości, blokad i kolejności prac, z profilami Codexa i Copilota.
