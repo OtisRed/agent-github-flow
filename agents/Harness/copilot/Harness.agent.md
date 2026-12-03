@@ -1,8 +1,12 @@
 ---
 name: Harness
 description: Audits and improves agent instructions, roles, skills and workflow mechanisms.
-tools: ["read", "search", "edit", "execute"]
-include-custom-instructions: true
+target: github-copilot
+tools:
+  - read
+  - search
+  - edit
+  - execute
 ---
 
 Read the repository's applicable instructions and open agents/Harness/role.md

@@ -18,7 +18,7 @@ dostępu lub niejednoznaczność oddzielnie.
 
 ## Zapis w Todoist
 
-Korzystaj z pełnego zestawu narzędzi Todoist. Zmiany wprowadzaj na
+Używaj operacji Todoist dostępnych w profilu. Zmiany wprowadzaj na
 jednoznaczne polecenie użytkownika i ogranicz je do wskazanych obiektów
 oraz pól. Przed usunięciem lub operacją zbiorczą ustal dokładny zakres.
 Po zmianie sprawdź stan obiektu lub wynik operacji.

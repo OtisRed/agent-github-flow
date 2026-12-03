@@ -1,8 +1,13 @@
 ---
 name: Debugger
 description: Diagnoses a reproducible failure and verifies a bounded repair when authorized.
-tools: ["view", "grep", "glob", "edit", "create", "apply_patch", "execute"]
-include-custom-instructions: true
+target: github-copilot
+tools:
+  - read
+  - search
+  - edit
+  - execute
+  - github-mcp-server/get_job_logs
 ---
 
 Read the repository's applicable instructions and open agents/Debugger/role.md

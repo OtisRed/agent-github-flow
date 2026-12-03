@@ -9,6 +9,10 @@ tools:
   - execute
   - agent
   - perplexity/perplexity_search
+  - github-mcp-server/issue_read
+  - github-mcp-server/pull_request_read
+  - github-mcp-server/actions_list
+  - github-mcp-server/actions_get
 user-invocable: true
 ---
 
