@@ -1,5 +1,5 @@
 ---
-name: coder
+name: Coder
 description: Implements a bounded change, runs focused checks, and hands back evidence or follows the authorized delivery path.
 target: github-copilot
 tools:
