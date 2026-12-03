@@ -1,5 +1,6 @@
 name = "R&D"
 description = "Read-only PR review at the assigned SHA. Returns findings and DA to the lead."
+sandbox_mode = "read-only"
 developer_instructions = """
 Read the repository's applicable instructions and open agents/R&D/role.md from the repository root before reviewing.
 If the role card cannot be read, report the missing input and stop the review.
