@@ -1,8 +1,12 @@
 ---
 name: Spiker
 description: Runs a bounded feasibility trial and reports decision-ready evidence.
-tools: ["view", "grep", "glob", "edit", "create", "apply_patch", "execute"]
-include-custom-instructions: true
+target: github-copilot
+tools:
+  - read
+  - search
+  - edit
+  - execute
 ---
 
 Read the repository's applicable instructions and open agents/Spiker/role.md

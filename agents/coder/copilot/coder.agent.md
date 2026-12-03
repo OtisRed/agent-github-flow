@@ -1,8 +1,12 @@
 ---
 name: coder
 description: Implements a bounded change, runs focused checks, and hands back evidence or follows the authorized delivery path.
-tools: ["view", "grep", "glob", "edit", "create", "apply_patch", "execute"]
-include-custom-instructions: true
+target: github-copilot
+tools:
+  - read
+  - search
+  - edit
+  - execute
 ---
 
 Read the repository's applicable instructions and open

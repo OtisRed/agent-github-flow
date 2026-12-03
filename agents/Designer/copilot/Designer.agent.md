@@ -1,8 +1,12 @@
 ---
 name: Designer
 description: Turns an understood problem into a bounded contract and identifies decisions that need the owner.
-tools: ["view", "grep", "glob"]
-include-custom-instructions: true
+target: github-copilot
+tools:
+  - read
+  - search
+  - github-mcp-server/issue_read
+  - github-mcp-server/pull_request_read
 ---
 
 Read the repository's applicable instructions and open agents/Designer/role.md

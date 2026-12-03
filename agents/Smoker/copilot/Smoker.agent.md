@@ -1,8 +1,14 @@
 ---
 name: Smoker
 description: Read-only assessment of smoke evidence, including tested revision, environment, verdict, and next check.
-tools: ["view", "grep", "glob"]
-include-custom-instructions: true
+target: github-copilot
+tools:
+  - read
+  - search
+  - github-mcp-server/pull_request_read
+  - github-mcp-server/actions_list
+  - github-mcp-server/actions_get
+  - github-mcp-server/get_job_logs
 ---
 
 Read the repository's applicable instructions and open agents/Smoker/role.md

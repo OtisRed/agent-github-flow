@@ -1,8 +1,13 @@
 ---
 name: QA
 description: Improves code quality and checks the credibility of tests and other evidence.
-tools: ["view", "grep", "glob", "edit", "create", "apply_patch", "execute"]
-include-custom-instructions: true
+target: github-copilot
+tools:
+  - read
+  - search
+  - edit
+  - execute
+  - github-mcp-server/get_job_logs
 ---
 
 Read the repository's applicable instructions and open agents/QA/role.md

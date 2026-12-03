@@ -1,8 +1,16 @@
 ---
 name: 'R&D'
 description: Read-only PR review at the assigned SHA. Returns findings and DA to the lead.
-tools: ["view", "grep", "glob"]
-include-custom-instructions: true
+target: github-copilot
+tools:
+  - read
+  - search
+  - github-mcp-server/issue_read
+  - github-mcp-server/pull_request_read
+  - github-mcp-server/get_commit
+  - github-mcp-server/actions_list
+  - github-mcp-server/actions_get
+  - github-mcp-server/get_job_logs
 ---
 
 Read the repository's applicable instructions and open
