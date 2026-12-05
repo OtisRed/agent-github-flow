@@ -17,6 +17,7 @@ Profile Codexa i Copilota są w odpowiednich podfolderach codex i copilot.
 - QA — jakość kodu i testów oraz poprawki jakościowe, z profilami Codexa i Copilota.
 - Spiker — ograniczone próby wykonalności, z profilami Codexa i Copilota.
 - Harness — instrukcje i mechanizmy agentowe, z profilami Codexa i Copilota oraz metodą harness-management.
+- SEcosystem — badania i niezależna recenzja w Panelu przez MCP, z profilami Codexa i Copilota.
 - deep-reviewer — istniejący profil Codexa.
 
 ## Lokalizacja na Windows
