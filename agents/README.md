@@ -35,4 +35,4 @@ może poprosić o zgodę na odczyt pliku spoza workspace.
 
 Instrukcje konkretnego produktu pozostają w jego repozytorium. Katalog
 współdzielony nie zawiera poświadczeń, ustawień pojedynczego stanowiska,
-tymczasowych prób ani perspektyw skilla expert-panel (#358).
+tymczasowych prób ani perspektyw skilla perspektywy (#358).
