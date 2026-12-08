@@ -1,0 +1,4 @@
+interface:
+  display_name: "Kurator dysku"
+  short_description: "Porządkowanie plików między OneDrive a Offline"
+  default_prompt: "Użyj $kurator-dysku, aby przejrzeć wskazany folder i uporządkować pliki między OneDrive a Offline."
