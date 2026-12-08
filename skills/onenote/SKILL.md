@@ -10,7 +10,7 @@ Najpierw ustal właściwy notes, sekcję, stronę i zakres żądania. Sprawdź b
 ## Wybór sposobu pracy
 
 - Jeżeli dostępne jest rozszerzenie Reflex/VSone, najpierw sprawdź jego aktualny kontekst i oferowane operacje MCP. To lokalny mirror: indeks, pobraną treść, oczekującą zmianę oraz zmianę zapisaną w OneNote traktuj jako osobne stany. Odczyt lub wynik `queued` nie jest potwierdzeniem publikacji.
-- Przy pracy w już otwartym notesie lub gdy potrzebnej operacji nie udostępnia konektor, użyj interfejsu OneNote przez dostępne narzędzie obsługi komputera. Kieruj się faktycznie widocznym stanem; jeśli operacja lub przeciąganie zawiedzie, sprawdź wynik przed ponowieniem. Nie zakładaj, że zmiana widoczna przed synchronizacją jest trwała.
+- Gdy użytkownik wymaga interfejsu albo potrzebnej operacji nie udostępnia konektor, użyj interfejsu OneNote przez dostępne narzędzie obsługi komputera. Kieruj się faktycznie widocznym stanem; jeśli operacja lub przeciąganie zawiedzie, sprawdź wynik przed ponowieniem. Nie zakładaj, że zmiana widoczna przed synchronizacją jest trwała.
 - Przed użyciem specyficznych operacji VSone sprawdź ich aktualne opisy narzędzi i instrukcje rozszerzenia. Nie zastępuj ich historycznymi komendami ani bezpośrednimi zmianami plików mirrora.
 
 ## Strony i hierarchia
