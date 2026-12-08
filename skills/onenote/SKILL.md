@@ -1,6 +1,6 @@
 ---
 name: onenote
-description: Pracuj z notesami OneNote: odnajduj i porządkuj strony, twórz notatki ze źródeł i umieszczaj dokumenty jako załączniki lub wydruki. Użyj, gdy użytkownik chce czytać albo zmieniać zawartość lub strukturę OneNote.
+description: Pracuj z notesami OneNote, odnajduj i porządkuj strony, twórz notatki ze źródeł i umieszczaj dokumenty jako załączniki lub wydruki. Użyj, gdy użytkownik chce czytać albo zmieniać zawartość lub strukturę OneNote.
 ---
 
 # OneNote
