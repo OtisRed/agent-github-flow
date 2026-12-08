@@ -1,0 +1,6 @@
+interface:
+  display_name: "Aktualności Instytutu UEP"
+  short_description: "Aktualności WordPress UEP po polsku i angielsku"
+  default_prompt: "Użyj $uep-instytut-aktualnosci, aby przygotować powiązane szkice PL i EN z kompletem zdjęć i SEO do mojej oceny."
+policy:
+  allow_implicit_invocation: true
