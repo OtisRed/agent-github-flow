@@ -61,3 +61,7 @@ Istniejący projekt można rozszerzyć o zaufanego autora wyłącznie jawnym try
 ## Limity GitHub API
 
 Kontroler zapisuje status 403 lub 429, typ poświadczenia oraz dostępne liczniki i czas resetu. Log nie zawiera tokenów, adresów żądań ani treści odpowiedzi. Zwykłe 403 pozostaje błędem odczytu. Odpowiedź potwierdzająca limit odkłada dalsze żądania w odpowiedniej puli do wskazanego terminu. Bez terminu odczekanie rośnie od minuty do 15 minut. Po odroczeniu tylko jedna równoczesna próba sprawdza dostępność puli. Wygenerowanie kolejnego tokenu instalacji nie zeruje odroczenia. Odroczenie transportu jest w pamięci procesu, a termin ponowienia danego odczytu trafia do istniejącej kolejki SQLite. Transport sam nie ponawia zapisów.
+
+### Status karty w osobistym Projekcie
+
+GraphQL może zwrócić puste pole `Status` dla karty prywatnego issue, mimo że token `project` widzi kartę. Wtedy AGF odczytuje to pole przez REST, podając numeryczne ID powiązane z identyfikatorem GraphQL pola. Sprawdza projekt, kartę, powiązane issue i opcję. Puste pole w poprawnej odpowiedzi REST oznacza brak statusu. Niezgodność lub niekompletny odczyt blokuje dalszą zmianę statusu lub promocję. Mutacje i odczyty repozytorium pozostają na dotychczasowych poświadczeniach. Kontrola CI i potwierdzanie squasha nie zmieniają się.
