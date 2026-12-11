@@ -11,7 +11,7 @@ from deployment_source import pull_request_merge_oid
 from mvp_credentials import read_private_file
 from mvp_decision import _id
 from mvp_errors import GitHubRequestError
-from mvp_github import API, MAX_RESPONSE, PROJECT_QUERY, GitHub, _NoRedirect
+from mvp_github import API, MAX_RESPONSE, GitHub, _NoRedirect
 from selective_promotion_flow import verify_and_squash
 from selective_promotion_github import observe_candidate
 from selective_forward_sync import publish_forward_sync
@@ -89,24 +89,9 @@ def run_prepared_promotion(transport, token, project, *, project_token, journal_
 
     def project_status(issue):
         row = read(f"{root[1:]}/issues/{issue}")
-        issue_id = row["node_id"]
-        matches = [item for item in board._project_items() if item.get("content_type") == "Issue"
-                   and (item.get("content") or {}).get("node_id") == issue_id]
-        if len(matches) != 1 or "archived_at" not in matches[0] or matches[0]["archived_at"] is not None:
-            raise ValueError("Project card unavailable")
-        item_id = matches[0]["node_id"]
-        data = board._graphql(PROJECT_QUERY, {"owner": board.project_owner, "number": board.project_number,
-                                             "item": item_id})
-        project_id = data["user"]["projectV2"]["id"]
-        node = data["node"]
-        field = node["project"]["statusField"]
-        value = node["status"]
-        if (not project_id or node["id"] != item_id or node["project"]["id"] != project_id
-                or node["isArchived"] is not False or field["name"] != "Status"
-                or field["dataType"] != "SINGLE_SELECT" or field["id"] != value["field"]["id"]
-                or {"name": value["name"], "id": value["optionId"]} not in field["options"]):
-            raise ValueError("Invalid Project status")
-        return value["name"]
+        if row.get("number") != issue or "pull_request" in row:
+            raise ValueError("Invalid source issue")
+        return board.active_project_status(row["node_id"])
 
     def observe(_repository_id, pr):
         return observe_candidate(read, project_status, repository, manifest, pr, policy.get("app_id"),
