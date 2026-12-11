@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from mvp_decision import STATUSES, _date
+from mvp_decision import STATUSES, _date, _id
 from mvp_errors import GitHubRequestError
 from mvp_rate_limits import explicit_limit_message, rate_limits
 
@@ -187,11 +187,13 @@ class GitHub:
                     raise ValueError("Invalid GitHub pagination")
         raise ValueError("GitHub page limit")
 
-    def _project_items(self):
+    def _project_items(self, *, status_field_id=None):
         path = f"/users/{self.project_owner}/projectsV2/{self.project_number}/items"
         items, cursor, seen = [], None, set()
         for _ in range(MAX_PAGES):
             params = {"per_page": 100}
+            if status_field_id is not None:
+                params["fields"] = status_field_id
             if cursor is not None:
                 params["after"] = cursor
             page, link = self.transport(path + "?" + urlencode(params), self.project_token)
@@ -267,7 +269,7 @@ class GitHub:
 
     def _batch_done_items(self):
         """Return only fully identified done cards; reject incomplete inventories."""
-        cursor, seen, values, project_id, field_spec = None, set(), {}, None, None
+        cursor, seen, values, missing, project_id, field_spec = None, set(), {}, set(), None, None
         for _ in range(MAX_PAGES):
             data = self._graphql(PROJECT_BATCH_QUERY, {"owner": self.project_owner,
                                                        "number": self.project_number, "after": cursor})
@@ -300,11 +302,28 @@ class GitHub:
                         or (status.get("field") or {}).get("id") != field["id"]):
                     raise ValueError("Invalid batch Project status")
                 values[item["id"]] = not item["isArchived"] and status is not None and status["name"] == "done"
+                if not item["isArchived"] and status is None:
+                    missing.add(item["id"])
             more, next_cursor = info.get("hasNextPage"), info.get("endCursor")
             if type(more) is not bool:
                 raise ValueError("Invalid batch Project cursor")
             if not more:
-                return {key for key, done in values.items() if done}
+                done = {key for key, present in values.items() if present}
+                if missing:
+                    numeric_field = self._project_status_field_id(field["id"])
+                    observed = set()
+                    for card in self._project_items(status_field_id=numeric_field):
+                        if not isinstance(card, dict) or not _node(card.get("node_id")):
+                            raise ValueError("Invalid REST Project item")
+                        card_id = card["node_id"]
+                        if card_id not in missing:
+                            continue
+                        if card_id in observed or "archived_at" not in card or card["archived_at"] is not None:
+                            raise ValueError("Batch REST Project item changed")
+                        observed.add(card_id)
+                        if card.get("content_type") == "Issue" and self._rest_status(card, numeric_field, mapping) == "done":
+                            done.add(card_id)
+                return done
             if not _node(next_cursor) or next_cursor in seen:
                 raise ValueError("Invalid batch Project cursor")
             cursor = next_cursor
@@ -392,6 +411,88 @@ class GitHub:
             candidates.difference_update(number for number, item_id in historical.items() if item_id in done_items)
         return sorted(candidates)
 
+
+    def _project_status_field_id(self, field_id):
+        path = f"/users/{self.project_owner}/projectsV2/{self.project_number}/fields"
+        fields, link = self.transport(path + "?per_page=100", self.project_token)
+        if not isinstance(fields, list) or len(fields) > 100 or link:
+            raise ValueError("Incomplete REST Project fields")
+        matches = [row for row in fields if isinstance(row, dict) and row.get("name") == "Status"]
+        if (len(matches) != 1 or matches[0].get("node_id") != field_id
+                or matches[0].get("data_type") != "single_select" or not _id(matches[0].get("id"))):
+            raise ValueError("Invalid REST Project field")
+        return matches[0]["id"]
+
+    @staticmethod
+    def _rest_status(card, field_id, options):
+        fields = card.get("fields")
+        if (not isinstance(fields, list) or len(fields) != 1 or not isinstance(fields[0], dict)
+                or fields[0].get("id") != field_id or fields[0].get("name") != "Status"
+                or fields[0].get("data_type") != "single_select" or "value" not in fields[0]):
+            raise ValueError("Invalid REST Project status field")
+        value = fields[0]["value"]
+        if value is None:
+            return None
+        name = value.get("name") if isinstance(value, dict) else None
+        raw = name.get("raw") if isinstance(name, dict) else None
+        if not isinstance(raw, str) or raw not in options or value.get("id") != options[raw]:
+            raise ValueError("Invalid REST Project option")
+        return raw
+
+    def _read_project_card(self, card, issue_id):
+        item_id = card.get("node_id")
+        if not _node(item_id) or "archived_at" not in card:
+            raise ValueError("Invalid Project card")
+        variables = {"owner": self.project_owner, "number": self.project_number, "item": item_id}
+        data = self._graphql(PROJECT_QUERY, variables)
+        project = (data.get("user") or {}).get("projectV2") or {}
+        item = data.get("node") or {}
+        field = (item.get("project") or {}).get("statusField") or {}
+        value = item.get("status")
+        options = field.get("options")
+        archived = card["archived_at"] is not None
+        if (not _node(project.get("id")) or item.get("id") != item_id or item.get("isArchived") is not archived
+                or (item.get("project") or {}).get("id") != project["id"] or not _node(field.get("id"))
+                or field.get("name") != "Status" or field.get("dataType") != "SINGLE_SELECT"
+                or not isinstance(options, list) or "status" not in item):
+            raise ValueError("Invalid Project field")
+        mapping = {option.get("name"): option.get("id") for option in options if isinstance(option, dict)}
+        if (len(mapping) != len(options) or not STATUSES.issubset(mapping)
+                or any(not _node(x) for x in mapping.values())
+                or len(set(mapping.values())) != len(mapping)
+                or (value is not None and (not isinstance(value, dict) or value.get("name") not in mapping
+                    or value.get("optionId") != mapping[value["name"]]
+                    or (value.get("field") or {}).get("id") != field["id"]))):
+            raise ValueError("Invalid Project status")
+        status = value["name"] if value is not None else None
+        if value is None and not archived:
+            # GitHub can omit the GraphQL value for a private issue even when
+            # this same Project token can see it through the field-specific REST API.
+            if not _id(card.get("id")) or not isinstance(card.get("project_url"), str):
+                raise ValueError("Invalid REST Project card identity")
+            numeric_field = self._project_status_field_id(field["id"])
+            path = f"/users/{self.project_owner}/projectsV2/{self.project_number}/items/{card['id']}"
+            observed, _ = self.transport(path + "?" + urlencode({"fields": numeric_field}), self.project_token)
+            if (not isinstance(observed, dict) or observed.get("id") != card["id"]
+                    or observed.get("node_id") != item_id or observed.get("project_url") != card["project_url"]
+                    or observed.get("content_type") != "Issue"
+                    or (observed.get("content") or {}).get("node_id") != issue_id
+                    or "archived_at" not in observed or observed["archived_at"] is not None):
+                raise ValueError("REST Project card changed")
+            status = self._rest_status(observed, numeric_field, mapping)
+        return project["id"], field["id"], mapping, status
+
+    def active_project_status(self, issue_id):
+        """Read the status of exactly one active Project card for a known issue."""
+        if not _node(issue_id):
+            raise ValueError("Invalid issue identity")
+        matches = [item for item in self._project_items() if item.get("content_type") == "Issue"
+                   and (item.get("content") or {}).get("node_id") == issue_id]
+        if len(matches) != 1 or "archived_at" not in matches[0] or matches[0]["archived_at"] is not None:
+            raise ValueError("Project card unavailable")
+        return self._read_project_card(matches[0], issue_id)[3]
+
+
     def read(self, repository_id, issue_number):
         self._last = None
         if repository_id != self.repository_id or type(issue_number) is not int or issue_number <= 0:
@@ -459,36 +560,20 @@ class GitHub:
         item_id = matches[0].get("node_id")
         if not _node(item_id):
             raise ValueError("Invalid Project card")
-        data = self._graphql(PROJECT_QUERY, {**variables, "item": item_id})
-        project = (data.get("user") or {}).get("projectV2") or {}
-        item = data.get("node") or {}
-        field = (item.get("project") or {}).get("statusField") or {}
-        value = item.get("status")
-        options = field.get("options")
-        archived = matches[0].get("archived_at") is not None
-        if (not _node(project.get("id")) or item.get("id") != item_id or item.get("isArchived") is not archived
-                or (item.get("project") or {}).get("id") != project["id"] or not _node(field.get("id"))
-                or field.get("name") != "Status" or field.get("dataType") != "SINGLE_SELECT"
-                or not isinstance(options, list)):
-            raise ValueError("Invalid Project field")
-        mapping = {option.get("name"): option.get("id") for option in options if isinstance(option, dict)}
-        if (len(mapping) != len(options) or not STATUSES.issubset(mapping) or any(not _node(x) for x in mapping.values())
-                or (value is not None and (not isinstance(value, dict) or value.get("name") not in mapping
-                    or value.get("optionId") != mapping[value["name"]]
-                    or (value.get("field") or {}).get("id") != field["id"]))):
-            raise ValueError("Invalid Project status")
+        project_id, field_id, mapping, status = self._read_project_card(matches[0], issue["node_id"])
+        archived = matches[0]["archived_at"] is not None
         # Re-read the issue header after paginated reads. The worker also reads
         # the complete snapshot twice before it attempts a status change.
         again, _ = self.transport(path, token)
         if any(issue.get(key) != again.get(key) for key in ("node_id", "state", "created_at", "updated_at")):
             raise ValueError("Issue changed during read")
-        self._last = {"repo": repository_id, "number": issue_number, "project": project["id"], "item": item_id,
-                      "field": field["id"], "options": mapping, "missing": False, "archived": archived,
+        self._last = {"repo": repository_id, "number": issue_number, "project": project_id, "item": item_id,
+                      "field": field_id, "options": mapping, "missing": False, "archived": archived,
                       "state": issue["state"]}
-        return {"complete": True, "state": issue["state"].upper(), "status": value["name"] if value else None,
+        return {"complete": True, "state": issue["state"].upper(), "status": status,
                 "created_at": issue.get("created_at"), "updated_at": issue.get("updated_at"),
                 "comments": records, "latest_reopen": reopens[-1] if reopens else None,
-                "project_id": project["id"], "item_id": item_id, "archived_card": archived}
+                "project_id": project_id, "item_id": item_id, "archived_card": archived}
 
     def unarchive(self, repository_id, issue_number):
         last = self._last

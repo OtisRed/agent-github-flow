@@ -13,12 +13,13 @@ from mvp_github import (PROJECT_BATCH_QUERY, PROJECT_ID_QUERY, PROJECT_QUERY, ST
 class FakeTransport:
     def __init__(self):
         self.calls = []
-        self.item = {"node_id": "item1", "content_type": "Issue", "archived_at": None,
+        self.item = {"id": 41, "node_id": "item1", "content_type": "Issue", "archived_at": None, "project_url": "https://api.github.com/projects/3",
                      "content": {"node_id": "issue1", "number": 7,
                                  "repository_url": "https://api.github.com/repos/Owner/Project"}}
         self.items = [self.item]
         self.link = None
         self.status = "needs-design"
+        self.rest_status = None
         self.batch = None
         self.archived = []
 
@@ -38,7 +39,13 @@ class FakeTransport:
                     {"number": 10, "created_at": "2026-11-02T00:00:00Z", "pull_request": {}}], None
         if "/issues/7/comments?" in path or "/issues/7/events?" in path:
             return [], None
+        if path == "/users/Owner/projectsV2/3/fields?per_page=100":
+            return [{"id": 23, "node_id": "field1", "name": "Status", "data_type": "single_select"}], None
+        if path == "/users/Owner/projectsV2/3/items/41?fields=23":
+            return self.with_status(self.item), None
         if path.startswith("/users/Owner/projectsV2/3/items?"):
+            if "fields=23" in path:
+                return [self.with_status(card) for card in self.items], self.link
             return copy.deepcopy(self.items), self.link
         if path == "/users/Owner/projectsV2/3/items/1" and self.archived:
             return copy.deepcopy(self.archived[0]), None
@@ -69,6 +76,14 @@ class FakeTransport:
             if query == STATUS_MUTATION:
                 return {"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": "item1"}}}}, None
         raise AssertionError("unexpected fake request: " + path)
+
+
+    def with_status(self, card):
+        card = copy.deepcopy(card)
+        value = (None if self.rest_status is None else
+                 {"id": "option-" + self.rest_status, "name": {"raw": self.rest_status}})
+        card["fields"] = [{"id": 23, "name": "Status", "data_type": "single_select", "value": value}]
+        return card
 
 
 class GitHubTests(unittest.TestCase):
@@ -170,6 +185,91 @@ class GitHubTests(unittest.TestCase):
         self.transport.link = None
         self.transport.status = None
         self.assertIsNone(self.github.read(20, 7)["status"])
+
+
+    def test_graphql_null_uses_same_project_token_for_explicit_rest_field(self):
+        self.transport.status = None
+        self.transport.rest_status = "done"
+        self.assertEqual(self.github.read(20, 7)["status"], "done")
+        self.assertEqual(self.github.active_project_status("issue1"), "done")
+        reads = [(path, token) for path, token, body in self.transport.calls
+                 if "/fields?" in path or "/items/41?" in path]
+        self.assertEqual(reads, [
+            ("/users/Owner/projectsV2/3/fields?per_page=100", "synthetic-project-token"),
+            ("/users/Owner/projectsV2/3/items/41?fields=23", "synthetic-project-token"),
+        ] * 2)
+
+    def test_unverified_rest_identity_or_option_leaves_status_unavailable(self):
+        self.transport.status = None
+        self.transport.rest_status = "done"
+        original = self.transport
+        for change in (
+                lambda card: card.update(id=43),
+                lambda card: card.update(node_id="another-item"),
+                lambda card: card.update(project_url="https://api.github.com/projects/99"),
+                lambda card: card.update(archived_at="2026-11-02T00:00:00Z"),
+                lambda card: card["content"].update(node_id="another-issue"),
+                lambda card: card["fields"][0].update(id=24),
+                lambda card: card["fields"][0]["value"].update(id="unknown-option"),
+                lambda card: card["fields"][0]["value"].update(name={"raw": "smoke"})):
+            with self.subTest(change=change):
+                def modified(path, token, *, body=None):
+                    result, link = original(path, token, body=body)
+                    if path == "/users/Owner/projectsV2/3/items/41?fields=23":
+                        change(result)
+                    return result, link
+                self.github.transport = modified
+                with self.assertRaises(ValueError):
+                    self.github.read(20, 7)
+                with self.assertRaises(ValueError):
+                    self.github.set_status(20, 7, "done")
+
+    def test_batch_falls_back_to_rest_for_hidden_done(self):
+        node = self._historical_done()
+        node["status"] = None
+        self.transport.rest_status = "done"
+        self.assertEqual(self.github.reconciliation_candidates("2026-11-01T00:00:00Z", set()), [8, 11])
+        self.transport.rest_status = None
+        self.assertIn(7, self.github.reconciliation_candidates("2026-11-01T00:00:00Z", set()))
+
+
+
+    def test_selective_executor_uses_verified_rest_status(self):
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        import json
+        from selective_promotion_executor import run_prepared_promotion
+
+        self.transport.status = None
+        project = {"repository_id": 20, "owner": "Owner", "repository": "Project",
+                   "project_owner": "Owner", "project_number": 3, "selective_request_path": "fixture"}
+        staged = {"manifest": {"repository_id": 20, "main": "a"*40, "smoke": "b"*40,
+                               "candidate": "c"*40, "tree": "d"*40, "sources":
+                               [{"pr": 2, "issue": 7, "cycle": 6, "sha": "e"*40, "method": "merge"}]},
+                  "pr": 3, "policy": {"app_id": 52}, "run_id": 11, "job_id": 12}
+
+        def inspect_candidate(read, project_status, repository, manifest, pr, app_id, **kwargs):
+            self.assertEqual(project_status(7), expected)
+            return {"kind": "blocked", "reason": "fixture-missing-ci"}
+
+        def inspect_executor(_journal, _manifest, pr, *, observe, **_kwargs):
+            self.assertEqual(observe(20, pr)["kind"], "blocked")
+            return "waiting-or-stale"
+
+        with TemporaryDirectory() as tmp, patch(
+            "selective_promotion_executor.read_private_file", return_value=json.dumps(staged).encode()
+        ), patch("selective_promotion_executor.verify_and_squash", side_effect=inspect_executor), patch(
+            "selective_promotion_executor.observe_candidate", side_effect=inspect_candidate
+        ):
+            for expected in ("done", None):
+                self.transport.rest_status = expected
+                result = run_prepared_promotion(self.transport, "synthetic-app-token", project,
+                                                project_token="synthetic-project-token",
+                                                journal_path=Path(tmp) / "selective.sqlite")
+                self.assertEqual(result, "waiting-checks")
+        self.assertFalse(any(body and str(body.get("query", "")).lstrip().startswith("mutation")
+                             for _, _, body in self.transport.calls))
+
 
     def test_unknown_repository_and_unsafe_path_are_rejected(self):
         with self.assertRaises(ValueError):
