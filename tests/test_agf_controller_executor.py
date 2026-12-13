@@ -1,6 +1,7 @@
 import io
 import json
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -12,6 +13,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import agf_controller_executor as executor
 import agf_pilot_executor as pilot
+
+original_ready = pilot.ready
 
 
 def request(sha, issue=328):
@@ -44,7 +47,7 @@ class ControllerExecutorTests(unittest.TestCase):
         self.pin.write_bytes(pilot.pin_text(self.baseline))
         self.enterContext(patch.object(pilot, '_trusted_path'))
         self.enterContext(patch.object(pilot, 'check_release'))
-        self.restart = self.enterContext(patch.object(pilot, 'restart'))
+        self.command = self.enterContext(patch.object(pilot, 'command'))
         self.ready = self.enterContext(patch.object(pilot, 'ready', return_value=True))
         self.authorization = b'{"confirmed":true}'
         self.package = archive()
@@ -73,7 +76,7 @@ class ControllerExecutorTests(unittest.TestCase):
         executor.HANDOVER.unlink()
         self.assertEqual(self.execute(sha, 'status'), adopted)
         self.assertEqual(adopted['observed_commit'], sha)
-        self.restart.assert_not_called()
+        self.command.assert_not_called()
         self.helper.assert_not_called()
 
     def test_two_releases_and_readback_without_restarting_or_fetching_again(self):
@@ -86,7 +89,7 @@ class ControllerExecutorTests(unittest.TestCase):
                 self.assertEqual(self.execute(sha), result)
                 self.assertTrue(pilot.entry(sha).is_file())
                 self.assertEqual(stat.S_IMODE(pilot.entry(sha).parent.stat().st_mode), 0o755)
-        self.assertEqual(self.restart.call_count, 2)
+        self.assertEqual(self.command.call_count, 4)
         self.assertEqual(self.helper.call_count, 4)
         self.assertEqual(json.loads((self.root / (second + '.json')).read_bytes())['baseline'], first)
         self.assertTrue((self.root / (first + '.json')).is_file())
@@ -103,18 +106,56 @@ class ControllerExecutorTests(unittest.TestCase):
         self.assertEqual((result['status'], result['observed_commit']), ('failed', first))
         self.assertEqual(executor.current_pin(), first)
         self.assertEqual(self.execute(second, 'status'), result)
-        self.assertEqual(self.restart.call_count, 3)
+        self.assertEqual(self.command.call_count, 6)
+
+    def test_distinct_stage_limits_and_timeout_restore_baseline(self):
+        for stage, limit in [('daemon-reload', 60), ('restart', 120)]:
+            with self.subTest(stage=stage):
+                self.command.reset_mock()
+                output = io.StringIO()
+
+                def timeout_on_first_stage(*args, timeout):
+                    if args[1] == stage and not getattr(output, 'timed_out', False):
+                        self.assertEqual(timeout, limit)
+                        output.timed_out = True
+                        raise subprocess.TimeoutExpired(args, timeout)
+
+                self.command.side_effect = timeout_on_first_stage
+                sha = ('b' if stage == 'daemon-reload' else 'c') * 40
+                with patch.object(executor.sys, 'stderr', output):
+                    result = self.execute(sha)
+                self.assertEqual((result['status'], result['observed_commit']), ('failed', self.baseline))
+                self.assertEqual(executor.current_pin(), self.baseline)
+                self.assertIn(f'phase=candidate stage={stage} result=timeout', output.getvalue())
+                self.assertIn('phase=rollback stage=readiness result=ok', output.getvalue())
+                self.ready.assert_any_call(self.baseline, 4300, 25)
+
+    def test_readiness_does_not_confirm_a_probe_completed_after_its_deadline(self):
+        clock = [0]
+
+        def running(sha, *, deadline):
+            self.assertEqual(deadline, 25)
+            clock[0] += 15
+            return True
+
+        ready = self.ready
+        with patch.object(pilot, 'ready', wraps=original_ready), patch.object(pilot, 'running', side_effect=running), \
+                patch.object(pilot.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(pilot.socket, 'create_connection') as connect, patch.object(pilot.time, 'sleep'):
+            self.assertFalse(pilot.ready(self.baseline, 4300, 25))
+            connect.assert_called_once_with(('127.0.0.1', 4300), timeout=1)
+        ready.assert_not_called()
 
     def test_status_recovers_success_if_interrupted_before_final_receipt(self):
         sha = 'b' * 40
-        self.restart.side_effect = KeyboardInterrupt
+        self.command.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
             self.execute(sha)
         with self.assertRaises(RuntimeError):
             self.execute(sha)
         result = self.execute(sha, 'status')
         self.assertEqual((result['status'], result['observed_commit']), ('succeeded', sha))
-        self.restart.assert_called_once()
+        self.assertEqual(self.command.call_count, 1)
 
     def test_rollback_intent_keeps_candidate_from_being_reported_as_success(self):
         sha = 'b' * 40
@@ -133,7 +174,7 @@ class ControllerExecutorTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.execute(sha, 'status')
         self.assertEqual(executor.current_pin(), sha)
-        self.restart.assert_called_once()
+        self.assertEqual(self.command.call_count, 2)
 
     def test_mismatched_archive_and_stale_attestation_do_not_publish_or_restart(self):
         self.archive_sha = '0' * 40
@@ -145,7 +186,7 @@ class ControllerExecutorTests(unittest.TestCase):
         self.assertEqual(executor.current_pin(), self.baseline)
         self.assertFalse(pilot.release(first).exists())
         self.assertFalse(pilot.release(second).exists())
-        self.restart.assert_not_called()
+        self.command.assert_not_called()
 
     def test_link_and_traversal_are_rejected(self):
         for sha, payload in [('b' * 40, archive(kind=tarfile.SYMTYPE)),
@@ -153,4 +194,4 @@ class ControllerExecutorTests(unittest.TestCase):
             self.package = payload
             self.assertEqual(self.execute(sha)['status'], 'failed')
             self.assertFalse(pilot.release(sha).exists())
-        self.restart.assert_not_called()
+        self.command.assert_not_called()

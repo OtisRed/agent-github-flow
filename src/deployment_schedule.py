@@ -29,7 +29,8 @@ def trusted_executor(path):
         current = current.parent
     if not os.access(path, os.X_OK):
         raise ValueError('Executor is not executable')
-    return ProjectExecutor((path,), timeout=1200)
+    timeout = 1400 if path == '/usr/local/libexec/agf-controller-executor-client' else 1200
+    return ProjectExecutor((path,), timeout=timeout)
 
 
 def run_deployments(stop, config, private_key, *, transport=request, executor_factory=trusted_executor):
