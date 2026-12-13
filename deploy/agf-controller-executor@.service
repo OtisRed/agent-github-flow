@@ -11,5 +11,5 @@ ExecStart=/usr/bin/python3 -B /opt/agf-controller-executor/current/src/agf_contr
 StateDirectory=agf-controller-executor
 StateDirectoryMode=0700
 NoNewPrivileges=true
-RuntimeMaxSec=1050
+RuntimeMaxSec=1350
 TimeoutStopSec=15

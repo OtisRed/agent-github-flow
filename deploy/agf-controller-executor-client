@@ -8,7 +8,7 @@ request = sys.stdin.buffer.read(8193)
 if len(request) > 8192:
     sys.exit(1)
 with socket.socket(socket.AF_UNIX) as client:
-    client.settimeout(1070)
+    client.settimeout(1370)
     client.connect('/run/agf-controller-executor.sock')
     client.sendall(request + b'\n')
     with client.makefile('rb') as stream:

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
@@ -17,6 +18,9 @@ STATE = Path('/var/lib/agf-controller-executor')
 HANDOVER = Path('/etc/agf-controller-executor-handover.json')
 MAX_ARCHIVE = 100 * 1024 * 1024
 TIMEOUT = 740
+RELOAD_TIMEOUT = 60
+RESTART_TIMEOUT = 120
+READINESS_TIMEOUT = 25
 FAILURES = (OSError, RuntimeError, ValueError, subprocess.SubprocessError, tarfile.TarError)
 PIN_SHA = re.compile(rb'(?m)^Environment=AGF_RELEASE_SHA=([a-f0-9]{40})$')
 
@@ -109,6 +113,34 @@ def observe(sha, port):
     return current_pin() == sha and pilot.ready(sha, port, 2)
 
 
+def run_stage(phase, name, limit, action):
+    started = time.monotonic()
+    outcome = 'failed'
+    try:
+        action()
+    except subprocess.TimeoutExpired:
+        outcome = 'timeout'
+        raise
+    else:
+        outcome = 'ok'
+    finally:
+        elapsed = time.monotonic() - started
+        print(f'AGF executor: phase={phase} stage={name} result={outcome} '
+              f'seconds={elapsed:.2f} limit={limit}', file=sys.stderr, flush=True)
+
+
+def activate(sha, port, phase):
+    def confirm():
+        if not pilot.ready(sha, port, READINESS_TIMEOUT):
+            raise subprocess.TimeoutExpired('controller-readiness', READINESS_TIMEOUT)
+
+    run_stage(phase, 'daemon-reload', RELOAD_TIMEOUT,
+              lambda: pilot.command('systemctl', 'daemon-reload', timeout=RELOAD_TIMEOUT))
+    run_stage(phase, 'restart', RESTART_TIMEOUT,
+              lambda: pilot.command('systemctl', 'restart', pilot.UNIT, timeout=RESTART_TIMEOUT))
+    run_stage(phase, 'readiness', READINESS_TIMEOUT, confirm)
+
+
 def execute(action, request, *, port):
     commit = request['commit']
     baseline = current_pin()
@@ -166,16 +198,12 @@ def execute(action, request, *, port):
 
     try:
         pilot.atomic_write(pilot.PIN, pilot.pin_text(commit))
-        pilot.restart()
-        if not pilot.ready(commit, port, 25):
-            raise RuntimeError('Candidate did not become ready')
+        activate(commit, port, 'candidate')
     except FAILURES:
         print('AGF executor: candidate start failed, restoring baseline', file=sys.stderr, flush=True)
         persist('rollback', baseline)
         pilot.atomic_write(pilot.PIN, pilot.pin_text(baseline))
-        pilot.restart()
-        if not observe(baseline, port):
-            raise RuntimeError('Rollback could not be confirmed')
+        activate(baseline, port, 'rollback')
         status, observed = 'failed', baseline
     else:
         status, observed = 'succeeded', commit
