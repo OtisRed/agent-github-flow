@@ -45,10 +45,13 @@ def entry(sha):
     return release(sha) / 'src/mvp_service.py'
 
 
-def running(sha):
+def running(sha, *, deadline):
     def service():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired('systemctl show', 0)
         return command('systemctl', 'show', UNIT, '-p', 'MainPID',
-                       '-p', 'ActiveState', '-p', 'InvocationID')
+                       '-p', 'ActiveState', '-p', 'InvocationID', timeout=min(20, remaining))
     before = service()
     fields = dict(line.split('=', 1) for line in before.decode().splitlines())
     pid = int(fields['MainPID'])
@@ -62,13 +65,15 @@ def ready(sha, port, timeout):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            if running(sha):
-                with socket.create_connection(('127.0.0.1', port), timeout=1):
-                    if running(sha):
-                        return True
+            if running(sha, deadline=deadline):
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    with socket.create_connection(('127.0.0.1', port), timeout=min(1, remaining)):
+                        if running(sha, deadline=deadline) and time.monotonic() < deadline:
+                            return True
         except (OSError, subprocess.SubprocessError):
             pass
-        time.sleep(0.25)
+        time.sleep(max(0, min(0.25, deadline - time.monotonic())))
     return False
 
 

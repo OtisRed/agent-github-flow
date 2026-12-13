@@ -47,6 +47,13 @@ jest weryfikacja operatora bez ponownego automatycznego restartu.
 W szczególności zatrzymanie między zapisem zamiaru a przełączeniem
 może pozostawić nieuzgodnioną próbę.
 
+Restart rozlicza osobno przeładowanie systemd (60 s), restart jednostki
+(120 s) i gotowość procesu (25 s). Te same limity obowiązują przy powrocie.
+Dziennik zapisuje etap, wynik i czas. Limit jednostki 1350 s obejmuje pobranie
+paczki, atestację, próbę startu oraz powrót. Gniazdo klienta czeka do 1370 s,
+a dyspozytor AGF do 1400 s. Najpierw wdrażaj dyspozytor z nowym limitem,
+potem przełączaj wykonawcę razem z jego jednostką i klientem.
+
 Katalogi wydań pozostają dostępne do rollbacku. Przed usunięciem starego
 wydania potwierdź przypięcie, aktywny proces i brak nierozliczonego wdrożenia.
 Zachowaj bieżące i poprzednie zdrowe wydanie oraz wersję samego wykonawcy.
