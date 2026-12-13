@@ -4,16 +4,50 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mvp_credentials import AppToken, read_private_file
+from mvp_credentials import AppToken, load_app_private_key, read_private_file
 
 
 @unittest.skipUnless(importlib.util.find_spec("cryptography"), "cryptography is unavailable")
 class AppTokenTests(unittest.TestCase):
+    def test_shared_rsa_key_preserves_independent_token_scopes_and_caches(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        requests = []
+        now = 1_800_000_000
+
+        def transport(_path, _jwt, *, body):
+            requests.append(body)
+            repository_id, = body["repository_ids"]
+            return {
+                "token": f"fixture-{repository_id}",
+                "expires_at": datetime.fromtimestamp(now + 3600, timezone.utc).isoformat(),
+                "permissions": body["permissions"],
+                "repositories": [{"id": repository_id}],
+            }, None
+
+        with patch.object(serialization, "load_pem_private_key", wraps=serialization.load_pem_private_key) as load:
+            shared = load_app_private_key(pem)
+            status = AppToken(9, 10, 20, shared, transport=transport, clock=lambda: now)
+            deployment = AppToken(9, 10, 21, shared, transport=transport, clock=lambda: now, purpose="deployment")
+            for _ in range(2):
+                self.assertEqual(status(), "fixture-20")
+                self.assertEqual(deployment(), "fixture-21")
+            load.assert_called_once_with(pem, password=None)
+
+        self.assertEqual(requests, [
+            {"repository_ids": [20], "permissions": {"issues": "read"}},
+            {"repository_ids": [21], "permissions": {"contents": "read", "checks": "read", "pull_requests": "read"}},
+        ])
+
     def test_deployment_token_is_read_only_and_repo_scoped(self):
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric import rsa

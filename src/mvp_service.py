@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from mvp_credentials import AppToken, read_private_file
+from mvp_credentials import AppToken, load_app_private_key, read_private_file
 from archive_promotion import archive_evidence
 from mvp_archive import archive_candidates, archive_one
 from mvp_decision import _date
@@ -223,7 +223,7 @@ def run(config):
         store.next_pending()  # fail closed on a missing or incompatible database
         webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
         project_token = Credential(read_private_file(config['project_token_path']).decode('utf-8').strip(), 'project-pat')
-        private_key = read_private_file(config["app_key_path"])
+        private_key = load_app_private_key(read_private_file(config["app_key_path"]))
         registry = validate_registry([(config["installation_id"], p["repository_id"]) for p in config["projects"]])
         clients = {}
         scan_clients = {}
