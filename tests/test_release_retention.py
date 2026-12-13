@@ -18,6 +18,9 @@ class ReleaseRetentionTest(unittest.TestCase):
         for commit in self.commits:
             self.release(commit).mkdir()
         self.current = self.root / "current"
+        scanner = patch.object(retention, "referenced", return_value=set())
+        scanner.start()
+        self.addCleanup(scanner.stop)
 
     def release(self, commit):
         return self.root / "releases" / ("main-" + commit)
@@ -69,3 +72,12 @@ class ReleaseRetentionTest(unittest.TestCase):
         self.assertEqual(result["rollback"], [self.commits[1], self.commits[0]])
         self.assertFalse((self.root / ".release-retention.json").exists())
 
+
+    def test_inaccessible_process_keeps_candidate(self):
+        for index in range(4):
+            self.verify(index, managed=True)
+        (self.root / ".release-retention-enable").touch()
+        with patch.object(retention, "referenced", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                self.verify(3)
+        self.assertTrue(self.release(self.commits[0]).exists())
