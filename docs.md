@@ -1,5 +1,7 @@
 # Mapa dokumentacji
 
+- [Retencja wydań aplikacji](docs/release-retention.md) — wspólna reguła i uruchamianie po potwierdzonym wdrożeniu.
+
 - [Admission PR na Mikrusie](docs/pr-admission.md) — check, testy, automatyczne scalanie i powrót.
 - [Przyjmowanie Dependabota](docs/dependabot-intake.md) — wspólny intake, migracja i odzyskanie po przerwaniu.
 
