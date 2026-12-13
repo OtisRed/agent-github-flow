@@ -33,6 +33,20 @@ def _b64(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
+def load_app_private_key(private_key_pem):
+    """Parse and validate the GitHub App RSA key without exposing its contents."""
+    from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    try:
+        key = load_pem_private_key(private_key_pem, password=None)
+    except (ValueError, TypeError):
+        raise ValueError("Invalid App key") from None
+    if not isinstance(key, RSAPrivateKey):
+        raise ValueError("Invalid App key")
+    return key
+
+
 class AppToken:
     """Issue a short-lived, repository-scoped installation token in memory."""
 
@@ -40,18 +54,11 @@ class AppToken:
                  purpose="status"):
         if any(type(value) is not int or value <= 0 for value in (app_id, installation_id, repository_id)):
             raise ValueError("Invalid App configuration")
-        if not isinstance(private_key_pem, bytes) or not callable(transport):
-            raise ValueError("Invalid App configuration")
-        # cryptography is the only non-stdlib runtime dependency and is already
-        # installed on the target host; it never logs key material.
-        from cryptography.hazmat.primitives.serialization import load_pem_private_key
         from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
-        try:
-            self._key = load_pem_private_key(private_key_pem, password=None)
-        except (ValueError, TypeError) as exc:
-            raise ValueError("Invalid App key") from None
-        if not isinstance(self._key, RSAPrivateKey):
-            raise ValueError("Invalid App key")
+
+        if not isinstance(private_key_pem, (bytes, RSAPrivateKey)) or not callable(transport):
+            raise ValueError("Invalid App configuration")
+        self._key = load_app_private_key(private_key_pem) if isinstance(private_key_pem, bytes) else private_key_pem
         permissions = {"status": {"issues": "read"},
                        "runtime_alert": {"issues": "write"},
                        "promotion_notice": {"issues": "write", "pull_requests": "read", "contents": "read"},
