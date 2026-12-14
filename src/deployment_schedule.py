@@ -8,7 +8,7 @@ from deployment_dispatch import bootstrap_current_main, dispatch_current
 from deployment_executor import ProjectExecutor
 from deployment_source import branch_head, deployment_checks, deployment_targets
 from deployment_state import DeploymentState
-from deployment_worker import reconcile_deployment
+from deployment_worker import reconcile_deployment, validate_unstarted_proof
 from mvp_credentials import AppToken
 from mvp_github import request
 
@@ -58,12 +58,31 @@ def run_deployments(stop, config, private_key, *, transport=request, executor_fa
                     previous[key] = 'blocked'
                 continue
             if unresolved and unresolved['status'] in ('running', 'unknown'):
-                if unresolved['request']['target'] not in targets:
+                pending = unresolved['request']
+                if pending['target'] not in targets:
                     continue
+                automatic_retry = (project.get('deployment_auto_retry_unstarted') is True
+                                   and pending['target'] == 'smoke' and unresolved['status'] == 'unknown')
+                if automatic_retry:
+                    try:
+                        if store.automatic_retry_halted(pending):
+                            continue
+                    except Exception:
+                        continue  # An unreadable budget never permits an automatic requeue.
                 try:
-                    reconcile_deployment(store, unresolved['request'], executor.status(unresolved['request']))
+                    reconcile_deployment(store, pending, executor.status(pending))
                 except Exception:
-                    pass  # An unconfirmed result remains durably blocked.
+                    if automatic_retry:
+                        try:
+                            validate_unstarted_proof(pending, executor.retry_status(pending))
+                            retry = store.requeue_unstarted(pending, automatic=True)
+                        except Exception:
+                            pass  # Missing or mismatched proof leaves the request unresolved.
+                        else:
+                            prefix = 'FLOW attention: deployment-' if retry == 'halted' else 'FLOW deployment: '
+                            print(prefix + 'automatic-retry-' + retry
+                                  + ' repo=' + str(project['repository_id']) + ' target=smoke', flush=True)
+                            continue  # Let the normal verification run in the next cycle.
             # A reservation has not dispatched any project command. After a
             # restart, either retry its still-current target first, or retire
             # it when the trusted branch has moved. Never discard it merely

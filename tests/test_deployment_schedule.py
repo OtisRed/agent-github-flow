@@ -139,6 +139,39 @@ class ScheduleTests(unittest.TestCase):
             self.assertIsNone(state.last_success(3, 'main'))
             promote.assert_called_once_with(github, 'fixture', 'example', 'Jedzenie')
 
+    def test_automatic_retry_requires_exact_opt_in_proof_and_waits_for_next_cycle(self):
+        for enabled, matches, expected in ((True, True, 'reserved'), (True, False, 'unknown'), (False, True, 'unknown')):
+            with self.subTest(enabled=enabled, matches=matches), tempfile.TemporaryDirectory() as folder:
+                state = DeploymentState(Path(folder) / 'state')
+                state.initialize()
+                req = {'id': 'probe', 'repository_id': 3, 'target': 'smoke', 'commit': 'a'*40, 'changes': []}
+                state.reserve(req)
+                state.transition(req, 'reserved', 'running')
+                state.transition(req, 'running', 'unknown')
+                self.config['deployment_state_path'] = str(state.path)
+                self.config['projects'][0].update(deployment_smoke_only=True, deployment_auto_retry_unstarted=enabled)
+                executor = Mock()
+                executor.status.side_effect = ValueError('timeout')
+                executor.retry_status.return_value = {'status': 'not-started',
+                    'request': req if matches else {**req, 'commit': 'b'*40}}
+                with (patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'),
+                      patch('deployment_schedule.dispatch_current', return_value='unknown') as dispatch,
+                      contextlib.redirect_stdout(io.StringIO())):
+                    run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: executor)
+                    self.assertEqual(state.get_attempt(req)['status'], expected)
+                    if expected == 'reserved':
+                        dispatch.assert_not_called()
+                        state.transition(req, 'reserved', 'running')
+                        state.transition(req, 'running', 'unknown')
+                        run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: executor)
+                        self.assertTrue(state.automatic_retry_halted(req))
+                        self.assertEqual(executor.retry_status.call_count, 2)
+                        executor.reset_mock()
+                        run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: executor)
+                        self.assertEqual(executor.mock_calls, [])
+                    elif not enabled:
+                        executor.retry_status.assert_not_called()
+
     def test_restart_reconciles_only_confirmed_same_attempt(self):
         with tempfile.TemporaryDirectory() as folder:
             state = DeploymentState(Path(folder) / 'state'); state.initialize()

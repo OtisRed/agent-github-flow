@@ -60,3 +60,14 @@ Zachowaj bieżące i poprzednie zdrowe wydanie oraz wersję samego wykonawcy.
 Powrót operacyjny wymaga wstrzymania promocji AGF, zatrzymania przyjmowania
 nowych zleceń na gnieździe i uzgodnienia procesu, przypięcia i zapisów.
 Samo cofnięcie kodu nie odtwarza SQLite.
+
+## Automatyczne ponowienie smoke po dowodzie braku startu
+
+`deployment_auto_retry_unstarted` domyślnie jest wyłączone. Opcja dotyczy
+projektów z `deployment_smoke_only` i wykonawcą obsługującym `retry-status`.
+Dla próby w `unknown` bez potwierdzonego wyniku kontroler może zaplanować
+ponowienie wyłącznie po dokładnym `not-started`. W następnym cyklu zwykła
+ścieżka ponownie sprawdza aktualny SHA i wymagane CI. Budżet jednej próby jest
+w rejestrze SQLite, więc restart go nie odnawia. Drugi taki dowód wstrzymuje
+automat dla tej próby i pozostawia operatorowi ścieżkę ręcznego wznowienia.
+Przy braku dowodu kontroler nadal wymaga potwierdzonego wyniku.
