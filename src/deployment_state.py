@@ -109,18 +109,40 @@ class DeploymentState:
             row = db.execute('SELECT request,status,result FROM deployment WHERE repository_id=? ORDER BY sequence DESC LIMIT 1', (repository_id,)).fetchone()
         return None if row is None else {'request': json.loads(row[0]), 'status': row[1], 'result': row[2]}
 
-    def requeue_unstarted(self, request):
-        """Apply an operator-authorized retry to the exact unresolved dispatch."""
+    @staticmethod
+    def _retry_table_exists(db):
+        return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployment_automatic_retry'").fetchone()
+
+    def automatic_retry_halted(self, request):
+        _request(request)
+        with closing(self._connect()) as db:
+            return bool(self._retry_table_exists(db) and db.execute(
+                'SELECT 1 FROM deployment_automatic_retry WHERE repository_id=? AND deployment_id=? AND halted=1',
+                (request['repository_id'], request['id'])).fetchone())
+
+    def requeue_unstarted(self, request, *, automatic=False):
+        """Requeue the exact unresolved dispatch after validated proof."""
         encoded = _request(request)
+        if automatic and request['target'] != 'smoke':
+            raise ValueError('Automatic retry requires a smoke deployment')
+        key = (request['repository_id'], request['id'])
+        condition = ("repository_id=? AND deployment_id=? AND request=? AND status='unknown' "
+                     "AND result IS NULL AND sequence=(SELECT MAX(sequence) FROM deployment WHERE repository_id=?)")
+        params = (*key, encoded, request['repository_id'])
         with closing(self._connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            changed = db.execute(
-                "UPDATE deployment SET status='reserved',result=NULL "
-                "WHERE repository_id=? AND deployment_id=? AND request=? AND status='unknown' "
-                "AND result IS NULL AND sequence=(SELECT MAX(sequence) FROM deployment WHERE repository_id=?)",
-                (request['repository_id'], request['id'], encoded, request['repository_id']))
-            if changed.rowcount != 1:
+            if not db.execute('SELECT 1 FROM deployment WHERE ' + condition, params).fetchone():
                 raise ValueError('Deployment is no longer eligible for retry')
+            if automatic:
+                db.execute('CREATE TABLE IF NOT EXISTS deployment_automatic_retry (repository_id INTEGER NOT NULL, '
+                           'deployment_id TEXT NOT NULL, halted INTEGER NOT NULL, PRIMARY KEY (repository_id,deployment_id))')
+                claimed = db.execute('INSERT OR IGNORE INTO deployment_automatic_retry VALUES(?,?,0)', key)
+                if claimed.rowcount != 1:
+                    db.execute('UPDATE deployment_automatic_retry SET halted=1 WHERE repository_id=? AND deployment_id=?', key)
+                    return 'halted'
+            elif self._retry_table_exists(db):
+                db.execute('UPDATE deployment_automatic_retry SET halted=0 WHERE repository_id=? AND deployment_id=?', key)
+            db.execute("UPDATE deployment SET status='reserved',result=NULL WHERE " + condition, params)
         return 'reserved'
 
     def get_attempt(self, request):
