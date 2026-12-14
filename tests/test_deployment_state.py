@@ -10,6 +10,20 @@ from deployment_state import DeploymentState
 
 
 class DeploymentStateTests(unittest.TestCase):
+    def test_automatic_retry_is_claimed_only_once_across_restart(self):
+        self.store.reserve(self.req)
+        self.store.transition(self.req, 'reserved', 'running')
+        self.store.transition(self.req, 'running', 'unknown')
+        self.assertEqual(self.store.requeue_unstarted(self.req, automatic=True), 'reserved')
+        self.store.transition(self.req, 'reserved', 'running')
+        self.store.transition(self.req, 'running', 'unknown')
+        restarted = DeploymentState(self.store.path)
+        self.assertEqual(restarted.requeue_unstarted(self.req, automatic=True), 'halted')
+        self.assertTrue(restarted.automatic_retry_halted(self.req))
+        self.assertEqual(restarted.get_attempt(self.req)['status'], 'unknown')
+        self.assertEqual(restarted.requeue_unstarted(self.req), 'reserved')
+        self.assertFalse(restarted.automatic_retry_halted(self.req))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
