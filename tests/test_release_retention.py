@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -81,3 +82,69 @@ class ReleaseRetentionTest(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 self.verify(3)
         self.assertTrue(self.release(self.commits[0]).exists())
+
+    def test_registered_candidate_is_protected_until_verified_main_supersedes_it(self):
+        for index in range(3):
+            self.verify(index, managed=True)
+        candidate = self.commits[3]
+        staged = self.root / "releases" / ".main-stage"
+        staged.mkdir()
+        (staged / "RELEASE_COMMIT").write_text(candidate)
+        self.release(candidate).rmdir()
+        retention.record_candidate(self.root, "main-", self.commits[2], candidate, staging=staged)
+        staged.rename(self.release(candidate))
+        (self.root / ".release-retention-enable").touch()
+
+        report = self.verify(2, inspect=True)
+        self.assertEqual(report["prepared"][candidate], "prepared")
+        self.assertNotIn(candidate, report["candidates"])
+        retention.record_candidate(self.root, "main-", self.commits[2], candidate, failure="probe-failed")
+        self.assertEqual(self.verify(2, inspect=True)["prepared"][candidate], "probe-failed")
+        self.assertEqual(self.verify(2, settled_main=True)["deleted"], [candidate])
+
+    def test_activated_candidate_is_recorded_after_interrupt_without_adopting_other_directories(self):
+        self.verify(0, managed=True)
+        candidate = self.commits[1]
+        staged = self.root / "releases" / ".main-stage"
+        staged.mkdir()
+        (staged / "RELEASE_COMMIT").write_text(candidate)
+        self.release(candidate).rmdir()
+        retention.record_candidate(self.root, "main-", self.commits[0], candidate, staging=staged)
+        staged.rename(self.release(candidate))
+        resumed = self.verify(1, inspect=True)
+        self.assertNotIn(candidate, resumed["prepared"])
+        self.assertFalse(any(row["name"] == self.release(candidate).name for row in resumed["unmanaged"]))
+        archive = self.root / "releases" / "old.tar.gz"
+        archive.write_bytes(b"old synthetic archive")
+        result = self.verify(1, inspect=True)
+        self.assertEqual(next(row for row in result["unmanaged"] if row["name"] == archive.name)["reason"],
+                         "unmanaged-file")
+        self.assertIn(self.release(self.commits[2]).name, [row["name"] for row in result["unmanaged"]])
+
+    def test_pin_release_needs_matching_evidence_and_does_not_delete_files(self):
+        for index in range(4):
+            self.verify(index, managed=True, pin=self.commits[0] if index == 1 else None,
+                        transition=["a" * 40, "b" * 40] if index == 1 else None)
+        pin = self.commits[0]
+        self.assertEqual(self.verify(3, inspect=True)["pin_details"][pin]["migration_trees"], ["a" * 40, "b" * 40])
+        proof = {"pin": pin, "active": self.commits[3], "rollback": [self.commits[2], self.commits[1]],
+                 "backup_verified_at": "2026-12-15T03:48:00+01:00",
+                 "rollback_tested_at": "2026-12-15T09:00:00+01:00", "evidence": "#602"}
+        (self.root / ".release-retention-enable").touch()
+        with self.assertRaises(ValueError):
+            self.verify(3, unpin=pin, evidence=proof | {"rollback": [self.commits[1]]})
+        self.assertIn(pin, self.verify(3, inspect=True)["pinned"])
+        self.assertIn(pin, self.verify(3, inspect=True, unpin=pin, evidence=proof)["candidates"])
+        self.assertIn(pin, self.verify(3, inspect=True)["pinned"])
+        outcome = self.verify(3, unpin=pin, evidence=proof)
+        self.assertEqual(outcome["mode"], "pin-released")
+        self.assertTrue(self.release(pin).is_dir())
+        self.assertNotIn(pin, self.verify(3, inspect=True)["pinned"])
+
+    def test_migrates_legacy_retentions_without_writing_during_inspection(self):
+        state_file = self.root / ".release-retention.json"
+        previous = {"verified": self.commits[:3], "managed": {}, "schema_pins": [self.commits[3]]}
+        state_file.write_text(json.dumps(previous))
+        check = self.verify(0, inspect=True)
+        self.assertEqual(check["pin_details"][self.commits[3]], {"reason": "legacy-schema-pin"})
+        self.assertEqual(json.loads(state_file.read_text()), previous)

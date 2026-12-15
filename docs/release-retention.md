@@ -11,3 +11,11 @@ Błąd sprzątania trafia do dziennika wykonawcy. Wdrożenie pozostaje rozliczon
 
 Zatwierdzona migracja Dydaktyki rejestruje automatyczne przypięcie poprzedniego SHA w polu `schema_pins` pliku `.release-retention.json`. Operator rozlicza ten wpis pod blokadą wykonawcy po zabezpieczeniu planu powrotu. Wydania przygotowane ręcznie zachowują się do osobnego rozliczenia.
 
+
+## Rejestr kandydatów i blokady migracyjne
+
+Pod tą samą blokadą co wdrożenie zarejestruj katalog tymczasowy przed jego atomowym przeniesieniem do katalogu docelowego. Użyj helpera z \`--active AKTYWNY_SHA --candidate SHA --staging ABSOLUTNA_ŚCIEŻKA\`. Ustaw \`RELEASE_COMMIT\` w katalogu tymczasowym przed wywołaniem. Rejestr zapamiętuje urządzenie i inode, dzięki czemu wznowienie nie musi ponownie rejestrować przeniesionego katalogu. Zapisany stan awarii przekazujesz przez \`--candidate SHA --failure probe-failed|activation-failed|superseded\`. Flaga \`--settled-main\` należy do wywołania po zweryfikowaniu, że aktywne wydanie jest bieżącym main. Oznacza starszych oczekujących kandydatów jako zastąpionych. Wznowienie nie uznaje dowolnego niezarządzanego katalogu za własny.
+
+Po zaakceptowanej migracji użyj \`--pin-previous SHA --transition DRZEWO_PRZED DRZEWO_PO\`. Starsze blokady odczytują się z opisem \`legacy-schema-pin\`. Tryb \`--inspect\` pokazuje stan przygotowanych wydań, szczegóły blokad i pliki spoza rejestru wraz z rozmiarem oraz przyczyną pominięcia. Pliki i katalogi niezarządzane pozostają poza planem usuwania.
+
+Operator zwalnia przypięcie po odtworzeniu aktualnej kopii i próbie obu punktów rollbacku. Prywatny plik dowodu zawiera dokładnie \`pin\`, \`active\`, \`rollback\` (dwa aktualne SHA w kolejności z raportu), \`backup_verified_at\`, \`rollback_tested_at\` (czasy ISO ze strefą) oraz \`evidence\` z odnośnikiem do wyniku. Najpierw uruchom helper z \`--unpin SHA --evidence PLIK --inspect\`. To jest odczyt planu, także przy włączonym sprzątaniu. Powtórzenie bez \`--inspect\` zmienia rejestr, a samo usuwanie następuje w kolejnym zwykłym, zweryfikowanym przebiegu retencji. Operator odpowiada za dowody, a helper sprawdza ich powiązanie z aktualnym SHA i zestawem rollbacku.
