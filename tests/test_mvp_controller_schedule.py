@@ -1,8 +1,14 @@
+import importlib.util
+import os
+import queue
 import sys
+import tempfile
 import unittest
 from collections import deque
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_scan import initial_night, plan_maintenance, plan_work, record_candidates
@@ -63,6 +69,97 @@ class ControllerScheduleTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(plan_work(**dict(state, **{key: True})), "wait")
         self.assertEqual(plan_work(**state), "archive")
+
+
+@unittest.skipUnless(os.name == "posix" and importlib.util.find_spec("cryptography"),
+                     "POSIX and cryptography required")
+class NightlyControllerTests(unittest.TestCase):
+    def test_backup_retry_and_nightly_scan_complete_before_archive(self):
+        import mvp_service
+
+        startup_results = queue.SimpleQueue()
+        actions = []
+        tick = -1
+        stop = Mock()
+        signal = Mock()
+        server = Mock()
+        thread = Mock()
+        store = Mock()
+        store.next_pending.return_value = None
+
+        def next_tick():
+            nonlocal tick
+            tick += 1
+            if tick == 1:  # Startup results arrive just after the night changes.
+                startup_results.put((20, [17], 0))
+                startup_results.put(None)
+            return tick == 4
+
+        def now(_zone):
+            return datetime(2026, 12, 16, 1, 59, 59) if tick < 1 else datetime(2026, 12, 16, 2, 0, tick)
+
+        def backup():
+            actions.append((tick, "backup"))
+            if tick == 1:
+                raise OSError("synthetic backup error")
+
+        def collect(_store, _clients, repositories, _stop):
+            self.assertEqual(repositories, [20])
+            actions.append((tick, "collect"))
+            if tick == 0:
+                return startup_results
+            nightly_results = queue.SimpleQueue()
+            nightly_results.put((20, [18], 0))
+            nightly_results.put(None)
+            return nightly_results
+
+        def archive_candidates(_client, _now):
+            actions.append((tick, "plan archive"))
+            return [(19,)]
+
+        def archive_one(_client, candidate, _now, *, evidence):
+            self.assertEqual(candidate, (19,))
+            actions.append((tick, "archive"))
+            return "changed"
+
+        real_lock = mvp_service._lock
+
+        def lock(path):
+            if path.endswith(".archive.lock") and tick == 2:
+                actions.append((tick, "archive lock busy"))
+                raise BlockingIOError
+            return real_lock(path)
+
+        stop.is_set.side_effect = next_tick
+        store.backup.side_effect = backup
+        store.enqueue.side_effect = lambda _repo, number: actions.append((tick, f"queue {number}"))
+        store.enqueue_now.side_effect = lambda _repo, number: actions.append((tick, f"requeue {number}"))
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.sqlite"
+            state.touch(mode=0o600)
+            config = dict(state_path=str(state), webhook_secret_path="synthetic", project_token_path="synthetic",
+                          app_key_path="synthetic", port=1, app_id=9, installation_id=10, archive_enabled=True,
+                          projects=[dict(repository_id=20, owner="Owner", repository="Project",
+                                         project_owner="Owner", project_number=3, trusted_author_ids=[10],
+                                         enrolled_at="2026-11-01T00:00:00Z", promotion_mode="paused")])
+            clock = SimpleNamespace(monotonic=lambda: max(0, tick))
+            threads = SimpleNamespace(Event=Mock(side_effect=[stop, Mock()]), Thread=Mock(return_value=thread))
+            with patch.multiple(mvp_service, time=clock, datetime=SimpleNamespace(now=now), threading=threads,
+                                signal=signal, Store=Mock(return_value=store), AppToken=Mock(),
+                                GitHub=Mock(), build_readers=Mock(return_value={}),
+                                read_private_file=Mock(return_value=b"synthetic-token"), load_app_private_key=Mock(),
+                                make_server=Mock(return_value=server), collect_in_background=collect,
+                                archive_candidates=archive_candidates, archive_one=archive_one, _lock=lock):
+                mvp_service.run(config)
+
+        self.assertEqual(actions, [
+            (0, "backup"), (0, "collect"), (1, "backup"), (1, "queue 17"),
+            (2, "backup"), (2, "collect"), (2, "queue 18"), (2, "plan archive"),
+            (2, "archive lock busy"), (3, "archive"), (3, "requeue 19"),
+        ])
+        server.shutdown.assert_called_once()
+        server.server_close.assert_called_once()
+        thread.join.assert_called_once_with(timeout=10)
 
 
 if __name__ == "__main__":
