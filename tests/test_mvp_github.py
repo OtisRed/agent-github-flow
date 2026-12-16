@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_decision import STATUSES
-from mvp_errors import read_failure, format_read_failure
+from mvp_errors import GitHubRequestError, read_failure, format_read_failure
 from mvp_github import (PROJECT_BATCH_QUERY, PROJECT_ID_QUERY, PROJECT_QUERY, STATUS_MUTATION,
                         ARCHIVED_QUERY, UNARCHIVE_MUTATION, GitHub)
 
@@ -41,6 +41,11 @@ class FakeTransport:
             return [], None
         if path == "/users/Owner/projectsV2/3/fields?per_page=100":
             return [{"id": 23, "node_id": "field1", "name": "Status", "data_type": "single_select"}], None
+        if path == "/users/Owner/projectsV2/3/items/41":
+            for card in self.items:
+                if card.get("id") == 41:
+                    return copy.deepcopy(card), None
+            raise GitHubRequestError("http-404")
         if path == "/users/Owner/projectsV2/3/items/41?fields=23":
             return self.with_status(self.item), None
         if path.startswith("/users/Owner/projectsV2/3/items?"):
@@ -98,6 +103,64 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual((snapshot["state"], snapshot["status"], snapshot["item_id"]), ("OPEN", "needs-design", "item1"))
         for path, token, _ in self.transport.calls:
             self.assertEqual(token, "synthetic-app-token" if path.startswith("/repos/") else "synthetic-project-token")
+
+    def test_known_card_skips_project_pagination_but_reads_new_status(self):
+        self.github.read(20, 7)
+        self.transport.calls.clear()
+        self.transport.status = "review"
+        self.assertEqual(self.github.read(20, 7)["status"], "review")
+        paths = [path for path, _, _ in self.transport.calls]
+        self.assertIn("/users/Owner/projectsV2/3/items/41", paths)
+        self.assertFalse(any("/items?" in path for path in paths))
+        self.assertEqual(paths.count("/repos/Owner/Project/issues/7"), 2)
+
+    def test_stale_locator_restarts_discovery_and_rejects_ambiguity(self):
+        self.github.read(20, 7)
+        original = self.transport.item
+        self.transport.items = [dict(original, id=42), dict(original, id=43)]
+        with self.assertRaisesRegex(ValueError, "Ambiguous Project"):
+            self.github.read(20, 7)
+        self.assertIsNone(self.github._last)
+
+    def test_archived_target_falls_back_to_archive_discovery(self):
+        self.github.read(20, 7)
+        base = self.transport
+        base.archived = [dict(base.item, archived_at="2026-11-01T00:00:00Z")]
+        base.items = []
+        targeted = []
+
+        def transport(path, token, *, body=None):
+            if path == "/users/Owner/projectsV2/3/items/41":
+                targeted.append(path)
+                return copy.deepcopy(base.archived[0]), None
+            return base(path, token, body=body)
+
+        self.github.transport = transport
+        self.assertTrue(self.github.read(20, 7)["archived_card"])
+        self.assertEqual(len(targeted), 1)
+        self.assertIsNone(self.github._card_locator)
+        with self.assertRaises(ValueError):
+            self.github.set_status(20, 7, "review")
+
+    def test_targeted_permission_and_rate_errors_do_not_start_pagination(self):
+        for category in ("http-403", "http-429", "rate-deferred"):
+            with self.subTest(category=category):
+                self.setUp()
+                self.github.read(20, 7)
+                base = self.transport
+                base.calls.clear()
+
+                def transport(path, token, *, body=None):
+                    if path == "/users/Owner/projectsV2/3/items/41":
+                        raise GitHubRequestError(category, retry_seconds=30)
+                    return base(path, token, body=body)
+
+                self.github.transport = transport
+                with self.assertRaises(GitHubRequestError) as err:
+                    self.github.read(20, 7)
+                self.assertEqual((err.exception.category, err.exception.retry_seconds), (category, 30))
+                self.assertFalse(any("/items?" in path for path, _, _ in base.calls))
+                self.assertIsNone(self.github._last)
 
     def test_write_uses_only_latest_verified_item_and_options(self):
         with self.assertRaises(ValueError):
