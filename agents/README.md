@@ -10,8 +10,15 @@ Profile Codexa i Copilota są w odpowiednich podfolderach codex i copilot.
 - Bibliotekarz — wspólna karta oraz profile Codexa i Copilota do odczytu Scite i Zotero.
 - Coder — wspólna rola wykonawcza na bazie Codera z VSone, z profilami Codexa i Copilota.
 - Scout — odczytowe rozpoznanie kontekstu na bazie Context Scouta z VSone, z profilami Codexa i Copilota.
+- Triage — odczytowa ocena gotowości, blokad i kolejności prac, z profilami Codexa i Copilota.
+- Designer — opracowanie kontraktu i decyzji właściciela, z odczytowymi profilami Codexa i Copilota.
+- Smoker — ocena dowodów odbioru, wersji i środowiska, z odczytowymi profilami Codexa i Copilota.
+- Debugger — diagnoza i weryfikacja ograniczonych napraw, z profilami Codexa i Copilota.
+- QA — jakość kodu i testów oraz poprawki jakościowe, z profilami Codexa i Copilota.
+- Spiker — ograniczone próby wykonalności, z profilami Codexa i Copilota.
+- Harness — instrukcje i mechanizmy agentowe, z profilami Codexa i Copilota oraz metodą harness-management.
 - SEcosystem — badania i niezależna recenzja w Panelu przez MCP, z profilami Codexa i Copilota.
-- deep-reviewer, harness-tutor — istniejące profile Codexa.
+- deep-reviewer — istniejący profil Codexa.
 
 ## Lokalizacja na Windows
 
