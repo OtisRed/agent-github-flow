@@ -1,3 +1,4 @@
+import { hostTool } from './host-tools.mjs';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {profileAt, compareVersion, fullSha} from './deployment-profile.mjs';
@@ -6,7 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 const expectedStates = ['decision-gate', 'needs-design', 'audit', 'spike', 'agent-ready', 'review', 'smoke', 'done'];
 const run = (cmd, args, cwd) => {
-  const result = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 20000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GH_NO_UPDATE_NOTIFIER: '1', GH_PROMPT_DISABLED: '1' } });
+  let file;
+  try { file = hostTool(cmd); }
+  catch { return { ok: false, code: 'tool-unavailable' }; }
+  const result = spawnSync(file, args, { cwd, encoding: 'utf8', timeout: 20000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GH_NO_UPDATE_NOTIFIER: '1', GH_PROMPT_DISABLED: '1' } });
   if (result.error || result.status !== 0) return { ok: false, code: result.error?.code === 'ETIMEDOUT' ? 'timeout' : result.error?.code === 'ENOENT' ? 'tool-unavailable' : 'read-failed' };
   return { ok: true, text: result.stdout.trim() };
 };
