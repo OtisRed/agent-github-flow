@@ -19,22 +19,30 @@ const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return 
 const pathState = (p) => { try { return { status: 'present', stat: statSync(p) }; } catch (e) { return { status: e.code === 'ENOENT' ? 'missing' : 'unverified' }; } };
 const check = (id, state, evidence, next) => ({ id, state, evidence, next });
 
+function remotePath(input) {
+  const scp = /^git@github\.com:/i;
+  if (scp.test(input)) return input.replace(scp, '');
+  // Validate the raw path before URL can collapse dot segments.
+  const match = /^(?:https|ssh):\/\/([^/]+)\/(.+)$/i.exec(input);
+  if (!match || /[\\?#\s]/.test(input)) return null;
+  try {
+    const url = new URL(input);
+    return url.hostname.toLowerCase() === 'github.com' ? match[2] : null;
+  } catch { return null; }
+}
+
+function validSegment(value) {
+  return /^[A-Za-z0-9_.-]+$/.test(value) && value !== '.' && value !== '..';
+}
+
 export function parseGitHubRemote(value) {
-  const input = value.trim();
-  let owner, repo;
-  const ssh = /^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(input);
-  if (ssh) [, owner, repo] = ssh;
-  else {
-    try {
-      const url = new URL(input);
-      if (!['https:', 'ssh:'].includes(url.protocol) || url.hostname.toLowerCase() !== 'github.com') return null;
-      const parts = url.pathname.replace(/^\/+|\/+$/g, '').split('/');
-      if (parts.length !== 2) return null;
-      [owner, repo] = parts; repo = repo.replace(/\.git$/i, '');
-    } catch { return null; }
-  }
-  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo) || !owner || !repo) return null;
-  return { owner, repo };
+  const raw = remotePath(value.trim());
+  if (!raw) return null;
+  const parts = raw.replace(/\/$/, '').split('/');
+  if (parts.length !== 2) return null;
+  const owner = parts[0];
+  const repo = parts[1].replace(/\.git$/i, '');
+  return validSegment(owner) && validSegment(repo) ? { owner, repo } : null;
 }
 
 export function parseProjectArgument(value) {
@@ -85,7 +93,162 @@ function localGuidance(root, requested) {
   return { found: [...new Set(found)], unreadable };
 }
 
-export function diagnose(requestedPath, live = false, explicitProject = null, observed = {}) {
+function readWorkflowFiles(root) {
+  const workflowDir = path.join(root, '.github', 'workflows');
+  try {
+    const dir = pathState(workflowDir);
+    if (dir.status === 'missing') return [];
+    if (!dir.stat?.isDirectory()) return null;
+    return readdirSync(workflowDir).filter((n) => /\.ya?ml$/i.test(n)).sort();
+  } catch { return null; }
+}
+
+function readConfig(root) {
+  const configPath = path.join(root, '.github', 'workflow', 'project.json');
+  const configState = pathState(configPath);
+  if (configState.status !== 'present') return configState;
+  try { return { status: 'present', data: JSON.parse(readFileSync(configPath, 'utf8')) }; }
+  catch { return { status: 'invalid' }; }
+}
+
+function validConfig(c) {
+  return ['user', 'organization'].includes(c?.projectOwnerType)
+    && /^[A-Za-z0-9-]+$/.test(c.projectOwnerLogin || '')
+    && Number.isSafeInteger(c.projectNumber) && c.projectNumber > 0
+    && typeof c.statusFieldName === 'string' && Boolean(c.statusFieldName);
+}
+
+function resolveProject({ inventory, add }, configState, explicitProject) {
+  const c = configState.data;
+  let projectConfig = null;
+  if (configState.status === 'missing') add('local-project-source', 'missing', 'Supported local Project config not found; GitHub Project existence is unknown.', 'Discover any other project configuration and live Project.');
+  else if (configState.status === 'unverified') add('local-project-source', 'unverified', 'Project config could not be inspected.', 'Check file access without overwriting it.');
+  else if (validConfig(c)) {
+    projectConfig = c;
+    inventory.projectSource = { file: '.github/workflow/project.json', ownerType: c.projectOwnerType, owner: c.projectOwnerLogin, number: c.projectNumber, statusField: c.statusFieldName };
+    add('local-project-source', 'ok', 'Supported Project identity found in an existing config; live state is not implied.', 'Use this source rather than duplicating its identity.');
+  } else {
+    add('local-project-source', 'unverified', 'Project config is unreadable, malformed, or uses an unsupported schema.', 'Inspect the file without overwriting it.');
+  }
+  if (explicitProject) {
+    const same = projectConfig && projectConfig.projectOwnerType === explicitProject.projectOwnerType
+      && projectConfig.projectOwnerLogin.toLowerCase() === explicitProject.projectOwnerLogin.toLowerCase()
+      && projectConfig.projectNumber === explicitProject.projectNumber;
+    if (projectConfig && !same) {
+      add('explicit-project', 'conflict', 'The supplied Project differs from the existing local Project config.', 'Resolve the canonical Project before a live Project read.');
+      projectConfig = null;
+    } else if (!projectConfig && configState.status !== 'missing') {
+      add('explicit-project', 'unverified', 'The existing local Project config could not be reconciled with the supplied identity.', 'Inspect the existing config first.');
+    } else if (!projectConfig) {
+      projectConfig = explicitProject;
+      inventory.projectSource = { source: 'explicit', ownerType: explicitProject.projectOwnerType, owner: explicitProject.projectOwnerLogin, number: explicitProject.projectNumber, statusField: explicitProject.statusFieldName };
+      add('explicit-project', 'ok', 'A Project identity was supplied for a read; repository membership and controller enrollment are not verified.', 'Confirm the selected Project belongs to this repository.');
+    } else add('explicit-project', 'ok', 'The supplied Project matches the local identity.', 'Use the configured status field.');
+  }
+  return projectConfig;
+}
+
+function readRemotes(root, execute) {
+  const remotes = execute('git', ['remote'], root);
+  const names = remotes.ok && remotes.text ? remotes.text.split(/\r?\n/).filter(Boolean) : [];
+  const value = names.length === 1 ? execute('git', ['remote', 'get-url', names[0]], root) : null;
+  return { remotes, names, value };
+}
+
+function reportRemote({ inventory, add }, { remotes, names, value }) {
+  inventory.remoteNames = names;
+  let identity = null;
+  if (!remotes.ok) add('remote-identity', 'unverified', `Cannot list Git remotes: ${remotes.code}.`, 'Check local Git access.');
+  else if (names.length === 0) add('remote-identity', 'missing', 'No Git remotes configured locally.', 'Choose a repository destination if appropriate.');
+  else if (names.length !== 1) add('remote-identity', 'unverified', 'Multiple remotes; no repository selected automatically.', 'Determine the intended remote.');
+  else {
+    identity = value.ok ? parseGitHubRemote(value.text) : null;
+    if (identity) { inventory.githubRepository = identity; add('remote-identity', 'ok', 'One GitHub remote identified; credentials are not printed.', 'Confirm it is the intended delivery repository.'); }
+    else add('remote-identity', 'unverified', 'Remote is unreadable, unsupported, or not github.com.', 'Determine the provider and repository identity.');
+  }
+  return identity;
+}
+
+function updateVersions(runtime, refs, remoteHeads) {
+  const heads = new Map();
+  if (remoteHeads.ok) {
+    for (const line of remoteHeads.text.split(/\r?\n/)) {
+      const [sha, ref] = line.split('\t');
+      if (fullSha.test(sha) && refs.includes(ref)) heads.set(ref, sha);
+    }
+  }
+  for (const [target, evidence] of Object.entries(runtime)) {
+    evidence.expected = heads.get('refs/heads/' + target) ?? null;
+    evidence.state = compareVersion(evidence.expected, evidence.observed);
+  }
+}
+
+function readProject(root, projectConfig, execute) {
+  const rootField = projectConfig.projectOwnerType === 'user' ? 'user' : 'organization';
+  const query = `query($login:String!,$number:Int!){ ${rootField}(login:$login){ projectV2(number:$number){ fields(first:100){ nodes{ ... on ProjectV2SingleSelectField { name options { name } } } pageInfo{hasNextPage} } workflows(first:100){ nodes{ name enabled } pageInfo{hasNextPage} } } } }`;
+  const project = json(execute('gh', ['api', 'graphql', '-f', `query=${query}`, '-f', `login=${projectConfig.projectOwnerLogin}`, '-F', `number=${projectConfig.projectNumber}`], root));
+  const board = project.ok ? project.data?.data?.[rootField]?.projectV2 : null;
+  return { response: project, board };
+}
+
+function reportProject({ inventory, add }, { response, board }, projectConfig) {
+  const verdict = classifyProjectRead(response, board, projectConfig.statusFieldName);
+  if (verdict.state !== 'ok') {
+    const evidence = verdict.state === 'conflict' ? 'The configured Status field is absent or is not a single-select field in the completely read Project.' : 'Project fields or complete workflows are unavailable or ambiguous.';
+    add('github-project', verdict.state, evidence, 'Compare the authoritative local config with the Project; do not change either automatically.');
+    return;
+  }
+  const assessment = verdict.assessment;
+  inventory.liveProject = { statusOptions: assessment.names, enabledWorkflows: assessment.enabled };
+  add('github-project', 'ok', 'Configured Project status options and enabled workflow names read; filters and targets not checked.', 'Inspect workflow details and local state mapping.');
+  add('target-status-names', assessment.missing.length ? 'unverified' : 'ok', assessment.missing.length ? `Target names not all present: ${assessment.missing.join(', ')}. A local mapping may exist.` : 'All target status names are present; semantics not proved.', 'Verify mappings and meaning before proposing changes.');
+  const linkEvidence = assessment.linkedState === true ? 'Native PR-linked-to-issue workflow is enabled; its target and possible competing owner require inspection.' : assessment.linkedState === false ? 'Native PR-linked-to-issue workflow is disabled.' : 'Native PR-linked-to-issue workflow was not uniquely identified.';
+  add('native-link-workflow', assessment.linkedState === false ? 'ok' : 'unverified', linkEvidence, 'Check target, triggers, and transition ownership.');
+}
+
+function readLive(root, identity, projectConfig, execute) {
+  const api = `repos/${identity.owner}/${identity.repo}`;
+  const repository = json(execute('gh', ['api', api], root));
+  if (!repository.ok || !repository.data?.default_branch) return { repository };
+  const files = json(execute('gh', ['api', `${api}/contents/.github/workflows?ref=${encodeURIComponent(repository.data.default_branch)}`], root));
+  const board = projectConfig ? readProject(root, projectConfig, execute) : null;
+  return { repository, files, board };
+}
+
+function reportLive(ctx, { repository, files, board }, projectConfig) {
+  const { inventory, add } = ctx;
+  if (!repository.ok || !repository.data?.default_branch) { add('github-live', 'unverified', `Repository metadata unavailable: ${repository.code || 'incomplete-response'}.`, 'Check network and GitHub access.'); return; }
+  inventory.liveRepository = { defaultBranch: repository.data.default_branch, private: repository.data.private, issuesEnabled: repository.data.has_issues };
+  add('github-live', 'ok', 'Repository metadata read from GitHub; other settings require independent checks.', 'Compare with local instructions.');
+  if (files.ok && Array.isArray(files.data)) {
+    inventory.defaultBranchWorkflowFiles = files.data.filter((f) => f.type === 'file' && /\.ya?ml$/i.test(f.name)).map((f) => f.name).sort();
+    add('default-branch-workflows', 'ok', 'Workflow filenames read from the default branch; active status and semantics not verified.', 'Inspect Actions, permissions, and owners.');
+  } else add('default-branch-workflows', 'unverified', `Workflow listing unavailable: ${files.code || 'unexpected-response'}.`, 'Check access; do not assume the directory is missing.');
+  if (!projectConfig) { add('github-project', 'unverified', 'No unambiguous Project identity; GitHub Project was not searched.', 'Identify the canonical Project without assuming it is absent.'); return; }
+  reportProject(ctx, board, projectConfig);
+}
+
+function reportLocal({ inventory, add }, guidance, files) {
+  inventory.guidance = guidance.found;
+  const next = 'Read applicable guidance; propose local instructions if needed.';
+  if (guidance.unreadable) {
+    add('local-guidance', 'unverified', 'Some instruction locations could not be inspected; inventory may be incomplete.', next);
+  } else if (guidance.found.length) {
+    add('local-guidance', 'ok', 'Instruction files found; contents and applicability require review.', next);
+  } else {
+    add('local-guidance', 'missing', 'No supported instruction file found along the requested path.', next);
+  }
+  inventory.localWorkflowFiles = files;
+  const inspect = 'Inspect relevant workflows and their owners.';
+  if (files === null) {
+    add('local-workflow-files', 'unverified', 'Local workflow directory could not be read.', inspect);
+  } else {
+    add('local-workflow-files', files.length ? 'ok' : 'missing',
+      `${files.length} local workflow files observed; deployment and behavior not verified.`, inspect);
+  }
+}
+
+export function diagnose(requestedPath, live = false, explicitProject = null, observed = {}, execute = run) {
   const requested = path.resolve(requestedPath);
   const report = { schemaVersion: 1, observedAt: new Date().toISOString(), scope: { requestedPath: requested, liveRequested: live }, checks: [], inventory: {}, limitations: [
     'Local presence does not prove a rule is current or deployed.',
@@ -94,7 +257,7 @@ export function diagnose(requestedPath, live = false, explicitProject = null, ob
   ] };
   const add = (id, state, evidence, next) => report.checks.push(check(id, state, evidence, next));
   if (!isDir(requested)) { add('repository', 'unverified', 'Requested path is not an accessible directory.', 'Select an existing directory.'); return report; }
-  const rootRead = run('git', ['rev-parse', '--show-toplevel'], requested);
+  const rootRead = execute('git', ['rev-parse', '--show-toplevel'], requested);
   if (!rootRead.ok) { add('repository', 'unverified', `Git root unavailable: ${rootRead.code}.`, 'Check Git access or initialize a repository if appropriate.'); return report; }
   const root = path.resolve(rootRead.text); report.scope.repositoryRoot = root;
   const profile = profileAt(root);
@@ -108,100 +271,18 @@ export function diagnose(requestedPath, live = false, explicitProject = null, ob
   }
   if (path.relative(root, requested).split(path.sep).includes('..')) { add('repository', 'unverified', 'Requested directory is outside the resolved repository.', 'Choose an unambiguous repository path.'); return report; }
   add('repository', 'ok', 'Git root resolved locally.', 'Read the applicable repository instructions.');
-  const guidance = localGuidance(root, requested);
-  report.inventory.guidance = guidance.found;
-  add('local-guidance', guidance.unreadable ? 'unverified' : guidance.found.length ? 'ok' : 'missing', guidance.unreadable ? 'Some instruction locations could not be inspected; inventory may be incomplete.' : guidance.found.length ? 'Instruction files found; contents and applicability require review.' : 'No supported instruction file found along the requested path.', 'Read applicable guidance; propose local instructions if needed.');
-  const workflowDir = path.join(root, '.github', 'workflows');
-  try {
-    const dir = pathState(workflowDir);
-    report.inventory.localWorkflowFiles = dir.status === 'missing' ? [] : dir.status === 'present' && dir.stat.isDirectory() ? readdirSync(workflowDir).filter((n) => /\.ya?ml$/i.test(n)).sort() : null;
-  }
-  catch { report.inventory.localWorkflowFiles = null; }
-  add('local-workflow-files', report.inventory.localWorkflowFiles === null ? 'unverified' : report.inventory.localWorkflowFiles.length ? 'ok' : 'missing', report.inventory.localWorkflowFiles === null ? 'Local workflow directory could not be read.' : `${report.inventory.localWorkflowFiles.length} local workflow files observed; deployment and behavior not verified.`, 'Inspect relevant workflows and their owners.');
-  const configPath = path.join(root, '.github', 'workflow', 'project.json');
-  let projectConfig = null;
-  const configState = pathState(configPath);
-  if (configState.status === 'missing') add('local-project-source', 'missing', 'Supported local Project config not found; GitHub Project existence is unknown.', 'Discover any other project configuration and live Project.');
-  else if (configState.status === 'unverified') add('local-project-source', 'unverified', 'Project config could not be inspected.', 'Check file access without overwriting it.');
-  else {
-    try {
-      const c = JSON.parse(readFileSync(configPath, 'utf8'));
-      if (!['user', 'organization'].includes(c.projectOwnerType) || !/^[A-Za-z0-9-]+$/.test(c.projectOwnerLogin || '') || !Number.isSafeInteger(c.projectNumber) || c.projectNumber <= 0 || typeof c.statusFieldName !== 'string' || !c.statusFieldName) throw Error();
-      projectConfig = c; report.inventory.projectSource = { file: '.github/workflow/project.json', ownerType: c.projectOwnerType, owner: c.projectOwnerLogin, number: c.projectNumber, statusField: c.statusFieldName };
-      add('local-project-source', 'ok', 'Supported Project identity found in an existing config; live state is not implied.', 'Use this source rather than duplicating its identity.');
-    } catch { add('local-project-source', 'unverified', 'Project config is unreadable, malformed, or uses an unsupported schema.', 'Inspect the file without overwriting it.'); }
-  }
-  if (explicitProject) {
-    const same = projectConfig && projectConfig.projectOwnerType === explicitProject.projectOwnerType
-      && projectConfig.projectOwnerLogin.toLowerCase() === explicitProject.projectOwnerLogin.toLowerCase()
-      && projectConfig.projectNumber === explicitProject.projectNumber;
-    if (projectConfig && !same) {
-      add('explicit-project', 'conflict', 'The supplied Project differs from the existing local Project config.', 'Resolve the canonical Project before a live Project read.');
-      projectConfig = null;
-    } else if (!projectConfig && configState.status !== 'missing') {
-      add('explicit-project', 'unverified', 'The existing local Project config could not be reconciled with the supplied identity.', 'Inspect the existing config first.');
-    } else if (!projectConfig) {
-      projectConfig = explicitProject;
-      report.inventory.projectSource = { source: 'explicit', ownerType: explicitProject.projectOwnerType, owner: explicitProject.projectOwnerLogin, number: explicitProject.projectNumber, statusField: explicitProject.statusFieldName };
-      add('explicit-project', 'ok', 'A Project identity was supplied for a read; repository membership and controller enrollment are not verified.', 'Confirm the selected Project belongs to this repository.');
-    } else add('explicit-project', 'ok', 'The supplied Project matches the local identity.', 'Use the configured status field.');
-  }
-  const remotes = run('git', ['remote'], root);
-  const names = remotes.ok && remotes.text ? remotes.text.split(/\r?\n/).filter(Boolean) : [];
-  report.inventory.remoteNames = names;
-  let identity = null;
-  if (!remotes.ok) add('remote-identity', 'unverified', `Cannot list Git remotes: ${remotes.code}.`, 'Check local Git access.');
-  else if (names.length === 0) add('remote-identity', 'missing', 'No Git remotes configured locally.', 'Choose a repository destination if appropriate.');
-  else if (names.length !== 1) add('remote-identity', 'unverified', 'Multiple remotes; no repository selected automatically.', 'Determine the intended remote.');
-  else {
-    const value = run('git', ['remote', 'get-url', names[0]], root);
-    identity = value.ok ? parseGitHubRemote(value.text) : null;
-    if (identity) { report.inventory.githubRepository = identity; add('remote-identity', 'ok', 'One GitHub remote identified; credentials are not printed.', 'Confirm it is the intended delivery repository.'); }
-    else add('remote-identity', 'unverified', 'Remote is unreadable, unsupported, or not github.com.', 'Determine the provider and repository identity.');
-  }
+  const ctx = { inventory: report.inventory, add };
+  reportLocal(ctx, localGuidance(root, requested), readWorkflowFiles(root));
+  const projectConfig = resolveProject(ctx, readConfig(root), explicitProject);
+  const remote = readRemotes(root, execute);
+  const identity = reportRemote(ctx, remote);
   if (!live) { add('github-live', 'unverified', 'Live GitHub reads were not requested.', 'Use --live when appropriate and allowed.'); return report; }
   if (!identity) { add('github-live', 'unverified', 'A unique GitHub remote is required for live reads.', 'Resolve repository identity before retrying.'); return report; }
-  const api = `repos/${identity.owner}/${identity.repo}`;
   if (profile.runtime) {
-    const targets = Object.entries(profile.runtime);
-    const refs = targets.map(([target]) => 'refs/heads/' + target);
-    const remoteHeads = run('git', ['ls-remote', '--heads', '--', names[0], ...refs], root);
-    const heads = new Map();
-    if (remoteHeads.ok) {
-      for (const line of remoteHeads.text.split(/\r?\n/)) {
-        const [sha, ref] = line.split('\t');
-        if (fullSha.test(sha) && refs.includes(ref)) heads.set(ref, sha);
-      }
-    }
-    for (const [target, evidence] of targets) {
-      evidence.expected = heads.get('refs/heads/' + target) ?? null;
-      evidence.state = compareVersion(evidence.expected, evidence.observed);
-    }
+    const refs = Object.keys(profile.runtime).map(target => 'refs/heads/' + target);
+    updateVersions(profile.runtime, refs, execute('git', ['ls-remote', '--heads', '--', remote.names[0], ...refs], root));
   }
-  const repository = json(run('gh', ['api', api], root));
-  if (!repository.ok || !repository.data?.default_branch) { add('github-live', 'unverified', `Repository metadata unavailable: ${repository.code || 'incomplete-response'}.`, 'Check network and GitHub access.'); return report; }
-  report.inventory.liveRepository = { defaultBranch: repository.data.default_branch, private: repository.data.private, issuesEnabled: repository.data.has_issues };
-  add('github-live', 'ok', 'Repository metadata read from GitHub; other settings require independent checks.', 'Compare with local instructions.');
-  const files = json(run('gh', ['api', `${api}/contents/.github/workflows?ref=${encodeURIComponent(repository.data.default_branch)}`], root));
-  if (files.ok && Array.isArray(files.data)) { report.inventory.defaultBranchWorkflowFiles = files.data.filter((f) => f.type === 'file' && /\.ya?ml$/i.test(f.name)).map((f) => f.name).sort(); add('default-branch-workflows', 'ok', 'Workflow filenames read from the default branch; active status and semantics not verified.', 'Inspect Actions, permissions, and owners.'); }
-  else add('default-branch-workflows', 'unverified', `Workflow listing unavailable: ${files.code || 'unexpected-response'}.`, 'Check access; do not assume the directory is missing.');
-  if (!projectConfig) { add('github-project', 'unverified', 'No unambiguous Project identity; GitHub Project was not searched.', 'Identify the canonical Project without assuming it is absent.'); return report; }
-  const rootField = projectConfig.projectOwnerType === 'user' ? 'user' : 'organization';
-  const query = `query($login:String!,$number:Int!){ ${rootField}(login:$login){ projectV2(number:$number){ fields(first:100){ nodes{ ... on ProjectV2SingleSelectField { name options { name } } } pageInfo{hasNextPage} } workflows(first:100){ nodes{ name enabled } pageInfo{hasNextPage} } } } }`;
-  const project = json(run('gh', ['api', 'graphql', '-f', `query=${query}`, '-f', `login=${projectConfig.projectOwnerLogin}`, '-F', `number=${projectConfig.projectNumber}`], root));
-  const p = project.ok ? project.data?.data?.[rootField]?.projectV2 : null;
-  const verdict = classifyProjectRead(project, p, projectConfig.statusFieldName);
-  if (verdict.state !== 'ok') {
-    const evidence = verdict.state === 'conflict' ? 'The configured Status field is absent or is not a single-select field in the completely read Project.' : 'Project fields or complete workflows are unavailable or ambiguous.';
-    add('github-project', verdict.state, evidence, 'Compare the authoritative local config with the Project; do not change either automatically.');
-    return report;
-  }
-  const assessment = verdict.assessment;
-  report.inventory.liveProject = { statusOptions: assessment.names, enabledWorkflows: assessment.enabled };
-  add('github-project', 'ok', 'Configured Project status options and enabled workflow names read; filters and targets not checked.', 'Inspect workflow details and local state mapping.');
-  add('target-status-names', assessment.missing.length ? 'unverified' : 'ok', assessment.missing.length ? `Target names not all present: ${assessment.missing.join(', ')}. A local mapping may exist.` : 'All target status names are present; semantics not proved.', 'Verify mappings and meaning before proposing changes.');
-  const linkEvidence = assessment.linkedState === true ? 'Native PR-linked-to-issue workflow is enabled; its target and possible competing owner require inspection.' : assessment.linkedState === false ? 'Native PR-linked-to-issue workflow is disabled.' : 'Native PR-linked-to-issue workflow was not uniquely identified.';
-  add('native-link-workflow', assessment.linkedState === false ? 'ok' : 'unverified', linkEvidence, 'Check target, triggers, and transition ownership.');
+  reportLive(ctx, readLive(root, identity, projectConfig, execute), projectConfig);
   return report;
 }
 
