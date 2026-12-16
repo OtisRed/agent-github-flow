@@ -33,6 +33,34 @@ tokenu najpierw sprawdź nazwę projektowego tokenu w panelu
 odłóż niedziałający plik DPAPI i ponów Setup. Przy niepewnym wyniku zapisu
 najpierw sprawdź stan w panelu.
 
+### Pokrycie testami w AGF
+
+Uruchom `./scripts/sonar-coverage.ps1` z checkoutu AGF, aby przed skanem
+wykonać testy Pythona w WSL i testy JavaScript w Node.js 22. Potrzebujesz
+Ubuntu w WSL z Pythonem 3 i modułem `cryptography` oraz Pythona z pip w
+Windows. Inną dystrybucję wskaż przez `-Distribution`. Skrypt pobiera
+przypięty pakiet coverage przez Windows i uruchamia go w WSL.
+
+Skrypt generuje świeży raport Cobertura XML i LCOV. Przerywa przed skanem,
+jeśli testy się nie powiodą albo raportu brakuje. Raporty są usuwane po
+zakończeniu. Pomiar lokalny korzysta z testów jednostkowych i pomija próby
+wymagające uprawnień root lub dodatkowego checkoutu integracyjnego.
+
+Standardowe `./scripts/sonar.ps1` nadal służy do szybkiej analizy statycznej.
+Aby odświeżyć w tym samym projekcie również pokrycie, użyj polecenia z tej
+sekcji. Zewnętrzne raporty można podać do `sonar.ps1` przez
+`-PythonCoverageReport` i `-JavaScriptCoverageReport`.
+
+### Złożoność kognitywna
+
+Po przetworzeniu skanu skrypt pokazuje `latestCognitiveComplexity` oraz
+link do widoku miary w SonarQube. Jest to suma z najnowszej dostępnej
+analizy projektu. Spadek sumy zależy również od zakresu skanu, więc
+porównuj ten sam moduł lub plik przy tych samych ustawieniach.
+W widoku miary otwórz pliki o wysokiej wartości i sprawdź, które
+zagnieżdżone decyzje utrudniają zmianę lub testowanie. Brak odczytu
+miary oznacza pustą wartość i ostrzeżenie. Bramka jakości ma osobny wynik.
+
 ## Podłącz kolejny projekt
 
 1. Możesz wygenerować konfigurację przez Setup z parametrami `-RepositoryRoot <ścieżka-repo> -ProjectKey <unikalny-klucz> -Sources <katalogi>`. Przejrzyj wygenerowany plik. Jeśli wolisz ustawić szczegóły od razu, dodaj do repozytorium `sonar-project.properties` z własnym
