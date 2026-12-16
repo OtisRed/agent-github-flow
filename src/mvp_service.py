@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from collections import deque
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -22,7 +22,8 @@ from mvp_rate_limits import Credential
 from mvp_errors import report_read_failure
 from mvp_github import GitHub
 from mvp_http import make_server
-from mvp_scan import collect_in_background, stage_one
+from mvp_scan import (collect_in_background, initial_night, plan_maintenance, plan_work,
+                      record_candidates, stage_one)
 from mvp_store import Store
 from mvp_worker import process_one
 from promotion_plan import SHA
@@ -300,8 +301,7 @@ def run(config):
             admission_thread = threading.Thread(target=run_admission, args=(stop, wake_admission, readers), daemon=True)
             admission_thread.start()
         zone = ZoneInfo("Europe/Warsaw")
-        today = datetime.now(zone)
-        last_night = today.date() if today.hour >= 2 else today.date() - timedelta(days=1)
+        last_night = initial_night(datetime.now(zone))
         pending_scans = set(clients)  # startup reconciliation
         scan_backlog = deque()
         scan_in_progress = bool(pending_scans)
@@ -325,31 +325,34 @@ def run(config):
             if admission_thread is not None and not admission_thread.is_alive():
                 raise RuntimeError("Admission worker stopped")
             now = datetime.now(zone)
-            if now.hour >= 2 and now.date() != last_night:
+            monotonic_now = time.monotonic()
+            maintenance = plan_maintenance(
+                now, monotonic_now, last_night=last_night, next_scan=next_scan,
+                pending_scans=bool(pending_scans), backup_pending=backup_pending,
+                collecting=scan_results is not None, has_projects=bool(clients))
+            if maintenance.nightly:
                 scan_epoch += 1
                 pending_scans.update(clients)
                 scan_in_progress = bool(pending_scans) or bool(scan_backlog)
                 scan_reason = "nightly"
                 backup_pending = True
-                next_scan = time.monotonic()
+                next_scan = monotonic_now
                 last_night = now.date()
                 if config.get("archive_enabled") is True:
                     archive_pending.update(clients)
                     archive_in_progress = bool(archive_pending) or bool(archive_backlog)
                     archive_failed = False
-            if (pending_scans or backup_pending) and time.monotonic() >= next_scan:
-                if backup_pending:
-                    try:
-                        store.backup()
-                        backup_pending = False
-                    except Exception:
-                        print("FLOW attention: backup-failed", file=sys.stderr, flush=True)
-                if pending_scans and scan_results is None:
-                    scan_results = collect_in_background(store, scan_clients, sorted(pending_scans), stop)
-                    scan_results_epoch = scan_epoch
-                    next_scan = time.monotonic() + 60
-                elif not pending_scans:
-                    next_scan = time.monotonic() + 60
+            if maintenance.backup:
+                try:
+                    store.backup()
+                    backup_pending = False
+                except Exception:
+                    print("FLOW attention: backup-failed", file=sys.stderr, flush=True)
+            if maintenance.collect:
+                scan_results = collect_in_background(store, scan_clients, sorted(pending_scans), stop)
+                scan_results_epoch = scan_epoch
+            if maintenance.advance_deadline:
+                next_scan = time.monotonic() + 60
             if scan_results is not None:
                 while True:
                     try:
@@ -363,61 +366,69 @@ def run(config):
                     if candidates is None:
                         print("FLOW attention: reconciliation-failed", file=sys.stderr, flush=True)
                     else:
-                        scan_backlog.extend((repository_id, number) for number in candidates)
-                        if scan_results_epoch == scan_epoch:
-                            pending_scans.discard(repository_id)
+                        record_candidates(
+                            pending_scans, scan_backlog, collection_epoch=scan_results_epoch,
+                            current_epoch=scan_epoch, repository_id=repository_id, candidates=candidates)
                     print("FLOW scan: collection seconds=" + str(round(elapsed, 1)), file=sys.stderr, flush=True)
             row = store.next_pending()
-            if row is None and scan_backlog:
+
+            def work_plan():
+                return plan_work(ready_issue=row is not None, scan_backlog=bool(scan_backlog),
+                                 pending_scans=bool(pending_scans), backup_pending=backup_pending,
+                                 collecting=scan_results is not None)
+
+            work = work_plan()
+            if work == "stage":
                 try:
                     stage_one(store, scan_backlog)
                     row = store.next_pending()
                 except Exception:
                     print("FLOW attention: reconciliation-failed", file=sys.stderr, flush=True)
                     stop.wait(1)
+                work = work_plan()
             if scan_in_progress and not pending_scans and not scan_backlog and scan_results is None:
                 print("FLOW scan: " + scan_reason + " candidates queued", flush=True)
                 scan_in_progress = False
-            if row is None:
+            if work == "archive":
                 # Project cards are archived only after reconciliation and
                 # only when there is no ready issue work. One card per turn.
-                if not pending_scans and not scan_backlog and not backup_pending and scan_results is None:
-                    if archive_pending and not archive_backlog:
-                        repository_id = min(archive_pending)
-                        client = clients[repository_id][0]
+                if archive_pending and not archive_backlog:
+                    repository_id = min(archive_pending)
+                    client = clients[repository_id][0]
+                    try:
+                        archive_backlog.extend((repository_id, candidate) for candidate in
+                                               archive_candidates(client, datetime.now(zone)))
+                        archive_pending.remove(repository_id)
+                    except Exception:
+                        print("FLOW attention: archive-plan-failed", file=sys.stderr, flush=True)
+                        archive_failed = True
+                        archive_pending.remove(repository_id)  # retry on the next night
+                if archive_backlog:
+                    repository_id, candidate = archive_backlog.popleft()
+                    try:
                         try:
-                            archive_backlog.extend((repository_id, candidate) for candidate in
-                                                   archive_candidates(client, datetime.now(zone)))
-                            archive_pending.remove(repository_id)
-                        except Exception:
-                            print("FLOW attention: archive-plan-failed", file=sys.stderr, flush=True)
-                            archive_failed = True
-                            archive_pending.remove(repository_id)  # retry on the next night
-                    if archive_backlog:
-                        repository_id, candidate = archive_backlog.popleft()
+                            lock = _lock(str(state) + ".archive.lock")
+                        except BlockingIOError:
+                            archive_backlog.appendleft((repository_id, candidate))
+                            stop.wait(1)
+                            continue
                         try:
-                            try:
-                                lock = _lock(str(state) + ".archive.lock")
-                            except BlockingIOError:
-                                archive_backlog.appendleft((repository_id, candidate))
-                                stop.wait(1)
-                                continue
-                            try:
-                                outcome = archive_one(clients[repository_id][0], candidate, datetime.now(zone),
-                                                      evidence=archive_gates.get(repository_id))
-                            finally:
-                                os.close(lock)
-                            if outcome == "changed":
-                                store.enqueue_now(repository_id, candidate[0])
-                            elif outcome == "evidence-unavailable":
-                                print("FLOW attention: archive-evidence-unavailable", file=sys.stderr, flush=True)
-                                archive_failed = True
-                        except Exception:
-                            print("FLOW attention: archive-write-unconfirmed", file=sys.stderr, flush=True)
+                            outcome = archive_one(clients[repository_id][0], candidate, datetime.now(zone),
+                                                  evidence=archive_gates.get(repository_id))
+                        finally:
+                            os.close(lock)
+                        if outcome == "changed":
+                            store.enqueue_now(repository_id, candidate[0])
+                        elif outcome == "evidence-unavailable":
+                            print("FLOW attention: archive-evidence-unavailable", file=sys.stderr, flush=True)
                             archive_failed = True
-                    if archive_in_progress and not archive_pending and not archive_backlog:
-                        print("FLOW archive: nightly " + ("failed" if archive_failed else "complete"), flush=True)
-                        archive_in_progress = False
+                    except Exception:
+                        print("FLOW attention: archive-write-unconfirmed", file=sys.stderr, flush=True)
+                        archive_failed = True
+                if archive_in_progress and not archive_pending and not archive_backlog:
+                    print("FLOW archive: nightly " + ("failed" if archive_failed else "complete"), flush=True)
+                    archive_in_progress = False
+            if row is None:
                 stop.wait(1)
                 continue
             project = clients.get(row["repository_id"])
