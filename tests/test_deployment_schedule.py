@@ -172,6 +172,58 @@ class ScheduleTests(unittest.TestCase):
                     elif not enabled:
                         executor.retry_status.assert_not_called()
 
+    def test_unreadable_retry_budget_keeps_unknown_and_does_not_poll_or_dispatch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = DeploymentState(Path(folder) / 'state')
+            state.initialize()
+            req = {'id': 'probe', 'repository_id': 3, 'target': 'smoke', 'commit': 'a'*40, 'changes': []}
+            state.reserve(req)
+            state.transition(req, 'reserved', 'running')
+            state.transition(req, 'running', 'unknown')
+            before = state.get_attempt(req)
+            self.config['deployment_state_path'] = str(state.path)
+            self.config['projects'][0].update(deployment_smoke_only=True, deployment_auto_retry_unstarted=True)
+            executor = Mock()
+            with (patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'),
+                  patch.object(DeploymentState, 'automatic_retry_halted', side_effect=OSError('unavailable')) as budget,
+                  patch('deployment_schedule.dispatch_current') as dispatch):
+                run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: executor)
+            budget.assert_called_once_with(req)
+            self.assertEqual(executor.mock_calls, [])
+            dispatch.assert_not_called()
+            self.assertEqual(state.get_attempt(req), before)
+
+    def test_failed_bootstrap_reservation_blocks_new_candidates_and_preserves_journal(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = DeploymentState(Path(folder) / 'state')
+            state.initialize()
+            sha = 'a' * 40
+            req = {'id': 'bootstrap-main-' + sha, 'repository_id': 3, 'target': 'main', 'commit': sha, 'changes': []}
+            state.reserve(req)
+            before = state.get_attempt(req)
+            self.config['deployment_state_path'] = str(state.path)
+            with (patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'),
+                  patch('deployment_schedule.branch_head', return_value=sha),
+                  patch('deployment_schedule.bootstrap_current_main', return_value='blocked') as bootstrap,
+                  patch('deployment_schedule.dispatch_current') as dispatch):
+                run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: Mock())
+            bootstrap.assert_called_once()
+            dispatch.assert_not_called()
+            self.assertEqual(state.get_attempt(req), before)
+
+    def test_repeated_dispatch_error_reports_once_until_result_changes(self):
+        stop = Mock()
+        stop.is_set.side_effect = lambda: stop.wait.call_count >= 4
+        self.config['projects'][0].update(deployment_smoke_only=True)
+        out, err = io.StringIO(), io.StringIO()
+        with (patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'),
+              patch('deployment_schedule.DeploymentState', return_value=Mock(get=lambda _: None, unresolved=lambda _: None)),
+              patch('deployment_schedule.dispatch_current', side_effect=[OSError(), OSError(), 'succeeded', OSError()]) as dispatch,
+              contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+            run_deployments(stop, self.config, b'fixture', executor_factory=lambda _: Mock())
+        self.assertEqual(err.getvalue().splitlines(), ['FLOW attention: deployment-blocked repo=3 target=smoke'] * 2)
+        self.assertEqual(out.getvalue().splitlines(), ['FLOW deployment: succeeded repo=3 target=smoke'])
+
     def test_restart_reconciles_only_confirmed_same_attempt(self):
         with tempfile.TemporaryDirectory() as folder:
             state = DeploymentState(Path(folder) / 'state'); state.initialize()
