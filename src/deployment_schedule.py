@@ -65,6 +65,7 @@ def run_deployments(stop, config, private_key, *, transport=request, executor_fa
             turn.run_targets(stop, targets, previous)
         stop.wait(60)
 
+
 class _DeploymentTurn:
     """One project poll. Keep token acquisition fresh for every GitHub operation."""
 

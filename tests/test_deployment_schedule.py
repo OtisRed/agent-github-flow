@@ -213,7 +213,7 @@ class ScheduleTests(unittest.TestCase):
 
     def test_repeated_dispatch_error_reports_once_until_result_changes(self):
         stop = Mock()
-        stop.is_set.side_effect = lambda: dispatch.call_count >= 4
+        stop.is_set.side_effect = lambda: stop.wait.call_count >= 4
         self.config['projects'][0].update(deployment_smoke_only=True)
         out, err = io.StringIO(), io.StringIO()
         with (patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'),
