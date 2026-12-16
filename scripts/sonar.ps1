@@ -121,7 +121,24 @@ try {
         $task = (Invoke-RestMethod "$server/api/ce/task?id=$taskId" -Headers $headers -TimeoutSec 15).task
         if ($task.componentKey -ne $key) { throw 'Compute Engine task belongs to another project.' }
         if ($task.status -eq 'SUCCESS') {
-            [pscustomobject]@{ project = $key; processing = $task.status; task = $taskId; url = $projectUrl }
+            $latestCognitiveComplexity = $null
+            try {
+                $metricsUrl = "$server/api/measures/component?component=$key&metricKeys=cognitive_complexity"
+                $measures = (Invoke-RestMethod $metricsUrl -Headers $headers -TimeoutSec 15).component.measures
+                $value = ($measures | Where-Object metric -eq 'cognitive_complexity').value
+                if ($value -notmatch '^\d+$') { throw 'No cognitive complexity measure.' }
+                $latestCognitiveComplexity = [int]$value
+            } catch {
+                Write-Warning 'SonarQube processed the report, but cognitive complexity could not be read.'
+            }
+            [pscustomobject]@{
+                project = $key
+                processing = $task.status
+                task = $taskId
+                url = $projectUrl
+                latestCognitiveComplexity = $latestCognitiveComplexity
+                cognitiveComplexityUrl = "$server/component_measures?id=$key&metric=cognitive_complexity"
+            }
             return
         }
         if ($task.status -notin 'IN_PROGRESS', 'PENDING') { throw "Compute Engine status: $($task.status)." }
