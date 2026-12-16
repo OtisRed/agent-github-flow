@@ -3,7 +3,7 @@
 import json
 import os
 import re
-import signal
+import stat
 import shutil
 import subprocess
 import sys
@@ -18,6 +18,29 @@ RELEASE = 'b' * 40
 BAD_RELEASE = 'c' * 40
 REPOSITORY_ID = 1  # Synthetic identity, independent of the installed controller.
 PREFIX = 'agf-deployment-rehearsal-'
+
+
+PARENT = Path('/run')
+SERVICE = 'agent-flow'
+
+
+def service_account():
+    import pwd
+    return pwd.getpwnam(SERVICE)
+
+
+def check_root(root):
+    unit(root, 'controller')
+    if root.parent != PARENT or root.resolve(strict=True) != root:
+        raise ValueError('Invalid fixture root')
+    for parent in root.parents:
+        info = parent.lstat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('Untrusted fixture parent')
+    info = root.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+            or info.st_gid != service_account().pw_gid or stat.S_IMODE(info.st_mode) != 0o710):
+        raise ValueError('Unexpected fixture ownership or mode')
 
 
 def command(*args, required=True):
@@ -37,6 +60,8 @@ def wait_for(probe, timeout=12):
 def write_atomic(path, value):
     temp = path.with_suffix('.tmp')
     temp.write_text(value, encoding='utf-8')
+    if path.name == 'current':
+        temp.chmod(0o644)
     temp.replace(path)
 
 
@@ -62,7 +87,10 @@ def running_sha(root):
     if fields['ActiveState'] != 'active' or fields['MainPID'] == '0' or not fields['InvocationID']:
         return None
     try:
-        argv = (Path('/proc') / fields['MainPID'] / 'cmdline').read_bytes().split(b'\0')
+        proc = Path('/proc') / fields['MainPID']
+        if proc.stat().st_uid != service_account().pw_uid:
+            return None
+        argv = (proc / 'cmdline').read_bytes().split(b'\0')
     except FileNotFoundError:
         return None
     for sha in (BASELINE, RELEASE):
@@ -114,8 +142,8 @@ def project_executor(root, sha):
         {**result, 'observed_commit': observed, 'status': state}))
 
 
-def request_deployment(root, sha, source):
-    sys.path.insert(0, source)
+def request_deployment(root, sha):
+    sys.path.insert(0, str(SOURCE))
     from deployment_state import DeploymentState
     from deployment_worker import run_deployment_once
 
@@ -136,14 +164,18 @@ def rehearse(root):
     from deployment_state import DeploymentState
     from deployment_worker import reconcile_deployment, run_deployment_once
 
+    check_root(root)
     shutil.copyfile(__file__, root / 'rehearsal.py')
+    (root / 'rehearsal.py').chmod(0o644)
     for sha in (BASELINE, RELEASE, BAD_RELEASE):
         fixture = runtime_file(root, sha)
         fixture.parent.mkdir()
+        fixture.parent.chmod(0o755)
         fixture.write_text('raise SystemExit(1)\n' if sha == BAD_RELEASE else
                            'import signal\nwhile True: signal.pause()\n', encoding='utf-8')
+        fixture.chmod(0o644)
     write_atomic(root / 'current', BASELINE)
-    command('systemd-run', '--quiet', '--unit=' + unit(root, 'controller'),
+    command('systemd-run', '--quiet', '--uid=' + SERVICE, '--unit=' + unit(root, 'controller'),
             sys.executable, '-B', str(root / 'rehearsal.py'), 'launch', str(root))
     wait_for(lambda: running_sha(root) == BASELINE)
     store = DeploymentState(root / 'deployment.sqlite')
@@ -151,8 +183,8 @@ def rehearse(root):
     for sha, expected, observed in ((RELEASE, 'succeeded', RELEASE), (BAD_RELEASE, 'failed', RELEASE)):
         for name in ('submitted', 'allow-worker', 'result.json'):
             (root / name).unlink(missing_ok=True)
-        process = subprocess.Popen([sys.executable, '-B', str(root / 'rehearsal.py'),
-                                    'request', str(root), sha, str(SOURCE)])
+        process = subprocess.Popen([sys.executable, '-B', __file__,
+                                    'request', str(root), sha])
         try:
             wait_for(lambda: (root / 'submitted').exists())
         finally:
@@ -183,15 +215,17 @@ def main(argv):
     if argv:
         action, location, *args = argv
         root = Path(location)
-        if root.parent != Path('/tmp') or not root.is_dir() or root.resolve() != root:
-            raise ValueError('Invalid fixture root')
-        unit(root, 'controller')
+        check_root(root)
+        if action in ('executor', 'request') and args not in ([RELEASE], [BAD_RELEASE]):
+            raise ValueError('Invalid fixture request')
         {'launch': launch, 'executor': project_executor, 'request': request_deployment}[action](root, *args)
         return
     if os.geteuid() != 0:
         raise ValueError('Systemd rehearsal requires an authorized local operator')
-    with tempfile.TemporaryDirectory(dir='/tmp', prefix=PREFIX) as folder:
+    with tempfile.TemporaryDirectory(dir=PARENT, prefix=PREFIX) as folder:
         root = Path(folder)
+        os.chown(root, 0, service_account().pw_gid)
+        root.chmod(0o710)
         try:
             rehearse(root)
         finally:
