@@ -47,3 +47,16 @@ class RehearsalTests(unittest.TestCase):
             submit.assert_not_called()
             trial.main(['request', str(self.root), trial.RELEASE])
             submit.assert_called_once_with(self.root, trial.RELEASE)
+
+    def test_running_revision_requires_service_uid_and_stable_invocation(self):
+        state = 'MainPID=55\nInvocationID=one\nActiveState=active\n'
+        argv = trial.os.fsencode(trial.runtime_file(self.root, trial.RELEASE)) + b'\0'
+        for uid, second, expected in ((0, state, None), (42, state, trial.RELEASE),
+                                      (42, state.replace('one', 'two'), None)):
+            with (self.subTest(uid=uid, second=second),
+                  patch.object(trial, 'service_account', return_value=SimpleNamespace(pw_uid=42)),
+                  patch.object(trial, 'command', side_effect=[SimpleNamespace(stdout=state),
+                                                              SimpleNamespace(stdout=second)]),
+                  patch.object(Path, 'stat', return_value=SimpleNamespace(st_uid=uid)),
+                  patch.object(Path, 'read_bytes', return_value=argv)):
+                self.assertEqual(trial.running_sha(self.root), expected)
