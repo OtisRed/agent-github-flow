@@ -33,6 +33,24 @@ tokenu najpierw sprawdź nazwę projektowego tokenu w panelu
 odłóż niedziałający plik DPAPI i ponów Setup. Przy niepewnym wyniku zapisu
 najpierw sprawdź stan w panelu.
 
+### Pokrycie testami w AGF
+
+Uruchom `./scripts/sonar-coverage.ps1` z checkoutu AGF, aby przed skanem
+wykonać testy Pythona w WSL i testy JavaScript w Node.js 22. Potrzebujesz
+Ubuntu w WSL z Pythonem 3 i `uvx` dostępnym w powłoce logowania. Inną
+dystrybucję wskaż przez `-Distribution`. Pierwszy przebieg może pobrać
+narzędzia pomiarowe do pamięci podręcznej uv.
+
+Skrypt generuje świeży raport Cobertura XML i LCOV. Przerywa przed skanem,
+jeśli testy się nie powiodą albo raportu brakuje. Raporty są usuwane po
+zakończeniu. Pomiar lokalny korzysta z testów jednostkowych i pomija próby
+wymagające uprawnień root lub dodatkowego checkoutu integracyjnego.
+
+Standardowe `./scripts/sonar.ps1` nadal służy do szybkiej analizy statycznej.
+Aby odświeżyć w tym samym projekcie również pokrycie, użyj polecenia z tej
+sekcji. Zewnętrzne raporty można podać do `sonar.ps1` przez
+`-PythonCoverageReport` i `-JavaScriptCoverageReport`.
+
 ## Podłącz kolejny projekt
 
 1. Możesz wygenerować konfigurację przez Setup z parametrami `-RepositoryRoot <ścieżka-repo> -ProjectKey <unikalny-klucz> -Sources <katalogi>`. Przejrzyj wygenerowany plik. Jeśli wolisz ustawić szczegóły od razu, dodaj do repozytorium `sonar-project.properties` z własnym

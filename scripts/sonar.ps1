@@ -4,6 +4,8 @@ param(
     [string]$RepositoryRoot = (Split-Path -Parent $PSScriptRoot),
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$')][string]$ProjectKey,
     [ValidatePattern('^[A-Za-z0-9_./-]+(,[A-Za-z0-9_./-]+)*$')][string]$Sources,
+    [string]$PythonCoverageReport,
+    [string]$JavaScriptCoverageReport,
     [string]$LauncherPath = 'C:\Offline\Narzędzia\SonarQube\SonarQube.ps1'
 )
 
@@ -90,6 +92,16 @@ if ($Action -eq 'Setup') {
 }
 
 if (!(Test-Path -LiteralPath $tokenPath -PathType Leaf)) { throw 'Run -Action Setup first.' }
+$coverageArguments = @()
+foreach ($item in @(
+    @{ Path = $PythonCoverageReport; Key = 'sonar.python.coverage.reportPaths' }
+    @{ Path = $JavaScriptCoverageReport; Key = 'sonar.javascript.lcov.reportPaths' }
+)) {
+    if (!$item.Path) { continue }
+    $file = Get-Item -LiteralPath $item.Path -ErrorAction Stop
+    if ($file.PSIsContainer -or $file.Length -eq 0) { throw "Empty or invalid coverage report: $($item.Path)" }
+    $coverageArguments += "-D$($item.Key)=$($file.FullName)"
+}
 $scanner = Get-Command npx.cmd -CommandType Application
 $report = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N') + '.sonar-task')
 $oldToken = $env:SONAR_TOKEN
@@ -98,7 +110,7 @@ Push-Location -LiteralPath $root
 try {
     $env:SONAR_TOKEN = Get-ProjectToken
     $env:SONAR_SETUP_TOKEN = $null
-    & $scanner.Source --yes '@sonar/scan@5.0.1' "-Dsonar.host.url=$server" "-Dsonar.scanner.metadataFilePath=$report"
+    & $scanner.Source --yes '@sonar/scan@5.0.1' "-Dsonar.host.url=$server" "-Dsonar.scanner.metadataFilePath=$report" @coverageArguments
     if ($LASTEXITCODE) { throw "SonarScanner exited with $LASTEXITCODE." }
 
     $taskId = (ConvertFrom-StringData (Get-Content -LiteralPath $report -Raw)).ceTaskId

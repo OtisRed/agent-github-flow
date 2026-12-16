@@ -1,0 +1,73 @@
+[CmdletBinding()]
+param(
+    [string]$Distribution = 'Ubuntu',
+    [string]$LauncherPath = 'C:\Offline\Narzędzia\SonarQube\SonarQube.ps1'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$reports = Join-Path ([IO.Path]::GetTempPath()) "agf-sonar-$([guid]::NewGuid())"
+$null = New-Item -ItemType Directory -Path $reports
+$pythonReport = Join-Path $reports 'coverage.xml'
+$javascriptReport = Join-Path $reports 'lcov.info'
+$coverageScript = @'
+set -eu
+export PYTHONDONTWRITEBYTECODE=1
+export COVERAGE_FILE="$AGF_SONAR_REPORTS/.coverage"
+export COVERAGE_RCFILE="$AGF_SONAR_REPORTS/.coveragerc"
+cat > "$COVERAGE_RCFILE" <<'CONFIG'
+[run]
+source =
+    src
+    scripts
+    skills
+    spikes
+relative_files = True
+omit =
+    */test_*.py
+CONFIG
+run_coverage() {
+    uvx --python /usr/bin/python3 --from coverage==7.13.4 --with cryptography coverage "$@"
+}
+run_coverage run --parallel-mode -m unittest discover -s spikes/mikrus-webhook -p 'test_*.py'
+run_coverage run --parallel-mode -m unittest discover -s tests -p 'test_*.py'
+run_coverage combine
+run_coverage xml -o "$AGF_SONAR_REPORTS/coverage.xml"
+# Preserve the final newline when passed from PowerShell.
+'@
+
+$previousWslEnv = $env:WSLENV
+$previousReports = $env:AGF_SONAR_REPORTS
+Push-Location -LiteralPath $root
+try {
+    $env:AGF_SONAR_REPORTS = $reports
+    $env:WSLENV = (@($previousWslEnv, 'AGF_SONAR_REPORTS/p') | Where-Object { $_ }) -join ':'
+    ($coverageScript.Replace([string][char]13, '')) | & wsl.exe -d $Distribution -- bash -l -s
+    if ($LASTEXITCODE -ne 0) { throw "Python coverage exited with $LASTEXITCODE." }
+
+    $nodeArguments = @(
+        '--test', '--experimental-test-coverage', '--test-coverage-exclude=**/*.test.mjs'
+        '--test-reporter=spec', '--test-reporter-destination=stdout'
+        '--test-reporter=lcov', "--test-reporter-destination=$javascriptReport"
+        'src/*.test.mjs', 'skills/github-flow/tests/*.test.mjs'
+    )
+    & node @nodeArguments
+    if ($LASTEXITCODE -ne 0) { throw "JavaScript coverage exited with $LASTEXITCODE." }
+
+    $scan = @{
+        LauncherPath = $LauncherPath
+        PythonCoverageReport = $pythonReport
+        JavaScriptCoverageReport = $javascriptReport
+    }
+    & "$PSScriptRoot/sonar.ps1" @scan
+} finally {
+    $env:WSLENV = $previousWslEnv
+    $env:AGF_SONAR_REPORTS = $previousReports
+    Pop-Location
+    $resolvedTemp = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path.TrimEnd('\')
+    $resolvedReports = (Resolve-Path -LiteralPath $reports).Path
+    if ((Split-Path -Parent $resolvedReports) -eq $resolvedTemp -and
+        (Split-Path -Leaf $resolvedReports) -match '^agf-sonar-[0-9a-f-]{36}$') {
+        Remove-Item -LiteralPath $resolvedReports -Recurse
+    }
+}
