@@ -71,3 +71,32 @@ ponowienie wyłącznie po dokładnym `not-started`. W następnym cyklu zwykła
 w rejestrze SQLite, więc restart go nie odnawia. Drugi taki dowód wstrzymuje
 automat dla tej próby i pozostawia operatorowi ścieżkę ręcznego wznowienia.
 Przy braku dowodu kontroler nadal wymaga potwierdzonego wyniku.
+
+## Prawa do wydania i próba systemd
+
+Wykonawca jako root przygotowuje paczkę poza aktywnym wydaniem. Dla ścieżki
+`/opt/agent-github-flow-mvp/releases/main-<SHA>/src/mvp_service.py` każdy
+katalog od `/` musi pozostawać pod kontrolą roota, bez dowiązań i bez prawa
+zapisu grupy ani pozostałych użytkowników. Plik wejściowy musi być zwykłym
+plikiem roota. Usługa `agent-flow` potrzebuje przejścia przez wszystkie
+katalogi (x), odczytu plików (r) i listowania katalogów importowanych modułów
+(r+x). Interpreter czyta skrypt, więc sam plik Python nie wymaga bitu x.
+Stan, konfiguracja i poświadczenia pozostają osobno.
+
+Na Mikrusie katalogi wydania mają `root:root 0755`, a skrypt wejściowy
+`root:root 0644`. Próba dostępu do znanego pliku z konta usługi przeszła przy
+0755 i 0701, a przy 0700 została odrzucona. Samo otwarcie znanego pliku
+nie potwierdza możliwości listowania i importu. Zachowujemy 0755 i 0644
+oraz umask 0022 wykonawcy. Nie rozszerzaj uprawnień katalogów prywatnych.
+
+[Próba wdrożenia](controller-deployment-pilot.md) startuje atrapę kontrolera
+jako `agent-flow`, a klient i wykonawca działają jako root. Uruchom skrypt
+bez argumentów z przejrzanego katalogu operatora. Argumenty są wewnętrzne.
+Podproces przyjmuje wyłącznie rzeczywisty katalog bezpośrednio pod `/run`,
+o nazwie `agf-deployment-rehearsal-` i ośmiu znakach z zakresu a–z, 0–9 lub
+podkreślenia. Wymaga roota jako właściciela, podstawowej grupy usługi i trybu
+0710. Rodzice muszą należeć do roota, bez zapisu dla grupy i pozostałych.
+Usługa może przejść do znanych plików, bez listowania i zapisu w katalogu
+próby. SQLite próby pozostaje prywatna. Klient korzysta z modułów obok skryptu.
+Próba potwierdza UID procesu, ścieżkę wersji i powrót po nieudanym starcie
+atrapy. Nie modyfikuje aktywnego przypięcia wydania produkcyjnego.
