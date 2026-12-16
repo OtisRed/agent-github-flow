@@ -1,3 +1,4 @@
+import { hostTool } from './host-tools.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -32,7 +33,10 @@ export function evaluateHead({ initialHead, lastCommit, finalHead, expectedSha =
 
 function readGraphQL(query, variables) {
   const args = ['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${variables.owner}`, '-f', `name=${variables.name}`, '-F', `number=${variables.number}`];
-  const result = spawnSync('gh', args, { encoding: 'utf8', timeout: 20000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env: { ...process.env, GH_NO_UPDATE_NOTIFIER: '1', GH_PROMPT_DISABLED: '1' } });
+  let file;
+  try { file = hostTool('gh'); }
+  catch { return { ok: false, code: 'tool-unavailable' }; }
+  const result = spawnSync(file, args, { encoding: 'utf8', timeout: 20000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env: { ...process.env, GH_NO_UPDATE_NOTIFIER: '1', GH_PROMPT_DISABLED: '1' } });
   if (result.error || result.status !== 0) return { ok: false, code: result.error?.code === 'ETIMEDOUT' ? 'timeout' : result.error?.code === 'ENOENT' ? 'tool-unavailable' : 'github-read-failed' };
   try { const data = JSON.parse(result.stdout); return data.errors?.length ? { ok: false, code: 'graphql-incomplete' } : { ok: true, data }; }
   catch { return { ok: false, code: 'invalid-response' }; }
