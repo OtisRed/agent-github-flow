@@ -57,90 +57,114 @@ def run_deployments(stop, config, private_key, *, transport=request, executor_fa
                     print('FLOW attention: deployment-blocked repo=' + str(key[0]) + ' target=setup', file=sys.stderr, flush=True)
                     previous[key] = 'blocked'
                 continue
-            if unresolved and unresolved['status'] in ('running', 'unknown'):
-                pending = unresolved['request']
-                if pending['target'] not in targets:
-                    continue
-                automatic_retry = (project.get('deployment_auto_retry_unstarted') is True
-                                   and pending['target'] == 'smoke' and unresolved['status'] == 'unknown')
-                if automatic_retry:
-                    try:
-                        if store.automatic_retry_halted(pending):
-                            continue
-                    except Exception:
-                        continue  # An unreadable budget never permits an automatic requeue.
-                try:
-                    reconcile_deployment(store, pending, executor.status(pending))
-                except Exception:
-                    if automatic_retry:
-                        try:
-                            validate_unstarted_proof(pending, executor.retry_status(pending))
-                            retry = store.requeue_unstarted(pending, automatic=True)
-                        except Exception:
-                            pass  # Missing or mismatched proof leaves the request unresolved.
-                        else:
-                            prefix = 'FLOW attention: deployment-' if retry == 'halted' else 'FLOW deployment: '
-                            print(prefix + 'automatic-retry-' + retry
-                                  + ' repo=' + str(project['repository_id']) + ' target=smoke', flush=True)
-                            continue  # Let the normal verification run in the next cycle.
-            # A reservation has not dispatched any project command. After a
-            # restart, either retry its still-current target first, or retire
-            # it when the trusted branch has moved. Never discard it merely
-            # because GitHub is unavailable or CI cannot be checked.
-            if current and current['status'] == 'reserved':
-                pending = current['request']
-                if pending['target'] not in targets:
-                    continue
-                try:
-                    head = branch_head(transport, token(), project['owner'], project['repository'], pending['target'])
-                    if head != pending['commit']:
-                        store.transition(pending, 'reserved', 'superseded')
-                    elif pending['id'] == f"bootstrap-main-{pending['commit']}":
-                        result = bootstrap_current_main(transport, token(), project['owner'], project['repository'],
-                                                        project['repository_id'], deployment_checks(project, 'main'),
-                                                        store, executor)
-                        if result != 'succeeded':
-                            continue
-                    else:
-                        result = dispatch_current(transport, token(), project['owner'], project['repository'],
-                                                  project['repository_id'], pending['target'],
-                                                  deployment_checks(project, pending['target']), store, executor,
-                                                  **scope_options)
-                        if result != 'succeeded':
-                            continue
-                except Exception:
-                    print('FLOW attention: deployment-blocked repo=' + str(project['repository_id'])
-                          + ' target=reservation', file=sys.stderr, flush=True)
-                    continue
-            if 'main' in targets:
-                try:
-                    baseline = bootstrap_current_main(transport, token(), project['owner'], project['repository'],
-                                                      project['repository_id'], deployment_checks(project, 'main'),
-                                                      store, executor)
-                except Exception:
-                    baseline = 'blocked'
-                if baseline not in ('succeeded', 'already-initialized'):
-                    key = (project['repository_id'], 'bootstrap')
-                    if previous.get(key) != baseline:
-                        print('FLOW attention: deployment-' + baseline + ' repo=' + str(key[0]) + ' target=bootstrap', file=sys.stderr, flush=True)
-                        previous[key] = baseline
-                    continue
-            for target in targets:
-                if stop.is_set():
-                    break
-                try:
-                    result = dispatch_current(transport, token(), project['owner'], project['repository'],
-                                              project['repository_id'], target, deployment_checks(project, target),
-                                              store, executor, **scope_options)
-                except Exception:
-                    result = 'blocked'
-                key = (project['repository_id'], target)
-                if previous.get(key) != result:
-                    attention = result in ('blocked', 'unknown', 'failed', 'running')
-                    print(('FLOW attention: deployment-' if attention else 'FLOW deployment: ') + result
-                          + ' repo=' + str(key[0]) + ' target=' + target,
-                          file=sys.stderr if attention else sys.stdout, flush=True)
-                    previous[key] = result
-                if result != 'succeeded':
-                    break
+            turn = _DeploymentTurn(project, token, transport, store, executor, scope_options)
+            if not turn.can_continue_after_recovery(unresolved, targets):
+                continue
+            if not turn.reservation_cleared(current, targets):
+                continue
+            turn.run_targets(stop, targets, previous)
         stop.wait(60)
+
+class _DeploymentTurn:
+    """One project poll. Keep token acquisition fresh for every GitHub operation."""
+
+    def __init__(self, project, token, transport, store, executor, scope_options):
+        self.project = project
+        self.repo_id = project['repository_id']
+        self.token = token
+        self.transport = transport
+        self.store = store
+        self.executor = executor
+        self.scope_options = scope_options
+
+    def can_continue_after_recovery(self, unresolved, targets):
+        """Continue normal verification unless this poll must wait for another cycle."""
+        if not unresolved or unresolved['status'] not in ('running', 'unknown'):
+            return True
+        pending = unresolved['request']
+        if pending['target'] not in targets:
+            return False
+        automatic = (self.project.get('deployment_auto_retry_unstarted') is True
+                     and pending['target'] == 'smoke' and unresolved['status'] == 'unknown')
+        if automatic:
+            try:
+                if self.store.automatic_retry_halted(pending):
+                    return False
+            except Exception:
+                return False  # Never retry with an unreadable budget.
+        try:
+            reconcile_deployment(self.store, pending, self.executor.status(pending))
+        except Exception:
+            # Without proof the journal still guards normal dispatch.
+            if automatic and self._retry_unstarted(pending):
+                return False
+        return True
+
+    def _retry_unstarted(self, pending):
+        try:
+            validate_unstarted_proof(pending, self.executor.retry_status(pending))
+            retry = self.store.requeue_unstarted(pending, automatic=True)
+        except Exception:
+            return False
+        prefix = 'FLOW attention: deployment-' if retry == 'halted' else 'FLOW deployment: '
+        print(prefix + 'automatic-retry-' + retry
+              + ' repo=' + str(self.repo_id) + ' target=smoke', flush=True)
+        return True
+
+    def reservation_cleared(self, current, targets):
+        """Resume a reservation first. Only a verified head change can supersede it."""
+        if not current or current['status'] != 'reserved':
+            return True
+        pending = current['request']
+        target = pending['target']
+        if target not in targets:
+            return False
+        try:
+            head = branch_head(self.transport, self.token(), self.project['owner'], self.project['repository'], target)
+            if head != pending['commit']:
+                self.store.transition(pending, 'reserved', 'superseded')
+                return True
+            if pending['id'] == f"bootstrap-main-{pending['commit']}":
+                return self._bootstrap() == 'succeeded'
+            return self._dispatch(target) == 'succeeded'
+        except Exception:
+            print('FLOW attention: deployment-blocked repo=' + str(self.repo_id)
+                  + ' target=reservation', file=sys.stderr, flush=True)
+            return False
+
+    def _bootstrap(self):
+        return bootstrap_current_main(self.transport, self.token(), self.project['owner'], self.project['repository'],
+                                      self.repo_id, deployment_checks(self.project, 'main'), self.store, self.executor)
+
+    def _dispatch(self, target):
+        return dispatch_current(self.transport, self.token(), self.project['owner'], self.project['repository'],
+                                self.repo_id, target, deployment_checks(self.project, target),
+                                self.store, self.executor, **self.scope_options)
+
+    def run_targets(self, stop, targets, previous):
+        if 'main' in targets:
+            try:
+                baseline = self._bootstrap()
+            except Exception:
+                baseline = 'blocked'
+            if baseline not in ('succeeded', 'already-initialized'):
+                self._report(previous, 'bootstrap', baseline, attention=True)
+                return
+        for target in targets:
+            if stop.is_set():
+                break
+            try:
+                result = self._dispatch(target)
+            except Exception:
+                result = 'blocked'
+            self._report(previous, target, result, attention=result in ('blocked', 'unknown', 'failed', 'running'))
+            if result != 'succeeded':
+                break
+
+    def _report(self, previous, target, result, *, attention):
+        key = (self.repo_id, target)
+        if previous.get(key) != result:
+            print(('FLOW attention: deployment-' if attention else 'FLOW deployment: ') + result
+                  + ' repo=' + str(self.repo_id) + ' target=' + target,
+                  file=sys.stderr if attention else sys.stdout, flush=True)
+            previous[key] = result
