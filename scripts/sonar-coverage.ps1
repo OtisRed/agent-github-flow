@@ -26,8 +26,10 @@ relative_files = True
 omit =
     */test_*.py
 CONFIG
+export PYTHONPATH="$AGF_SONAR_REPORTS/coverage-7.13.4-py3-none-any.whl"
+python3 -c "import cryptography"
 run_coverage() {
-    uvx --python /usr/bin/python3 --from coverage==7.13.4 --with cryptography coverage "$@"
+    python3 -m coverage "$@"
 }
 run_coverage run --parallel-mode -m unittest discover -s spikes/mikrus-webhook -p 'test_*.py'
 run_coverage run --parallel-mode -m unittest discover -s tests -p 'test_*.py'
@@ -40,6 +42,8 @@ $previousWslEnv = $env:WSLENV
 $previousReports = $env:AGF_SONAR_REPORTS
 Push-Location -LiteralPath $root
 try {
+    & python -m pip download --only-binary=:all: --platform any --no-deps --disable-pip-version-check --dest $reports coverage==7.13.4
+    if ($LASTEXITCODE -ne 0) { throw "Coverage download exited with $LASTEXITCODE." }
     $env:AGF_SONAR_REPORTS = $reports
     $env:WSLENV = (@($previousWslEnv, 'AGF_SONAR_REPORTS/p') | Where-Object { $_ }) -join ':'
     ($coverageScript.Replace([string][char]13, '')) | & wsl.exe -d $Distribution -- bash -l -s
