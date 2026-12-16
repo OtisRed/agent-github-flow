@@ -396,9 +396,18 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(self.reader.rerun_blocked_ci(4), "pr-changed")
         self.assertEqual(writes, [])
 
+    def test_shadowed_ci_rejects_incomplete_jobs_without_retry(self):
+        writes = self.prepare_shadowed_ci()
+        jobs = self.rows["/actions/runs/19/attempts/1/jobs?per_page=100"]
+        jobs["total_count"] = 2
+        with self.assertRaisesRegex(ValueError, "Incomplete workflow jobs"):
+            self.reader.rerun_blocked_ci(4)
+        self.assertEqual(writes, [])
+
     def test_shadowed_ci_rejects_unverified_or_ambiguous_evidence(self):
         cases = ("wrong-sha", "wrong-app", "bad-url", "failed-tests", "wrong-job",
-                 "empty-green-steps", "multiple-prs", "other-red-check", "in-progress", "no-journal")
+                 "empty-green-steps", "non-text-url", "duplicate-check", "multiple-prs",
+                 "other-red-check", "in-progress", "no-journal")
         for case in cases:
             with self.subTest(case=case):
                 self.setUp()
@@ -408,6 +417,8 @@ class ReaderTests(unittest.TestCase):
                 if case == "wrong-sha": checks[0]["head_sha"] = "b" * 40
                 if case == "wrong-app": checks[0]["app"]["id"] = 999
                 if case == "bad-url": checks[0]["details_url"] = "https://elsewhere.invalid/runs/20/job/101"
+                if case == "non-text-url": checks[0]["details_url"] = {"url": checks[0]["details_url"]}
+                if case == "duplicate-check": checks[1]["id"] = checks[0]["id"]
                 if case == "failed-tests": checks[1]["conclusion"] = "failure"
                 if case == "wrong-job": self.rows["/actions/runs/20/attempts/1/jobs?per_page=100"]["jobs"][0]["id"] = 102
                 if case == "empty-green-steps": self.rows["/actions/runs/19/attempts/1/jobs?per_page=100"]["jobs"][0]["steps"] = []

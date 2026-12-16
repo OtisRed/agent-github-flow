@@ -56,6 +56,40 @@ def normalize_retry_targets(value, required_tests):
     return tuple(parsed)
 
 
+def _checks_for_job(checks, name, app):
+    return [check for check in checks if isinstance(check, dict)
+            and (check.get("name"), (check.get("app") or {}).get("id")) == (name, app)]
+
+
+def _checks_match_head(checks, sha):
+    return (bool(checks)
+            and all(type(check.get("id")) is int and check["id"] > 0
+                    and check.get("head_sha") == sha for check in checks)
+            and len({check["id"] for check in checks}) == len(checks))
+
+
+def _complete_jobs(response):
+    if not isinstance(response, dict) or type(response.get("total_count")) is not int:
+        return None
+    jobs = response.get("jobs")
+    if not isinstance(jobs, list) or response["total_count"] != len(jobs) or len(jobs) > 100:
+        return None
+    return jobs
+
+
+def _only_admission_wait_failed(steps):
+    failures = [step for step in steps if isinstance(step, dict) and step.get("conclusion") == "failure"]
+    return len(failures) == 1 and failures[0].get("name") == "Wait for flow admission"
+
+
+def _linked_run_id(check, url_pattern):
+    url = check.get("details_url")
+    if not isinstance(url, str):
+        return None
+    match = url_pattern.fullmatch(url)
+    return int(match.group(1)) if match and int(match.group(2)) == check["id"] else None
+
+
 class AdmissionReader:
     def __init__(self, *, owner, repository, repository_id, token, transport,
                  admission=None, required_tests=(), journal=None, workflow="ci.yml", gate_job="verify",
@@ -72,6 +106,9 @@ class AdmissionReader:
             raise ValueError("Invalid admission reader configuration")
         self.root = f"/repos/{owner}/{repository}"
         self.full_name = f"{owner}/{repository}"
+        self._job_url = re.compile(
+            r"https://github\.com/" + re.escape(self.full_name)
+            + r"/actions/runs/([1-9][0-9]*)/job/([1-9][0-9]*)", re.IGNORECASE)
         self.repository_id, self.token, self.transport = repository_id, token, transport
         self.admission, self.required_tests = admission, required_tests
         self.journal = journal
@@ -445,38 +482,29 @@ class AdmissionReader:
         key = (run_id, attempt)
         if key in self._requested_ci_attempts:
             return "already-requested"
-        jobs = self._get(f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", token)
-        if (not isinstance(jobs, dict) or type(jobs.get("total_count")) is not int
-                or not isinstance(jobs.get("jobs"), list) or jobs["total_count"] != len(jobs["jobs"])
-                or jobs["total_count"] > 100):
+        jobs = _complete_jobs(self._get(f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", token))
+        if jobs is None:
             raise ValueError("Incomplete workflow jobs")
-        verify = [job for job in jobs["jobs"] if isinstance(job, dict) and job.get("name") == gate_job]
+        verify = [job for job in jobs if isinstance(job, dict) and job.get("name") == gate_job]
         if len(verify) != 1 or verify[0].get("conclusion") != "failure":
             return "not-gate-failure"
         steps = verify[0].get("steps")
         if not isinstance(steps, list):
             raise ValueError("Missing workflow steps")
-        failed = [step for step in steps if isinstance(step, dict) and step.get("conclusion") == "failure"]
-        if len(failed) != 1 or failed[0].get("name") != "Wait for flow admission":
+        if not _only_admission_wait_failed(steps):
             return "not-gate-failure"
         # The opt-in multi-workflow path also survives an uncertain response
         # across restarts. Existing single-workflow behavior remains unchanged.
         if self.retry_targets:
             checks = self._check_runs(sha, token)
             app = dict(self.required_tests).get(gate_job)
-            matching = [check for check in checks if isinstance(check, dict)
-                        and (check.get("name"), (check.get("app") or {}).get("id")) == (gate_job, app)]
-            if (not matching or any(type(check.get("id")) is not int or check["id"] <= 0
-                                    or check.get("head_sha") != sha for check in matching)
-                    or len({check["id"] for check in matching}) != len(matching)):
+            matching = _checks_for_job(checks, gate_job, app)
+            if not _checks_match_head(matching, sha):
                 return "shadow-unverified"
             latest = max(matching, key=lambda check: check["id"])
-            pattern = (r"https://github\.com/" + re.escape(self.full_name)
-                       + r"/actions/runs/([1-9][0-9]*)/job/([1-9][0-9]*)")
-            match = re.fullmatch(pattern, latest.get("details_url") or "", flags=re.IGNORECASE)
             if (latest.get("status") != "completed" or latest.get("conclusion") != "failure"
                     or verify[0].get("status") != "completed" or verify[0].get("id") != latest["id"]
-                    or not match or int(match.group(1)) != run_id or int(match.group(2)) != latest["id"]):
+                    or _linked_run_id(latest, self._job_url) != run_id):
                 return "shadow-unverified"
             if not self._other_checks_allow_gate_retry(number, pr, sha, token, gate_job, run_id,
                                                        attempt, verify[0]["id"], checks):
@@ -500,27 +528,22 @@ class AdmissionReader:
                                        gate_attempt, gate_job_id, checks):
         """Allow only green, skipped, or admission-only failures in other workflows."""
         app_by_name = {name: app for name, app in self.required_tests}
-        pattern = (r"https://github\.com/" + re.escape(self.full_name)
-                   + r"/actions/runs/([1-9][0-9]*)/job/([1-9][0-9]*)")
         for workflow, event, name in self.retry_targets:
             if name == gate_job:
                 continue
-            relevant = [check for check in checks if isinstance(check, dict)
-                        and (check.get("name"), (check.get("app") or {}).get("id")) == (name, app_by_name[name])]
-            if (not relevant or any(type(check.get("id")) is not int or check["id"] <= 0
-                                    or check.get("head_sha") != sha for check in relevant)
-                    or len({check["id"] for check in relevant}) != len(relevant)):
+            relevant = _checks_for_job(checks, name, app_by_name[name])
+            if not _checks_match_head(relevant, sha):
                 return False
             latest = max(relevant, key=lambda check: check["id"])
             if latest.get("status") != "completed":
                 return False
             if latest.get("conclusion") not in ("success", "skipped", "failure"):
                 return False
-            match = re.fullmatch(pattern, latest.get("details_url") or "", flags=re.IGNORECASE)
-            if not match or int(match.group(2)) != latest["id"]:
+            linked_run_id = _linked_run_id(latest, self._job_url)
+            if linked_run_id is None:
                 return False
             candidates = self._workflow_candidates(number, pr, sha, token, workflow, event)
-            matches = [run for run in candidates if run.get("id") == int(match.group(1))]
+            matches = [run for run in candidates if run.get("id") == linked_run_id]
             if len(matches) != 1 or matches[0].get("status") != "completed":
                 return False
             run = matches[0]
@@ -529,12 +552,10 @@ class AdmissionReader:
             if run.get("conclusion") != latest.get("conclusion") and not skipped_after_gate:
                 return False
             path = f"/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"
-            jobs = self._get(path, token)
-            if (not isinstance(jobs, dict) or type(jobs.get("total_count")) is not int
-                    or not isinstance(jobs.get("jobs"), list) or jobs["total_count"] != len(jobs["jobs"])
-                    or jobs["total_count"] > 100):
+            jobs = _complete_jobs(self._get(path, token))
+            if jobs is None:
                 return False
-            selected = [job for job in jobs["jobs"] if isinstance(job, dict) and job.get("name") == name]
+            selected = [job for job in jobs if isinstance(job, dict) and job.get("name") == name]
             if (len(selected) != 1 or selected[0].get("id") != latest["id"]
                     or selected[0].get("status") != "completed"
                     or selected[0].get("conclusion") != latest.get("conclusion")):
@@ -545,9 +566,9 @@ class AdmissionReader:
                     return False
                 if skipped_after_gate:
                     if any(not isinstance(job, dict) or job.get("status") != "completed"
-                           or job.get("conclusion") not in ("success", "skipped", "failure") for job in jobs["jobs"]):
+                           or job.get("conclusion") not in ("success", "skipped", "failure") for job in jobs):
                         return False
-                    failures = [job for job in jobs["jobs"] if job.get("conclusion") == "failure"]
+                    failures = [job for job in jobs if job.get("conclusion") == "failure"]
                     if (len(failures) != 1 or failures[0].get("name") != gate_job
                             or failures[0].get("id") != gate_job_id or not isinstance(failures[0].get("steps"), list)):
                         return False
@@ -555,14 +576,12 @@ class AdmissionReader:
                            or step.get("conclusion") not in ("success", "skipped", "failure")
                            for step in failures[0]["steps"]):
                         return False
-                    failed_steps = [step for step in failures[0]["steps"] if step.get("conclusion") == "failure"]
-                    if len(failed_steps) != 1 or failed_steps[0].get("name") != "Wait for flow admission":
+                    if not _only_admission_wait_failed(failures[0]["steps"]):
                         return False
                 continue
             if not isinstance(selected[0].get("steps"), list):
                 return False
-            failed = [step for step in selected[0]["steps"] if isinstance(step, dict) and step.get("conclusion") == "failure"]
-            if len(failed) != 1 or failed[0].get("name") != "Wait for flow admission":
+            if not _only_admission_wait_failed(selected[0]["steps"]):
                 return False
         return True
 
@@ -576,8 +595,7 @@ class AdmissionReader:
                 or len(targets) != len(required)):
             return "shadow-unverified"
         checks = self._check_runs(sha, token)
-        own = [check for check in checks if isinstance(check, dict)
-               and (check.get("name"), (check.get("app") or {}).get("id")) == (gate_job, required[gate_job])]
+        own = _checks_for_job(checks, gate_job, required[gate_job])
         if not own or any(type(check.get("id")) is not int or check["id"] <= 0 for check in own):
             return "shadow-unverified"
         latest_own = max(own, key=lambda check: check["id"])
@@ -587,8 +605,6 @@ class AdmissionReader:
         selected = []
         selected_ids = {}
         target_green = None
-        url_pattern = (r"https://github\.com/" + re.escape(self.full_name)
-                       + r"/actions/runs/([1-9][0-9]*)/job/([1-9][0-9]*)")
         for name_workflow, event, name in targets:
             key = (name_workflow, event)
             if key not in target_candidates:
@@ -599,11 +615,8 @@ class AdmissionReader:
             by_id = {run["id"]: run for run in runs}
             if len(by_id) != len(runs):
                 return "shadow-unverified"
-            relevant = [check for check in checks if isinstance(check, dict)
-                        and (check.get("name"), (check.get("app") or {}).get("id")) == (name, required[name])]
-            if (not relevant or any(type(check.get("id")) is not int or check["id"] <= 0
-                                    or check.get("head_sha") != sha for check in relevant)
-                    or len({check["id"] for check in relevant}) != len(relevant)):
+            relevant = _checks_for_job(checks, name, required[name])
+            if not _checks_match_head(relevant, sha):
                 return "shadow-unverified"
             relevant.sort(key=lambda check: check["id"], reverse=True)
             latest = relevant[0]
@@ -619,10 +632,9 @@ class AdmissionReader:
                 return "shadow-unverified"
             run_ids = []
             for check in chosen:
-                match = re.fullmatch(url_pattern, check.get("details_url") or "", flags=re.IGNORECASE)
-                if not match or int(match.group(2)) != check["id"]:
+                run_id = _linked_run_id(check, self._job_url)
+                if run_id is None:
                     return "shadow-unverified"
-                run_id = int(match.group(1))
                 run = by_id.get(run_id)
                 if (not run or run.get("status") != "completed"
                         or run.get("conclusion") != check.get("conclusion")):
@@ -653,12 +665,10 @@ class AdmissionReader:
             identity = (run["id"], run["run_attempt"])
             if identity not in cached_jobs:
                 path = f"/actions/runs/{identity[0]}/attempts/{identity[1]}/jobs?per_page=100"
-                jobs = self._get(path, token)
-                if (not isinstance(jobs, dict) or type(jobs.get("total_count")) is not int
-                        or not isinstance(jobs.get("jobs"), list) or jobs["total_count"] != len(jobs["jobs"])
-                        or jobs["total_count"] > 100):
+                jobs = _complete_jobs(self._get(path, token))
+                if jobs is None:
                     raise ValueError("Incomplete workflow jobs")
-                cached_jobs[identity] = jobs["jobs"]
+                cached_jobs[identity] = jobs
             matches = [job for job in cached_jobs[identity] if isinstance(job, dict) and job.get("name") == check["name"]]
             if (len(matches) != 1 or matches[0].get("id") != check["id"]
                     or matches[0].get("status") != "completed"
