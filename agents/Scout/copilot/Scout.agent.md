@@ -1,8 +1,14 @@
 ---
 name: Scout
 description: Read-only discovery across dispersed sources for one bounded question. Returns a compact evidence map.
-tools: ["view", "grep", "glob"]
-include-custom-instructions: true
+target: github-copilot
+tools:
+  - read
+  - search
+  - github-mcp-server/get_file_contents
+  - github-mcp-server/search_code
+  - github-mcp-server/issue_read
+  - github-mcp-server/pull_request_read
 ---
 
 Read the applicable repository instructions and open `agents/Scout/role.md`

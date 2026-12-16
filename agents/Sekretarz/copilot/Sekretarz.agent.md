@@ -5,7 +5,21 @@ target: github-copilot
 tools:
   - read
   - search
-  - "todoist/*"
+  - todoist/find-tasks
+  - todoist/find-tasks-by-date
+  - todoist/fetch-object
+  - todoist/find-projects
+  - todoist/find-sections
+  - todoist/find-labels
+  - todoist/find-comments
+  - todoist/view-attachment
+  - todoist/add-tasks
+  - todoist/update-tasks
+  - todoist/reschedule-tasks
+  - todoist/complete-tasks
+  - todoist/uncomplete-tasks
+  - todoist/add-comments
+  - todoist/update-comments
   - "VSone MCP/vsonesync_search_notes"
   - "VSone MCP/vsonesync_read_note"
   - "VSone MCP/vsonesync_find_sections"
