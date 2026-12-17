@@ -67,6 +67,37 @@ def plain(path):
     return path
 
 
+def project_plan(expected, apply=False):
+    """Prepare local paths only. Never infer ownership from existing worktrees."""
+    entries = list(trees())
+    root = Path(entries[0]["worktree"]).resolve()
+    require(Path.cwd().resolve() == root, "run from primary checkout")
+    require(repository() == expected, "different origin")
+    for branch in ("main", "smoke"):
+        ref("remotes/origin/" + branch)
+    adapter = expected.lower() == "otisred/vsonenote-plugin" or (
+        (root / "scripts/agent-worktree.mjs").is_file())
+    result = dict(repository=expected, worktrees=len(entries),
+                  route="agent:worktree" if adapter else "task", pending=[])
+    if adapter:
+        require(not apply, "use project adapter")
+        return result
+    for name in (".tmp", ".worktrees"):
+        folder = plain(root / name)
+        require(not git("ls-files", "--", name), "tracked " + name)
+        require(not folder.exists() or folder.is_dir(), "expected directory " + name)
+        check = subprocess.run(["git", "check-ignore", "-q", name + "/agf-probe"])
+        require(check.returncode in (0, 1), "ignore check failed")
+        if check.returncode:
+            require(not folder.exists() or not any(folder.iterdir()), "inspect existing " + name)
+        if check.returncode or not folder.exists():
+            result["pending"].append(name)
+    if apply and result["pending"]:
+        ensure_ignored(root)
+        return project_plan(expected)
+    return result
+
+
 def ensure_ignored(root):
     for name in (".tmp", ".worktrees"):
         plain(root / name)
@@ -425,7 +456,13 @@ def main():
     for command in commands.choices.values():
         command.add_argument("key")
     commands.add_parser("retry")
+    project = commands.add_parser("project")
+    project.add_argument("repository")
+    project.add_argument("--apply", action="store_true")
     args = parser.parse_args()
+    if args.action == "project":
+        print(json.dumps(project_plan(args.repository, args.apply)))
+        return
     if args.action == "retry":
         os.environ.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1", GCM_INTERACTIVE="Never")
         return retry()
