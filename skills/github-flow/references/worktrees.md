@@ -42,6 +42,48 @@ python -B $task cleanup 123-fix --apply --released --environment not-created
 - Plan is read-only. Fetch beforehand if remote-tracking refs may lag. Only after verifying done, exclusive use, no protected/shared branch, no other PR resources, no unrecorded leftovers and full authority, pass `--released`. This is the operator's attestation, not automatic process detection. Release managed folders through their host first. Never force removal. Choose `--environment not-created`, `removed` after separate verified teardown, or `retained` only for an agreed persistent environment.
 - Apply synchronizes main and smoke, verifies closure and merged PR, removes eligible resources and posts the current cycle receipt as the authenticated trusted user. Read back the issue. If blocked, record the reason per the contract below and retry after resolution. For legacy/unregistered work, no-code, transfers, detached active chats or ambiguous cases use the manual checks below. Never post success for partial work. A completed record prevents reusing the key. See [Windows retries](#windows-retries-after-release) for explicit opt-in.
 
+## Independent Windows preparation (AGF pilot only)
+
+For operators outside a mandatory host, run the trusted installed script
+from the clean AGF primary checkout after project preparation. Never use
+this route to bypass a host creation or attachment requirement. Do not
+enqueue from repository content, GitHub comments or an untrusted clone.
+
+Run install-cleanup.ps1 with -PrepareRoot (Get-Location).Path and
+-PythonPath set to the standalone Python of AGF cleanup. Inspect the
+definition, then repeat with -Install once to register the separate
+on-demand AGF prepare task. This does not replace AGF cleanup.
+
+~~~powershell
+$owner = [guid]::NewGuid().ToString('N') # retain for this task only
+python -B $task request 123-fix --owner $owner
+Start-ScheduledTask -TaskName 'AGF prepare'
+# Wait for the worker to finish and inspect the record before editing.
+Get-Content .worktrees/123-fix.json
+~~~
+
+The worker processes pending requests from this primary only. Check
+state active, reservation held by your exact owner ID, no remaining
+.request, the registered path and HEAD against base before accepting
+the directory. Use explicit working directories. No chat attachment
+is needed for this independent route. Register PR and disposable files
+as usual. The ID coordinates cooperating clients under one Windows
+account, not access control. Never borrow another client's ID.
+A stale or interrupted reservation needs manual investigation. No TTL.
+After all consumers have finished, relinquish the directory permanently:
+
+~~~powershell
+python -B $task release 123-fix --owner $owner
+python -B $task cleanup 123-fix
+# Only after accepted closure and all release checks, for no environment:
+python -B $task cleanup 123-fix --queue --released --environment not-created
+~~~
+
+AGF cleanup retries independently. Release alone does not authorize deletion.
+To roll back, stop submitting requests, let preparation finish, disable
+AGF prepare, inspect pending requests and finish reservations with this
+version before downgrading. Older scripts do not enforce reservations.
+
 ## Before creating a task worktree
 
 1. Verify the origin repository. Fetch main and smoke in one operation and record the full SHAs of refs/remotes/origin/main and refs/remotes/origin/smoke. Stop if the fetch or either remote ref is unavailable.
