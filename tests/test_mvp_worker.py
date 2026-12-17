@@ -59,6 +59,23 @@ class WorkerTests(unittest.TestCase):
     def handoff(self, number=77, when="2026-11-02T00:00:00Z"):
         return {"id": number, "body": FLOW, "created_at": when, "updated_at": when, "author_id": 10}
 
+    def test_closed_done_scan_only_skips_redundant_read(self):
+        self.store.enable_scheduling()
+        self.github.snapshot.update(state="CLOSED", status="done")
+        for scan, expected in [(True, 2), (True, 1), (False, 2)]:
+            self.store.enqueue(20, 7, scan=scan)
+            row = self.store.next_pending((0, 0, 0))
+            with patch.object(self.github, "read", wraps=self.github.read) as read:
+                result = process_one(self.store, self.github, row=row, enrolled_at=BOUNDARY, trusted_authors=AUTHORS)
+                self.assertEqual(result["kind"], "completed")
+                self.assertEqual(read.call_count, expected)
+        self.assertEqual(self.github.writes, [])
+        self.github.snapshot.update(state="OPEN", latest_reopen={"id": 71, "created_at": "2026-11-04T00:00:00Z"})
+        self.store.enqueue(20, 7, scan=True)
+        process_one(self.store, self.github, row=self.store.next_pending((0, 0, 0)),
+                    enrolled_at=BOUNDARY, trusted_authors=AUTHORS)
+        self.assertEqual(self.github.writes, ["needs-design"])
+
     def test_read_failure_reports_stage_and_preserves_retry(self):
         self.store.enqueue(20, 7)
         def fail(*_args):

@@ -1,6 +1,9 @@
 """Optional central PR admission worker; disabled unless explicitly configured."""
 
 import sys
+import threading
+from request_counts import request_scope
+from mvp_rate_limits import rate_limits
 import time
 from pathlib import Path
 
@@ -49,61 +52,121 @@ def build_readers(config, private_key, *, transport=request, store=None, clients
     return readers
 
 
+def _intake_and_list(reader, retry):
+    """Reuse only a validated inventory that predates no intake attempt."""
+    gateway, journal = reader.dependabot
+    if gateway.repository_id != reader.repository_id:
+        raise ValueError("Mismatched intake repository")
+    rows = reader.open_pulls(all_bases=True)
+    for number in gateway.candidates(rows):
+        key = (reader.repository_id, number)
+        if time.monotonic() < retry.get(key, 0):
+            continue
+        try:
+            result = intake_step(gateway, journal, f"{gateway.client.owner}/{gateway.client.repository}",
+                                 reader.repository_id, number)
+        except Exception:
+            result = "failed"
+        if result in ("creation-unconfirmed", "issue-mismatch", "ambiguous", "pr-changed", "failed"):
+            print(f"FLOW attention: dependabot-{result} repo={reader.repository_id} pr={number}",
+                  file=sys.stderr, flush=True)
+            retry[key] = time.monotonic() + 300
+        else:
+            retry.pop(key, None)
+        # One intake per pass. Even an uncertain result invalidates the list.
+        return None
+    return [pr["number"] for pr in rows if not pr["draft"] and pr["base"]["ref"] == "smoke"]
+
+
+class AdmissionWake:
+    """Coalesce signed hints. A full repository hint supersedes PR numbers."""
+    def __init__(self):
+        self.event = threading.Event()
+        self.pending = {}
+        self.lock = threading.Lock()
+
+    def __call__(self):
+        self.set()
+
+    def set(self):
+        self.event.set()
+
+    def notify_pr(self, repo, number):
+        with self.lock:
+            numbers = self.pending.setdefault(repo, set())
+            if number is None or (numbers is not None and len(numbers) >= 100):
+                self.pending[repo] = None
+            elif numbers is not None:
+                numbers.add(number)
+            self.event.set()
+
+    def take(self, timeout):
+        self.event.wait(timeout)
+        with self.lock:
+            batch, self.pending = self.pending, {}
+            self.event.clear()
+            return batch
+
+
 def run_admission(stop, wake, readers):
     """Rescan open PRs on startup, wakeups and a bounded periodic fallback."""
     reported = {}
     dependabot_retry = {}
+    deadline = 0
     while not stop.is_set():
+        delay = rate_limits.app_delay()
+        if delay:
+            # A limit can interrupt an earlier batch. Recover all open PRs.
+            deadline = 0
+            stop.wait(delay)
+            continue
+        batch = wake.take(max(0, deadline - time.monotonic()))
+        full = time.monotonic() >= deadline
         for reader, authors in readers:
+            if not full and reader.repository_id not in batch:
+                continue
+            targets = None if full else batch[reader.repository_id]
             if stop.is_set():
                 break
-            dependabot = getattr(reader, "dependabot", None)
-            if dependabot:
+            if rate_limits.app_delay():
+                break
+            inventory = None
+            if getattr(reader, "dependabot", None):
+                with request_scope("dependabot", reader.repository_id):
+                    try:
+                        inventory = _intake_and_list(reader, dependabot_retry)
+                    except Exception:
+                        print("FLOW attention: dependabot-failed", file=sys.stderr, flush=True)
+            if rate_limits.app_delay():
+                break
+            with request_scope('admission', reader.repository_id):
                 try:
-                    gateway, journal = dependabot
-                    for number in gateway.candidates():
-                        key = (reader.repository_id, number)
-                        if time.monotonic() < dependabot_retry.get(key, 0):
-                            continue
-                        try:
-                            result = intake_step(gateway, journal, f"{gateway.client.owner}/{gateway.client.repository}",
-                                                 reader.repository_id, number)
-                        except Exception:
-                            result = "failed"
-                        if result in ("creation-unconfirmed", "issue-mismatch", "ambiguous", "pr-changed", "failed"):
-                            print(f"FLOW attention: dependabot-{result} repo={reader.repository_id} pr={number}",
-                                  file=sys.stderr, flush=True)
-                            dependabot_retry[key] = time.monotonic() + 300
-                        else:
-                            dependabot_retry.pop(key, None)
-                        # Bound each pass so a backlog of bot PRs does not
-                        # monopolize the existing admission worker.
-                        break
-                except Exception:
-                    print("FLOW attention: dependabot-failed", file=sys.stderr, flush=True)
-            try:
-                uncertain = reader.reconcile_merges()
-                if uncertain and not reported.get((reader.repository_id, "uncertain")):
-                    print("FLOW attention: admission-merge-uncertain", file=sys.stderr, flush=True)
-                reported[(reader.repository_id, "uncertain")] = bool(uncertain)
-                numbers = reader.open_pr_numbers()
-            except Exception:
-                print("FLOW attention: admission-list-failed", file=sys.stderr, flush=True)
-                continue
-            for number in numbers:
-                if stop.is_set():
-                    break
-                try:
-                    result = admission_step(reader, number, authors)
-                    if result in ("tests-not-green", "sync-verified"):
-                        reader.rerun_blocked_ci(number)
-                    if result in ("protection-unverified", "checks-or-protection-changed"):
-                        print("FLOW attention: admission-" + result, file=sys.stderr, flush=True)
-                except FileExistsError:
-                    if not reported.get((reader.repository_id, "uncertain")):
+                    uncertain = reader.reconcile_merges()
+                    if uncertain and not reported.get((reader.repository_id, "uncertain")):
                         print("FLOW attention: admission-merge-uncertain", file=sys.stderr, flush=True)
-                    reported[(reader.repository_id, "uncertain")] = True
+                    reported[(reader.repository_id, "uncertain")] = bool(uncertain)
+                    numbers = reader.open_pr_numbers() if inventory is None else inventory
                 except Exception:
-                    print("FLOW attention: admission-failed", file=sys.stderr, flush=True)
-        wake.wait(20)
-        wake.clear()
+                    print("FLOW attention: admission-list-failed", file=sys.stderr, flush=True)
+                    continue
+                for number in numbers:
+                    if targets is not None and number not in targets:
+                        continue
+                    if stop.is_set() or rate_limits.app_delay():
+                        break
+                    try:
+                        result = admission_step(reader, number, authors)
+                        if result in ("tests-not-green", "sync-verified"):
+                            reader.rerun_blocked_ci(number)
+                        if result in ("protection-unverified", "checks-or-protection-changed"):
+                            print("FLOW attention: admission-" + result, file=sys.stderr, flush=True)
+                    except FileExistsError:
+                        if not reported.get((reader.repository_id, "uncertain")):
+                            print("FLOW attention: admission-merge-uncertain", file=sys.stderr, flush=True)
+                        reported[(reader.repository_id, "uncertain")] = True
+                    except Exception:
+                        print("FLOW attention: admission-failed", file=sys.stderr, flush=True)
+        if rate_limits.app_delay():
+            deadline = 0
+        elif full:
+            deadline = time.monotonic() + 300

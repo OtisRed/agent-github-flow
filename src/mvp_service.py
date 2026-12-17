@@ -1,5 +1,6 @@
 """Run one controller process on a private POSIX host; no implicit bootstrap."""
 import argparse
+from request_counts import request_scope, report
 import fcntl
 import json
 import os
@@ -16,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from mvp_credentials import AppToken, load_app_private_key, read_private_file
 from archive_promotion import archive_evidence
-from mvp_archive import archive_candidates, archive_one
+from mvp_archive import ArchiveProgress, archive_candidates, archive_one
 from mvp_decision import _date
 from mvp_rate_limits import Credential, rate_limits
 from mvp_errors import report_read_failure
@@ -32,7 +33,7 @@ from selective_promotion_executor import run_prepared_promotion
 from deployment_schedule import run_deployments
 from deployment_source import deployment_checks, deployment_targets
 from deployment_state import DeploymentState
-from pr_admission_service import build_readers, run_admission
+from pr_admission_service import AdmissionWake, build_readers, run_admission
 from pr_admission_github import normalize_retry_targets
 from webhook_ingress import validate_registry
 
@@ -221,7 +222,7 @@ def run(config):
     deployment_thread = None
     admission_thread = None
     stop = threading.Event()
-    wake_admission = threading.Event()
+    wake_admission = AdmissionWake()
     try:
         store = Store(state)
         store.next_pending()  # fail closed on a missing or incompatible database
@@ -269,7 +270,7 @@ def run(config):
                 quickfix_queue.put(repository_id)
 
         server = make_server(store, webhook_secret, registry, port=config["port"],
-                             wake_admission=wake_admission.set if readers else None,
+                             wake_admission=wake_admission if readers else None,
                              status_repositories=frozenset(clients), quickfix_closed=quickfix_closed)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -352,6 +353,7 @@ def run(config):
                 except Exception:
                     print("FLOW attention: backup-failed", file=sys.stderr, flush=True)
             if monotonic_now >= next_report:
+                report()
                 size, age, unknown = store.queue_stats()
                 print(f"FLOW queue: size={size} oldest_known_seconds={age} unknown_age={unknown}", flush=True)
                 next_report = monotonic_now + 60
@@ -407,16 +409,24 @@ def run(config):
                 if archive_pending and not archive_backlog:
                     repository_id = min(archive_pending)
                     client = clients[repository_id][0]
+                    progress = ArchiveProgress()
+                    progress.stage = "plan"
                     try:
-                        archive_backlog.extend((repository_id, candidate) for candidate in
-                                               archive_candidates(client, datetime.now(zone)))
+                        with request_scope('archive', repository_id):
+                            archive_backlog.extend((repository_id, candidate) for candidate in
+                                                   archive_candidates(client, datetime.now(zone)))
                         archive_pending.remove(repository_id)
-                    except Exception:
-                        print("FLOW attention: archive-plan-failed", file=sys.stderr, flush=True)
+                    except Exception as exc:
+                        kind, message = progress.failure(exc)
+                        if kind == "deferred":
+                            print("FLOW archive: " + message, flush=True)
+                            continue
+                        print("FLOW attention: " + message, file=sys.stderr, flush=True)
                         archive_failed = True
                         archive_pending.remove(repository_id)  # retry on the next night
                 if archive_backlog:
                     repository_id, candidate = archive_backlog.popleft()
+                    progress = ArchiveProgress()
                     try:
                         try:
                             lock = _lock(str(state) + ".archive.lock")
@@ -425,17 +435,27 @@ def run(config):
                             stop.wait(1)
                             continue
                         try:
-                            outcome = archive_one(clients[repository_id][0], candidate, datetime.now(zone),
-                                                  evidence=archive_gates.get(repository_id))
+                            with request_scope('archive', repository_id):
+                                outcome = archive_one(clients[repository_id][0], candidate, datetime.now(zone),
+                                                      evidence=archive_gates.get(repository_id), progress=progress)
                         finally:
                             os.close(lock)
                         if outcome == "changed":
                             store.enqueue_now(repository_id, candidate[0])
                         elif outcome == "evidence-unavailable":
+                            if rate_limits.issue_reads_paused():
+                                archive_backlog.appendleft((repository_id, candidate))
+                                print("FLOW archive: archive-deferred stage=evidence", flush=True)
+                                continue
                             print("FLOW attention: archive-evidence-unavailable", file=sys.stderr, flush=True)
                             archive_failed = True
-                    except Exception:
-                        print("FLOW attention: archive-write-unconfirmed", file=sys.stderr, flush=True)
+                    except Exception as exc:
+                        kind, message = progress.failure(exc)
+                        if kind == "deferred":
+                            archive_backlog.appendleft((repository_id, candidate))
+                            print("FLOW archive: " + message, flush=True)
+                            continue
+                        print("FLOW attention: " + message, file=sys.stderr, flush=True)
                         archive_failed = True
                 if archive_in_progress and not archive_pending and not archive_backlog:
                     print("FLOW archive: nightly " + ("failed" if archive_failed else "complete"), flush=True)
@@ -451,8 +471,9 @@ def run(config):
             client, enrolled_at, authors, pr_flow = project
             print("FLOW worker: step started", flush=True)
             step_started = time.monotonic()
-            result = process_one(store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
-                                 pr_flow=pr_flow)
+            with request_scope('event' if row['foreground'] else 'background', row['repository_id']):
+                result = process_one(store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
+                                     pr_flow=pr_flow)
             print("FLOW worker: step seconds=" + str(round(time.monotonic() - step_started, 1)), flush=True)
             if result["kind"] in ("read-failed", "blocked", "write-uncertain", "awaiting-card"):
                 # No issue IDs, response bodies, tokens or comment contents.

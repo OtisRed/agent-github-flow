@@ -2,6 +2,8 @@
 from datetime import datetime, timedelta, timezone
 
 from mvp_decision import _date
+from mvp_errors import GitHubRequestError
+from mvp_rate_limits import rate_limits
 from mvp_github import API, PROJECT_QUERY, UNARCHIVE_MUTATION, _node
 
 ARCHIVE_MUTATION = """mutation($project:ID!,$item:ID!){
@@ -58,50 +60,56 @@ def _snapshot(github, candidate):
             or content.get("number") != number or str(content.get("repository_url", "")).casefold()
                 != (API + f"/repos/{github.owner}/{github.repository}").casefold()):
         raise ValueError("Invalid archive target")
-    data = github._graphql(PROJECT_QUERY, {"owner": github.project_owner, "number": github.project_number,
-                                           "item": item_node})
-    project = (data.get("user") or {}).get("projectV2") or {}
-    node = data.get("node") or {}
-    field = (node.get("project") or {}).get("statusField") or {}
-    value = node.get("status") or {}
-    options = field.get("options")
-    if (not _node(project.get("id")) or node.get("id") != item_node
-            or (node.get("project") or {}).get("id") != project["id"] or not _node(field.get("id"))
-            or field.get("name") != "Status" or field.get("dataType") != "SINGLE_SELECT"
-            or not isinstance(options, list) or not isinstance(value, dict)):
-        raise ValueError("Invalid archive Project status")
-    mapping = {x.get("name"): x.get("id") for x in options if isinstance(x, dict)}
-    if (len(mapping) != len(options) or value.get("name") not in mapping
-            or value.get("optionId") != mapping[value["name"]]
-            or (value.get("field") or {}).get("id") != field["id"]):
-        raise ValueError("Invalid archive Project value")
-    archived = item.get("archived_at") is not None
-    if node.get("isArchived") is not archived:
-        raise ValueError("Archive state changed")
-    return {"state": issue["state"], "issue": issue["node_id"], "closed_at": issue.get("closed_at"), "status": value["name"],
-            "project": project["id"], "item": item_node, "archived": archived}
+    # Reuse the same verified GraphQL/REST status reader as reconciliation.
+    project_id, _, _, status = github._read_project_card(item, issue["node_id"])
+    if status is None:
+        raise ValueError("Missing archive status")
+    return {"state": issue["state"], "issue": issue["node_id"], "closed_at": issue.get("closed_at"),
+            "status": status, "project": project_id, "item": item_node,
+            "archived": item["archived_at"] is not None}
 
 
-def archive_one(github, candidate, now, *, evidence=None, dry_run=False):
+class ArchiveProgress:
+    """Only the scheduler retries known pre-write quota interruptions."""
+    stage = "lock"
+
+    def failure(self, exc):
+        cause = exc.category if isinstance(exc, GitHubRequestError) else "other"
+        if isinstance(exc, ValueError):
+            cause = "invalid-data"
+        limited = isinstance(exc, GitHubRequestError) and exc.retry_seconds is not None
+        before = self.stage in ("plan", "read", "evidence", "verify")
+        deferred = before and limited and rate_limits.issue_reads_paused()
+        kind = "deferred" if deferred else "failed" if before or self.stage == "lock" else "unconfirmed"
+        return kind, f"archive-{kind} stage={self.stage} cause={cause}"
+
+
+def archive_one(github, candidate, now, *, evidence=None, dry_run=False, progress=None):
     """One attempt after two agreeing reads; resolve ambiguity on next scan."""
     if not isinstance(now, datetime) or now.tzinfo is None:
         raise ValueError("Timezone required")
     cutoff = now.astimezone(timezone.utc) - timedelta(days=14)
+    progress = progress or ArchiveProgress()
+    progress.stage = "read"
     first = _snapshot(github, candidate)
     if (first["state"] != "closed" or first["status"] != "done" or first["archived"]
             or _date(first["closed_at"]) > cutoff):
         return "skipped"
     if evidence is not None:
+        progress.stage = "evidence"
         proof = evidence(candidate, first["closed_at"])
         if proof["kind"] != "confirmed":
             return proof["reason"]
+    progress.stage = "verify"
     if _snapshot(github, candidate) != first:
         return "skipped"
     if dry_run:
         return "eligible"
+    progress.stage = "mutation"
     data = github._graphql(ARCHIVE_MUTATION, {"project": first["project"], "item": first["item"]})
     if ((data.get("archiveProjectV2Item") or {}).get("item") or {}).get("id") != first["item"]:
         raise ValueError("Archive unconfirmed")
+    progress.stage = "confirm"
     # If reopen raced with the archive, restore the same item and leave its
     # status to the normal issue worker. A lost response is resolved by scans.
     path = f"/repos/{github.owner}/{github.repository}/issues/{candidate[0]}"
@@ -110,6 +118,7 @@ def archive_one(github, candidate, now, *, evidence=None, dry_run=False):
             or issue.get("state") not in ("open", "closed")):
         raise ValueError("Issue state unavailable")
     if issue["state"] == "open" or issue.get("closed_at") != first["closed_at"]:
+        progress.stage = "restore"
         result = github._graphql(UNARCHIVE_MUTATION, {"project": first["project"], "item": first["item"]})
         if ((result.get("unarchiveProjectV2Item") or {}).get("item") or {}).get("id") != first["item"]:
             raise ValueError("Unarchive unconfirmed")
