@@ -86,7 +86,7 @@ plików ani wartości poświadczeń.
 
 ## Windows retries after release
 
-One scheduled task serves all participating repositories on this Windows account. Run the trusted installed skill from PowerShell. Preview first, install once after acceptance. Never point a persistent task at a worktree.
+One scheduled task serves all participating repositories on this Windows account. Run the trusted installed skill from PowerShell. Use a trusted standalone Python 3.12+ outside WindowsApps. If PATH selects the Store launcher, pass the full interpreter path with `-PythonPath` for preview and installation. Preview first, install once after acceptance. Never point a persistent task at a worktree.
 
 ```powershell
 $dir = Join-Path $HOME '.codex/skills/github-flow/scripts'
@@ -95,6 +95,8 @@ $task = Join-Path $dir 'task.py'
 & "$dir/install-cleanup.ps1" -Install
 Get-ScheduledTaskInfo -TaskName 'AGF cleanup'
 ```
+
+On Windows both `cleanup --queue` and `retry` read the registered AGF cleanup action before accessing the inbox. They automatically switch to its interpreter, even when started through Microsoft Store Python. A missing or mismatched task blocks queue access. Check the action and installed path before retrying. Do not copy tickets by hand. Other operations do not require Task Scheduler.
 
 The scheduler runs at interactive logon and daily at noon, ignores overlapping starts and does not store a password. It runs only the local retry queue. No repository discovery, background scanning of disks, GitHub card archival or automatic authorization from closed issues.
 
