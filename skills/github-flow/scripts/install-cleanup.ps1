@@ -1,0 +1,24 @@
+# Run from the trusted, installed github-flow skill. No elevation or stored password.
+[CmdletBinding()]
+param([switch]$Install)
+
+$ErrorActionPreference = 'Stop'
+$name = 'AGF cleanup'
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$script = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'task.py')).Path
+$python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+& $python -I -B -c 'import sys; sys.exit(sys.version_info < (3,12))'
+if ($LASTEXITCODE -ne 0) { throw 'Python 3.12+ required' }
+$null = Get-Command git.exe, gh.exe -CommandType Application
+$action = New-ScheduledTaskAction -Execute $python -Argument ('-I -B "' + $script + '" retry') -WorkingDirectory $PSScriptRoot
+$triggers = @(
+    New-ScheduledTaskTrigger -AtLogOn -User $user
+    New-ScheduledTaskTrigger -Daily -At '12:00'
+)
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$definition = New-ScheduledTask -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description 'Retry approved AGF releases only'
+if (!$Install) { return $definition }
+$installed = Join-Path $HOME '.codex\skills\github-flow\scripts\task.py'
+if ($script -ne $installed) { throw 'Invoke from the global github-flow skill' }
+Register-ScheduledTask -TaskName $name -InputObject $definition -ErrorAction Stop
