@@ -51,6 +51,22 @@ class ScanQueueTests(unittest.TestCase):
             self.assertEqual(store.startup_proofs(1), {})
             self.assertEqual(store.next_pending()["generation"], 3)
 
+    def test_startup_forwards_proofs_but_nightly_does_not(self):
+        from unittest.mock import Mock
+        store = Mock()
+        store.known_issue_numbers.return_value = {7}
+        store.startup_proofs.return_value = {7: "a"*64}
+        client = Mock(scan_locators={}, closed_scan_nodes=set())
+        client.reconciliation_candidates.return_value = []
+        for startup in (True, False):
+            result = collect_in_background(store, {1: (client, "boundary")}, [1],
+                                           threading.Event(), startup=startup)
+            self.assertEqual(result.get(timeout=2)[:2], (1, []))
+            self.assertIsNone(result.get(timeout=2))
+            expected = {"proofs": {7: "a"*64}} if startup else {}
+            client.reconciliation_candidates.assert_called_with("boundary", {7}, **expected)
+        store.startup_proofs.assert_called_once_with(1)
+
     def test_collection_failure_does_not_prevent_next_project(self):
         class Client:
             def __init__(self, result):
