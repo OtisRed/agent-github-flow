@@ -12,3 +12,10 @@ kolejki, w przybliżeniu co minutę. Liczone są zakończone próby wspólnego t
 mvp_github.request, także błędy sieciowe. Nie jest to licznik rozliczeniowy GitHuba.
 Poza pomiarem pozostają osobne klienty HTTP, git, gh oraz ostatnie nieopublikowane
 okno po przerwaniu procesu. Brak identyfikacji trafia do other lub repo=0.
+
+Po #482 pełna runda odbywa się po starcie i po pięciu minutach od końca
+poprzedniej. Zdarzenie budzi tylko swoje repozytorium. Numer PR zawęża
+ocenę po świeżym odczycie listy. Zdarzenia issue i niejednoznaczne powiązania
+wymagają sprawdzenia całego repozytorium. Utracony webhook może więc oznaczać
+oczekiwanie na kolejny skan. Dla 8 repozytoriów i dwóch botów bez ruchu
+to modelowo 120 zamiast 1800 żądań na godzinę przy pomijalnym czasie rundy.
