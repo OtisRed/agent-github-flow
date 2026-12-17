@@ -1,5 +1,8 @@
 """Shared GitHub Flow task workspace CLI. Use from any checkout of the repo."""
 import argparse
+import contextlib
+from datetime import datetime
+import tempfile
 import hashlib
 import json
 import os
@@ -92,8 +95,9 @@ def inventory(folder):
 
 
 def write(path, data):
-    tmp = plain(path.with_suffix(".writing"))
-    with tmp.open("x", encoding="utf8") as f:
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf8",
+                                     delete=False) as f:
+        tmp = Path(f.name)
         json.dump(data, f, indent=2)
     tmp.replace(path)
 
@@ -171,12 +175,21 @@ def api(repo, endpoint, pages=False):
 def cycle(repo, issue):
     path = f"issues/{issue}"
     events = api(repo, path + "/events?per_page=100", True)
-    last = [e for e in events if e["event"] in ("closed", "reopened")]
+    def timestamp(value):
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+    history = sorted((e for e in events if e["event"] in ("closed", "reopened")),
+                     key=lambda e: (timestamp(e["created_at"]), e["id"]))
     info = api(repo, path)
-    require(last and last[-1]["event"] == "closed" and info["state"] == "closed"
-            and info["closed_at"] == last[-1]["created_at"] and "pull_request" not in info,
-            "no verified closure")
-    return last[-1]["id"]
+    require(history and history[-1]["event"] == "closed" and info["state"] == "closed"
+            and info["number"] == issue and "pull_request" not in info
+            and len({e["id"] for e in history}) == len(history), "no verified closure")
+    reopened = next((e for e in reversed(history) if e["event"] == "reopened"), None)
+    start = timestamp(reopened["created_at"] if reopened else info["created_at"])
+    last = history[-1]
+    require(last["id"] > 0 and start <= min(timestamp(info["closed_at"]),
+                                          timestamp(last["created_at"])), "inconsistent cycle")
+    return last["id"]
 
 
 def source(repo, data):
@@ -250,7 +263,7 @@ def publish(repo, data, event, environment):
     require(row and row["body"].replace("\r\n", "\n") == body, "receipt unverified")
 
 
-def cleanup(task, data, args):
+def cleanup(task, data, args, *, approval=None):
     require(data.get("pr") and data.get("issue"), "register PR and issue first")
     repo = repository()
     event = cycle(repo, data["issue"])
@@ -258,9 +271,19 @@ def cleanup(task, data, args):
     if args.apply:
         require(Path.cwd().resolve() == task.root, "apply only from primary checkout")
         require(args.released and args.environment, "confirm release and environment")
+    if approval:
+        require(event == approval["cycle"], "new cycle requires fresh release")
+        require(data.get("environment", args.environment) == args.environment, "environment changed")
+    if args.apply:
         sync()
     sha = source(repo, data)
+    if approval:
+        require(sha == approval["sha"], "PR head changed")
     name, local, remote = branches(task, sha)
+    if approval and remote:
+        branch = api(repo, "branches/" + task.branch)
+        require(branch["protected"] is False and branch["commit"]["sha"] == sha,
+                "protected or changed branch")
     path = checkout(task, data, sha)
     files = clear_files(task, data)
     require(not api(repo, f"pulls?state=open&head={repo.split('/')[0]}:{task.branch}")
@@ -300,6 +323,91 @@ def cleanup(task, data, args):
     print("verified")
 
 
+def inbox():
+    return plain(Path(os.environ["LOCALAPPDATA"]) / "AGF" / "cleanup")
+
+
+def identity(data):
+    return {k: data[k] for k in ("key", "origin", "base", "branch", "path", "managed",
+                                 "files", "issue", "pr")}
+
+
+def enqueue(task, data, args):
+    require(data.get("pr") and data.get("issue"), "register PR and issue first")
+    require(args.released and args.environment and data["state"] == "active",
+            "confirm done, release and environment for an active task")
+    require(Path.cwd().resolve() == task.root, "queue only from primary checkout")
+    repo = repository()
+    event = cycle(repo, data["issue"])
+    sha = source(repo, data)
+    branches(task, sha)
+    clear_files(task, data)
+    owner = int(run("gh", "api", "--hostname", "github.com", "user", "--jq", ".id"))
+    ticket = dict(root=str(task.root), record=identity(data), cycle=event, sha=sha,
+                  owner=owner, environment=args.environment)
+    folder = inbox()
+    folder.mkdir(parents=True, exist_ok=True)
+    name = hashlib.sha256(str(task.record).encode()).hexdigest()
+    dest = plain(folder / (name + ".json"))
+    if dest.exists():
+        require(json.loads(dest.read_text(encoding="utf8")) == ticket, "different pending release")
+    else:
+        write(dest, ticket)
+    print("queued", dest)
+
+
+def retry_one(ticket_path):
+    ticket = json.loads(plain(ticket_path).read_text(encoding="utf8"))
+    root = plain(Path(ticket["root"]))
+    with contextlib.chdir(root):
+        task = Task(ticket["record"]["key"])
+        require(task.root == root, "different primary checkout")
+        with exclusive(task):
+            data = task.read()
+            require(identity(data) == ticket["record"], "resource registration changed")
+            require(data["state"] in ("active", "cleaning", "complete"), "unexpected task state")
+            if data["state"] != "complete":
+                path = checkout(task, data, ticket["sha"])
+                require(not path or not data["managed"], "waiting for host")
+                clear_files(task, data)
+            require(int(run("gh", "api", "--hostname", "github.com", "user",
+                            "--jq", ".id")) == ticket["owner"], "account changed")
+            if data["state"] != "complete":
+                opts = argparse.Namespace(apply=True, released=True, environment=ticket["environment"])
+                cleanup(task, data, opts, approval=ticket)
+            require(task.read()["state"] == "complete", "cleanup incomplete")
+            ticket_path.unlink()
+
+
+def retry():
+    folder = inbox()
+    if not folder.exists():
+        return
+    failed = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            retry_one(path)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+            failed.append(path.stem)
+            print("pending", path.stem, type(error).__name__)
+    require(not failed, f"{len(failed)} cleanup(s) pending")
+
+
+@contextlib.contextmanager
+def exclusive(task):
+    # The OS releases this lock even when Task Scheduler terminates the worker.
+    require(not task.record.with_suffix(".lock").exists(), "legacy lock")
+    with plain(task.record.parent / ".task-mutex").open("a+b") as handle:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
@@ -313,27 +421,31 @@ def main():
     clean.add_argument("--apply", action="store_true")
     clean.add_argument("--released", action="store_true")
     clean.add_argument("--environment", choices=("removed", "not-created", "retained"))
+    clean.add_argument("--queue", action="store_true")
     for command in commands.choices.values():
         command.add_argument("key")
+    commands.add_parser("retry")
     args = parser.parse_args()
+    if args.action == "retry":
+        os.environ.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1", GCM_INTERACTIVE="Never")
+        return retry()
     task = Task(args.key)
     if args.action == "start":
         ensure_ignored(task.root)
-    if args.action == "cleanup" and not args.apply:
+    if args.action == "cleanup" and not (args.apply or args.queue):
         cleanup(task, task.read(), args)
         return
-    lock = task.record.with_suffix(".lock")
-    handle = lock.open("x")
-    try:
-        with handle:
-            if args.action == "start":
-                task.start(args.codex)
-            elif args.action == "cleanup":
-                cleanup(task, task.read(), args)
+    with exclusive(task):
+        if args.action == "start":
+            task.start(args.codex)
+        elif args.action == "cleanup":
+            require(not (args.queue and args.apply), "choose queue or apply")
+            if args.queue:
+                enqueue(task, task.read(), args)
             else:
-                register(task, task.read(), args)
-    finally:
-        lock.unlink()
+                cleanup(task, task.read(), args)
+        else:
+            register(task, task.read(), args)
 
 
 if __name__ == "__main__":
