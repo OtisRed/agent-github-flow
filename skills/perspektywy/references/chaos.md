@@ -21,5 +21,5 @@ Podaj punkt wejścia, dowód użycia ścieżki, jej przebieg i założenie, któ
 ## Lokalne losowanie
 
 Uruchom `node <katalog-skilla>/scripts/sample-entrypoints.mjs --repo <repo> --base <base> --head <head>`.
-Opcjonalnie podaj `--scope <katalog>` względem repozytorium. Do powtórzenia wyniku użyj zapisanych SHA i `--seed <ziarno>`.
+Opcjonalnie podaj `--scope <katalog>` względem repozytorium. Do powtórzenia wyniku użyj zapisanych SHA i `--seed <ziarno>`. Zachowaj też ten sam zakres katalogów. Skrypt porządkuje ścieżki i nazwy modułów według jednostek UTF-16, z rozróżnieniem wielkości liter, niezależnie od języka systemu. Przykładowa kolejność to `Zulu`, `alpha`, `Äpfel`, `Łódź`.
 Wiek wskazuje najstarszą ostatnią zmianę w wylosowanej próbce plików. Przed odczytem w Serenie sprawdź, czy aktywny checkout odpowiada badanemu commitowi albo czy czytane ścieżki mają tę samą treść.
