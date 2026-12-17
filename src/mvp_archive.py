@@ -16,6 +16,11 @@ def archive_candidates(github, now):
     if not isinstance(now, datetime) or now.tzinfo is None:
         raise ValueError("Timezone required")
     cutoff = now.astimezone(timezone.utc) - timedelta(days=14)
+    return [candidate for candidate, closed in done_inventory(github) if _date(closed) <= cutoff]
+
+
+def done_inventory(github):
+    """Return current done cards with closure timestamps, without applying retention."""
     done = github._batch_done_items()
     items = github._project_items()
     result, seen = [], set()
@@ -38,8 +43,7 @@ def archive_candidates(github, now):
         seen.add(number)
         if node not in done or content.get("state") != "closed":
             continue
-        if _date(content.get("closed_at")) <= cutoff:
-            result.append((number, item_id, node))
+        result.append(((number, item_id, node), content.get("closed_at")))
     return result
 
 
