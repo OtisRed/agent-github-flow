@@ -143,7 +143,8 @@ class Task:
         self.temp = plain(self.root / ".tmp" / key)
         self.branch = "codex/" + key
 
-    def start(self, managed):
+    def start(self, managed, owner=None):
+        require(owner or not self.record.with_suffix(".request").exists(), "pending request")
         require(not self.record.exists() and not self.temp.exists(), "task exists")
         sha = sync()
         path = (Path.home() / ".codex" / "worktrees" / self.key / self.root.name
@@ -153,6 +154,8 @@ class Task:
                     origin=origin_id(), managed=managed, files={}, state="creating",
                     created_by="git", attachment="unknown" if managed else "not-applicable",
                     issue=int(self.key.split("-")[0]) if self.key[0].isdigit() else None)
+        if owner:
+            data["reservation"] = dict(owner=owner, state="held")
         write(self.record, data)
         self.temp.mkdir()
         git("worktree", "add", "-b", self.branch, str(path), sha, cwd=self.root)
@@ -167,6 +170,71 @@ class Task:
                 and data["origin"] == origin_id() and data["state"] != "creating",
                 "incomplete task or origin mismatch")
         return data
+
+
+def pilot_root():
+    root = Path(next(trees())["worktree"]).resolve()
+    require(Path.cwd().resolve() == root, "run from primary checkout")
+    require(repository().lower() == "otisred/agent-github-flow", "AGF pilot only")
+    for folder in (".worktrees", ".tmp"):
+        require(plain(root / folder).is_dir() and not git("ls-files", "--", folder),
+                "prepare ignored project directories first")
+        git("check-ignore", folder + "/agf-probe")
+    return root
+
+
+def request(task, owner):
+    require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}", owner), "invalid owner")
+    return dict(key=task.key, owner=owner, root=str(task.root), origin=origin_id())
+
+
+def reserve(task, owner):
+    ticket = plain(task.record.with_suffix(".request"))
+    expected = request(task, owner)
+    if task.record.exists():
+        data = task.read()
+        require(data["state"] == "active" and
+                data.get("reservation") == dict(owner=owner, state="held"), "task unavailable")
+        print(data["path"])
+    elif ticket.exists():
+        require(json.loads(ticket.read_text(encoding="utf8")) == expected, "already reserved")
+    else:
+        write(ticket, expected)
+
+
+def prepare():
+    root = pilot_root()
+    failures = []
+    for ticket in sorted((root / ".worktrees").glob("*.request")):
+        try:
+            task = Task(ticket.stem)
+            with exclusive(task):
+                payload = json.loads(plain(ticket).read_text(encoding="utf8"))
+                owner = payload["owner"]
+                require(payload == request(task, owner), "request mismatch")
+                if task.record.exists():
+                    reserve(task, owner)  # interrupted after activation
+                else:
+                    task.start(False, owner)
+                ticket.unlink()
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+            failures.append(ticket.name)
+            print("pending", ticket.name, error)
+    require(not failures, f"{len(failures)} preparation(s) pending")
+
+
+def release(task, owner):
+    data = task.read()
+    require(data["state"] == "active" and data.get("reservation") ==
+            dict(owner=owner, state="held"), "reservation mismatch")
+    require(not task.record.with_suffix(".request").exists(), "pending request")
+    data["reservation"]["state"] = "released"
+    write(task.record, data)
+
+
+def check_release(data):
+    if "reservation" in data:
+        require(data["reservation"].get("state") == "released", "worktree reserved")
 
 
 def origin_id():
@@ -316,6 +384,7 @@ def publish(repo, data, event, environment):
 
 
 def cleanup(task, data, args, *, approval=None):
+    check_release(data)
     require(data.get("pr") and data.get("issue"), "register PR and issue first")
     repo = repository()
     event = cycle(repo, data["issue"])
@@ -387,6 +456,7 @@ def identity(data):
 
 
 def enqueue(task, data, args):
+    check_release(data)
     require(data.get("pr") and data.get("issue"), "register PR and issue first")
     require(args.released and args.environment and data["state"] == "active",
             "confirm done, release and environment for an active task")
@@ -411,7 +481,7 @@ def enqueue(task, data, args):
 
 
 BLOCKERS = {
-    "waiting for host", "git lock", "unregistered directory", "ambiguous worktree or occupied branch",
+    "worktree reserved", "waiting for host", "git lock", "unregistered directory", "ambiguous worktree or occupied branch",
     "stale git registration", "detached checkout", "current working directory",
     "worktree branch or SHA changed", "dirty or ignored files", "invalid ownership",
     "account changed", "resource registration changed", "new cycle requires fresh release",
@@ -537,8 +607,12 @@ def main():
     clean.add_argument("--released", action="store_true")
     clean.add_argument("--environment", choices=("removed", "not-created", "retained"))
     clean.add_argument("--queue", action="store_true")
+    for action in ("request", "release"):
+        commands.add_parser(action).add_argument("--owner", required=True)
     for command in commands.choices.values():
         command.add_argument("key")
+    commands.add_parser("check-pilot")
+    commands.add_parser("prepare")
     commands.add_parser("retry")
     commands.add_parser("queue-status")
     project = commands.add_parser("project")
@@ -554,12 +628,17 @@ def main():
                               last_retry=json.loads(report.read_text(encoding="utf8"))
                               if report.exists() else None)))
         return
+    if args.action == "check-pilot":
+        pilot_root()
+        return
     if args.action == "project":
         print(json.dumps(project_plan(args.repository, args.apply)))
         return
-    if args.action == "retry":
+    if args.action in ("retry", "prepare"):
         os.environ.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1", GCM_INTERACTIVE="Never")
-        return retry()
+        return retry() if args.action == "retry" else prepare()
+    if args.action in ("request", "release"):
+        pilot_root()
     task = Task(args.key)
     if args.action == "start":
         ensure_ignored(task.root)
@@ -569,6 +648,10 @@ def main():
     with exclusive(task):
         if args.action == "start":
             task.start(args.codex)
+        elif args.action == "request":
+            reserve(task, args.owner)
+        elif args.action == "release":
+            release(task, args.owner)
         elif args.action == "cleanup":
             require(not (args.queue and args.apply), "choose queue or apply")
             if args.queue:
