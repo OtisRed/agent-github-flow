@@ -1,5 +1,6 @@
 """Opt-in polling of trusted branch heads; no webhook payload is executable."""
 import os
+from request_counts import request_scope
 import stat
 import sys
 from pathlib import Path
@@ -57,12 +58,13 @@ def run_deployments(stop, config, private_key, *, transport=request, executor_fa
                     print('FLOW attention: deployment-blocked repo=' + str(key[0]) + ' target=setup', file=sys.stderr, flush=True)
                     previous[key] = 'blocked'
                 continue
-            turn = _DeploymentTurn(project, token, transport, store, executor, scope_options)
-            if not turn.can_continue_after_recovery(unresolved, targets):
-                continue
-            if not turn.reservation_cleared(current, targets):
-                continue
-            turn.run_targets(stop, targets, previous)
+            with request_scope('deployment', project['repository_id']):
+                turn = _DeploymentTurn(project, token, transport, store, executor, scope_options)
+                if not turn.can_continue_after_recovery(unresolved, targets):
+                    continue
+                if not turn.reservation_cleared(current, targets):
+                    continue
+                turn.run_targets(stop, targets, previous)
         stop.wait(60)
 
 
