@@ -45,6 +45,25 @@ class ReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.reader.open_pr_numbers()
 
+    def test_shared_inventory_filters_main_and_drafts_without_second_request(self):
+        from types import SimpleNamespace
+        from dependabot_github import DependabotGitHub
+        from pr_admission_service import _intake_and_list
+        client = SimpleNamespace(repository_id=20, owner="owner", repository="repo")
+        gateway = DependabotGitHub(client, lambda: self.fail("unexpected bot token"))
+        self.reader.dependabot = gateway, None
+        path = "/pulls?state=open&per_page=100&page=1"
+        main = dict(self.pr, number=6, base={"ref": "main", "repo": {"id": 20}})
+        self.rows[path] = [self.pr, dict(self.pr, number=5, draft=True), main]
+        self.assertEqual(_intake_and_list(self.reader, {}), [4])
+        self.assertEqual(len(self.calls), 1)
+        self.rows[path].append(self.pr)
+        with self.assertRaises(ValueError):
+            _intake_and_list(self.reader, {})
+        main["base"]["repo"]["id"] = 21
+        with self.assertRaises(ValueError):
+            _intake_and_list(self.reader, {})
+
     def test_fork_is_not_same_repository(self):
         self.pr["head"]["repo"]["id"] = 99
         self.assertFalse(self.reader.read_snapshot(4)["pr"]["same_repository"])

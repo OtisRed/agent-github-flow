@@ -52,6 +52,32 @@ def build_readers(config, private_key, *, transport=request, store=None, clients
     return readers
 
 
+def _intake_and_list(reader, retry):
+    """Reuse only a validated inventory that predates no intake attempt."""
+    gateway, journal = reader.dependabot
+    if gateway.repository_id != reader.repository_id:
+        raise ValueError("Mismatched intake repository")
+    rows = reader.open_pulls(all_bases=True)
+    for number in gateway.candidates(rows):
+        key = (reader.repository_id, number)
+        if time.monotonic() < retry.get(key, 0):
+            continue
+        try:
+            result = intake_step(gateway, journal, f"{gateway.client.owner}/{gateway.client.repository}",
+                                 reader.repository_id, number)
+        except Exception:
+            result = "failed"
+        if result in ("creation-unconfirmed", "issue-mismatch", "ambiguous", "pr-changed", "failed"):
+            print(f"FLOW attention: dependabot-{result} repo={reader.repository_id} pr={number}",
+                  file=sys.stderr, flush=True)
+            retry[key] = time.monotonic() + 300
+        else:
+            retry.pop(key, None)
+        # One intake per pass. Even an uncertain result invalidates the list.
+        return None
+    return [pr["number"] for pr in rows if not pr["draft"] and pr["base"]["ref"] == "smoke"]
+
+
 class AdmissionWake:
     """Coalesce signed hints. A full repository hint supersedes PR numbers."""
     def __init__(self):
@@ -104,29 +130,11 @@ def run_admission(stop, wake, readers):
                 break
             if rate_limits.app_delay():
                 break
-            dependabot = getattr(reader, "dependabot", None)
-            if dependabot:
-                with request_scope('dependabot', reader.repository_id):
+            inventory = None
+            if getattr(reader, "dependabot", None):
+                with request_scope("dependabot", reader.repository_id):
                     try:
-                        gateway, journal = dependabot
-                        for number in gateway.candidates():
-                            key = (reader.repository_id, number)
-                            if time.monotonic() < dependabot_retry.get(key, 0):
-                                continue
-                            try:
-                                result = intake_step(gateway, journal, f"{gateway.client.owner}/{gateway.client.repository}",
-                                                     reader.repository_id, number)
-                            except Exception:
-                                result = "failed"
-                            if result in ("creation-unconfirmed", "issue-mismatch", "ambiguous", "pr-changed", "failed"):
-                                print(f"FLOW attention: dependabot-{result} repo={reader.repository_id} pr={number}",
-                                      file=sys.stderr, flush=True)
-                                dependabot_retry[key] = time.monotonic() + 300
-                            else:
-                                dependabot_retry.pop(key, None)
-                            # Bound each pass so a backlog of bot PRs does not
-                            # monopolize the existing admission worker.
-                            break
+                        inventory = _intake_and_list(reader, dependabot_retry)
                     except Exception:
                         print("FLOW attention: dependabot-failed", file=sys.stderr, flush=True)
             if rate_limits.app_delay():
@@ -137,7 +145,7 @@ def run_admission(stop, wake, readers):
                     if uncertain and not reported.get((reader.repository_id, "uncertain")):
                         print("FLOW attention: admission-merge-uncertain", file=sys.stderr, flush=True)
                     reported[(reader.repository_id, "uncertain")] = bool(uncertain)
-                    numbers = reader.open_pr_numbers()
+                    numbers = reader.open_pr_numbers() if inventory is None else inventory
                 except Exception:
                     print("FLOW attention: admission-list-failed", file=sys.stderr, flush=True)
                     continue

@@ -19,3 +19,11 @@ ocenę po świeżym odczycie listy. Zdarzenia issue i niejednoznaczne powiązani
 wymagają sprawdzenia całego repozytorium. Utracony webhook może więc oznaczać
 oczekiwanie na kolejny skan. Dla 8 repozytoriów i dwóch botów bez ruchu
 to modelowo 120 zamiast 1800 żądań na godzinę przy pomijalnym czasie rundy.
+
+Po #483 ponowny skan pojedynczej rozliczonej karty closed + done wymaga
+5 odczytów App i 2 Project. Zdarzenie i niepewny zapis zachowują pełną weryfikację.
+Po #486 pusta runda ośmiu projektów wymaga 8 odczytów, modelowo 96 na godzinę
+bez webhooków i przy pomijalnym czasie rundy. Przy włączonym Dependabocie
+wspólny odczyt wszystkich otwartych PR jest przypisany do dependabot.
+Po próbie zmiany PR admission pobiera listę ponownie. Nie współdzielimy
+tokenów zapisów ani danych między rundami.
