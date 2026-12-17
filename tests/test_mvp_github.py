@@ -114,6 +114,39 @@ class GitHubTests(unittest.TestCase):
         self.assertFalse(any("/items?" in path for path in paths))
         self.assertEqual(paths.count("/repos/Owner/Project/issues/7"), 2)
 
+    def test_scan_locator_reads_live_card_without_relisting_three_pages(self):
+        def transport(path, token, *, body=None):
+            if "/items?" in path:
+                page = int(path.split("after=")[1]) if "after=" in path else 1
+                self.transport.calls.append((path, token, body))
+                if page < 3:
+                    return [], f'<https://api.github.com/users/Owner/projectsV2/3/items?after={page+1}>; rel="next"'
+                return [self.transport.item], None
+            return self.transport(path, token, body=body)
+
+        self.github.transport = transport
+        self.github.reconciliation_candidates("2026-11-01T00:00:00Z")
+        hints = self.github.scan_locators.copy()
+        self.assertIn(7, hints)
+        costs = []
+        for locators in ({}, hints):
+            self.github._card_locator = None
+            self.github.scan_locators = locators
+            self.transport.calls.clear()
+            self.transport.status = "review"
+            self.assertEqual(self.github.read(20, 7)["status"], "review")
+            costs.append(len(self.transport.calls))
+        self.assertEqual(costs, [9, 7])
+        self.assertFalse(self.github.scan_locators)
+        self.transport.status = "smoke"
+        self.assertEqual(self.github.read(20, 7)["status"], "smoke")
+
+    def test_scan_hint_for_missing_item_falls_back_to_inventory(self):
+        self.github.scan_locators = {7: ("issue1", 41, "item1", self.transport.item["project_url"])}
+        self.transport.item["id"] = 42
+        self.github.read(20, 7)
+        self.assertTrue(any("/items?" in call[0] for call in self.transport.calls))
+
     def test_stale_locator_restarts_discovery_and_rejects_ambiguity(self):
         self.github.read(20, 7)
         original = self.transport.item

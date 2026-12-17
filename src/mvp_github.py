@@ -130,6 +130,7 @@ class GitHub:
         self.pr_flow_token = pr_flow_token
         self._last = None
         self._card_locator = None
+        self.scan_locators = {}
 
     def read_pr_candidates(self, issue_number):
         if self.pr_flow_token is None:
@@ -350,6 +351,7 @@ class GitHub:
         candidates, card_numbers, card_ids = set(), set(), set()
         items = self._project_items()
         historical = {}
+        locators = {}
         for item in items:
             if (not isinstance(item, dict) or item.get("content_type") not in ("Issue", "PullRequest", "DraftIssue")
                     or "archived_at" not in item):
@@ -370,6 +372,9 @@ class GitHub:
                     card_ids.add(item["node_id"])
                 card_numbers.add(number)
                 candidates.add(number)
+                if (_node(content.get("node_id")) and _id(item.get("id"))
+                        and _node(item.get("node_id")) and isinstance(item.get("project_url"), str)):
+                    locators[number] = (content["node_id"], item["id"], item["node_id"], item["project_url"])
                 if known_issues is not None and number not in known_issues and _node(item.get("node_id")):
                     try:
                         if (content.get("state") == "closed" and _node(content.get("node_id"))
@@ -411,6 +416,8 @@ class GitHub:
             except Exception:
                 done_items = set()  # Keep the original full scan on any uncertainty.
             candidates.difference_update(number for number, item_id in historical.items() if item_id in done_items)
+        # Publish only a complete inventory. Never transfer status or issue data.
+        self.scan_locators = {n: locators[n] for n in candidates if n in locators}
         return sorted(candidates)
 
 
@@ -498,6 +505,9 @@ class GitHub:
     def _find_card(self, issue_number, issue_id):
         # Keep a locator for the last complete read, never a cached card or status.
         locator, self._card_locator = self._card_locator, None
+        hint = self.scan_locators.pop(issue_number, None)
+        if locator is None or locator[0] != issue_id:
+            locator = hint
         if locator is not None and locator[0] == issue_id:
             _, numeric_id, node_id, project_url = locator
             path = f"/users/{self.project_owner}/projectsV2/{self.project_number}/items/{numeric_id}"
