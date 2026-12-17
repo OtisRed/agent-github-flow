@@ -115,6 +115,7 @@ class Workspace(unittest.TestCase):
     def test_isolated(self):
         self.cli("start", "42")
         self.cli("start", "quickfix-two")
+        self.cli("register", "42", "--attachment", "failed", ok=False)
         self.cli("start", "42", ok=False)
         self.cli("start", "../bad", ok=False)
         scratch = self.root / ".tmp/42/example"
@@ -124,6 +125,8 @@ class Workspace(unittest.TestCase):
         self.cli("register", "quickfix-two", "--issue", "77")
         record = json.loads((self.root / ".worktrees/42.json").read_text())
         self.assertEqual(record["pr"], 47)
+        self.assertEqual(record["created_by"], "git")
+        self.assertEqual(record["attachment"], "not-applicable")
         self.assertEqual(record["base"], self.git("rev-parse", "origin/smoke"))
         self.assertTrue((self.root / ".worktrees/42/.git").exists())
         self.assertIn("example", record["files"])
@@ -235,6 +238,81 @@ class Workspace(unittest.TestCase):
         opts = SimpleNamespace(released=True, environment="not-created")
         self.mod.enqueue(self.task, self.task.read(), opts)
         return work
+
+    def test_managed_release_and_diagnostics(self):
+        from unittest.mock import patch
+        from contextlib import redirect_stdout
+        from io import StringIO
+        _, original = self.fixture()
+        m = self.mod
+        home = self.root.parent / "home"
+        path = home / ".codex/worktrees/42/project"
+        path.parent.mkdir(parents=True)
+        self.git("worktree", "move", str(original), str(path))
+        data = self.task.read()
+        data.update(managed=True, path=str(path))
+        # Simulate both a legacy record and its pre-upgrade ticket.
+        del data["created_by"], data["attachment"]
+        m.write(self.task.record, data)
+        m.enqueue(self.task, data, SimpleNamespace(released=True, environment="not-created"))
+        ticket, = m.inbox().glob("*.json")
+        before = ticket.read_bytes()
+
+        def status():
+            stream = StringIO()
+            with patch.object(sys, "argv", ["task.py", "queue-status"]), \
+                    patch.object(m, "use_cleanup_python"), redirect_stdout(stream):
+                m.main()
+            return json.loads(stream.getvalue())
+
+        def blocked(reason):
+            with self.assertRaisesRegex(ValueError, "pending"):
+                m.retry()
+            result = status()
+            self.assertEqual(result["queued"], [ticket.stem])
+            row, = result["last_retry"]["pending"]
+            self.assertEqual((row["key"], row["reason"]), ("42", reason))
+            self.assertEqual(ticket.read_bytes(), before)
+            self.assertTrue(self.git("branch", "--list", "codex/42"))
+            self.assertTrue(self.git("ls-remote", "origin", "refs/heads/codex/42"))
+            self.assertFalse(self.receipts)
+            return row
+
+        with patch.object(Path, "home", return_value=home):
+            self.assertIsNone(status()["last_retry"])
+            row = blocked("waiting for host")
+            self.assertEqual(row["attachment"], "unknown")
+            self.assertEqual(row["created_by"], "unknown")
+            for outcome in ("pending", "attached", "failed", "unknown"):
+                self.cli("register", "42", "--attachment", outcome)
+                row = blocked("waiting for host")
+                self.assertEqual(row["attachment"], outcome)
+                self.assertEqual(row["host_release"], "waiting")
+            self.git("worktree", "lock", str(path))
+            blocked("git lock")
+            self.git("worktree", "unlock", str(path))
+            (path / "local").write_text("keep")
+            blocked("dirty or ignored files")
+            self.assertEqual((path / "local").read_text(), "keep")
+            (path / "local").unlink()
+            self.git("-C", str(path), "switch", "--detach")
+            blocked("detached checkout")
+            self.git("worktree", "remove", str(path))
+            path.mkdir()
+            blocked("unregistered directory")
+            path.rmdir()
+            with patch.object(m, "run", side_effect=ValueError("private secret")):
+                with self.assertRaises(ValueError):
+                    m.retry()
+            self.assertNotIn("private secret", str(status()))
+            m.retry()
+            m.retry()
+            self.assertEqual(status()["queued"], [])
+            self.assertEqual(status()["last_retry"]["pending"], [])
+            self.assertEqual(self.task.read()["host_release"], "absent")
+            self.assertEqual(len(self.receipts), 1)
+            self.assertFalse(self.git("branch", "--list", "codex/42"))
+            self.assertFalse(self.git("ls-remote", "origin", "refs/heads/codex/42"))
 
     def test_release_and_retry(self):
         work = self.queue()
