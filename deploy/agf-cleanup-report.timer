@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily AGF cleanup report
+
+[Timer]
+OnCalendar=*-*-* 06:30:00 Europe/Warsaw
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

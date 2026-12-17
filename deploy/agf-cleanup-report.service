@@ -1,0 +1,17 @@
+[Unit]
+Description=AGF cleanup evidence report
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=agent-flow
+Group=agent-flow
+ExecStart=/usr/bin/python3 -B /opt/agent-github-flow-mvp/cleanup-report/src/cleanup_report.py --publish
+UMask=0077
+TimeoutStartSec=15min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agent-github-flow-mvp
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
