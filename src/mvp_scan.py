@@ -1,5 +1,6 @@
-"""Feed reconciliation into the regular FIFO one candidate at a time."""
+"""Schedule reconciliation alongside live issue events."""
 import queue
+from collections import deque
 import threading
 import time
 from dataclasses import dataclass
@@ -48,11 +49,52 @@ def record_candidates(pending, backlog, *, collection_epoch, current_epoch, repo
         pending.discard(repository_id)
 
 
+class ScanBacklog:
+    """One deque per repository, rotating only after a committed enqueue."""
+    def __init__(self):
+        self.groups = {}
+
+    def __bool__(self):
+        return bool(self.groups)
+
+    def extend(self, candidates):
+        for repo, number in candidates:
+            self.groups.setdefault(repo, deque()).append(number)
+
+    def peek(self):
+        repo = next(iter(self.groups))
+        return repo, self.groups[repo][0]
+
+    def popleft(self):
+        repo = next(iter(self.groups))
+        numbers = self.groups.pop(repo)
+        numbers.popleft()
+        if numbers:
+            self.groups[repo] = numbers
+
+
+class Rotation:
+    def __init__(self):
+        self.streak = 0
+        self.last = [0, 0]
+
+    def scan_due(self):
+        return self.streak >= 3
+
+    def selection(self):
+        return (int(not self.scan_due()), self.last[1], self.last[0])
+
+    def served(self, row):
+        live = row["foreground"]
+        self.last[live] = row["repository_id"]
+        self.streak = self.streak + 1 if live else 0
+
+
 def stage_one(store, backlog):
     if not backlog:
         return False
-    repository_id, issue_number = backlog[0]
-    store.enqueue(repository_id, issue_number)
+    repository_id, issue_number = backlog.peek()
+    store.enqueue(repository_id, issue_number, scan=True)
     backlog.popleft()
     return True
 

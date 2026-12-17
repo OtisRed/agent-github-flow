@@ -18,11 +18,11 @@ from mvp_credentials import AppToken, load_app_private_key, read_private_file
 from archive_promotion import archive_evidence
 from mvp_archive import archive_candidates, archive_one
 from mvp_decision import _date
-from mvp_rate_limits import Credential
+from mvp_rate_limits import Credential, rate_limits
 from mvp_errors import report_read_failure
 from mvp_github import GitHub
 from mvp_http import make_server
-from mvp_scan import (collect_in_background, initial_night, plan_maintenance, plan_work,
+from mvp_scan import (Rotation, ScanBacklog, collect_in_background, initial_night, plan_maintenance, plan_work,
                       record_candidates, stage_one)
 from mvp_store import Store
 from mvp_worker import process_one
@@ -225,6 +225,7 @@ def run(config):
     try:
         store = Store(state)
         store.next_pending()  # fail closed on a missing or incompatible database
+        store.enable_scheduling()
         webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
         project_token = Credential(read_private_file(config['project_token_path']).decode('utf-8').strip(), 'project-pat')
         private_key = load_app_private_key(read_private_file(config["app_key_path"]))
@@ -303,7 +304,9 @@ def run(config):
         zone = ZoneInfo("Europe/Warsaw")
         last_night = initial_night(datetime.now(zone))
         pending_scans = set(clients)  # startup reconciliation
-        scan_backlog = deque()
+        scan_backlog = ScanBacklog()
+        rotation = Rotation()
+        next_report = time.monotonic() + 60
         scan_in_progress = bool(pending_scans)
         scan_reason = "startup"
         scan_epoch = 0
@@ -348,6 +351,15 @@ def run(config):
                     backup_pending = False
                 except Exception:
                     print("FLOW attention: backup-failed", file=sys.stderr, flush=True)
+            if monotonic_now >= next_report:
+                size, age, unknown = store.queue_stats()
+                print(f"FLOW queue: size={size} oldest_known_seconds={age} unknown_age={unknown}", flush=True)
+                next_report = monotonic_now + 60
+            if rate_limits.issue_reads_paused():
+                if maintenance.backup and backup_pending:
+                    next_scan = monotonic_now + 60
+                stop.wait(1)
+                continue
             if maintenance.collect:
                 scan_results = collect_in_background(store, scan_clients, sorted(pending_scans), stop)
                 scan_results_epoch = scan_epoch
@@ -370,7 +382,7 @@ def run(config):
                             pending_scans, scan_backlog, collection_epoch=scan_results_epoch,
                             current_epoch=scan_epoch, repository_id=repository_id, candidates=candidates)
                     print("FLOW scan: collection seconds=" + str(round(elapsed, 1)), file=sys.stderr, flush=True)
-            row = store.next_pending()
+            row = store.next_pending(rotation.selection())
 
             def work_plan():
                 return plan_work(ready_issue=row is not None, scan_backlog=bool(scan_backlog),
@@ -378,10 +390,10 @@ def run(config):
                                  collecting=scan_results is not None)
 
             work = work_plan()
-            if work == "stage":
+            if work == "stage" or (scan_backlog and rotation.scan_due() and row and row["foreground"]):
                 try:
                     stage_one(store, scan_backlog)
-                    row = store.next_pending()
+                    row = store.next_pending(rotation.selection())
                 except Exception:
                     print("FLOW attention: reconciliation-failed", file=sys.stderr, flush=True)
                     stop.wait(1)
@@ -431,6 +443,7 @@ def run(config):
             if row is None:
                 stop.wait(1)
                 continue
+            rotation.served(row)
             project = clients.get(row["repository_id"])
             if project is None:
                 store.block(row["repository_id"], row["issue_number"], row["generation"], "unknown-project")
