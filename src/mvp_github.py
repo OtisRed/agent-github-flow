@@ -6,6 +6,7 @@ The caller provides the tokens and must protect their storage and access.
 """
 import json
 import re
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -130,6 +131,7 @@ class GitHub:
         self.pr_flow_token = pr_flow_token
         self._last = None
         self._card_locator = None
+        self._status_field = None
         self.scan_locators = {}
         self.closed_scan_nodes = set()
 
@@ -427,6 +429,15 @@ class GitHub:
 
 
     def _project_status_field_id(self, field_id):
+        # This client is scoped to one Project. The current GraphQL field
+        # identity must match on every call. Never reuse values or options.
+        key = (self.project_owner, self.project_number, field_id)
+        now = time.monotonic()
+        if self._status_field is not None:
+            previous, numeric, until = self._status_field
+            if previous == key and now < until:
+                return numeric
+        self._status_field = None
         path = f"/users/{self.project_owner}/projectsV2/{self.project_number}/fields"
         fields, link = self.transport(path + "?per_page=100", self.project_token)
         if not isinstance(fields, list) or len(fields) > 100 or link:
@@ -435,6 +446,7 @@ class GitHub:
         if (len(matches) != 1 or matches[0].get("node_id") != field_id
                 or matches[0].get("data_type") != "single_select" or not _id(matches[0].get("id"))):
             raise ValueError("Invalid REST Project field")
+        self._status_field = (key, matches[0]["id"], now + 300)
         return matches[0]["id"]
 
     @staticmethod
