@@ -1,6 +1,7 @@
 """Optional central PR admission worker; disabled unless explicitly configured."""
 
 import sys
+from request_counts import request_scope
 import time
 from pathlib import Path
 
@@ -59,51 +60,53 @@ def run_admission(stop, wake, readers):
                 break
             dependabot = getattr(reader, "dependabot", None)
             if dependabot:
+                with request_scope('dependabot', reader.repository_id):
+                    try:
+                        gateway, journal = dependabot
+                        for number in gateway.candidates():
+                            key = (reader.repository_id, number)
+                            if time.monotonic() < dependabot_retry.get(key, 0):
+                                continue
+                            try:
+                                result = intake_step(gateway, journal, f"{gateway.client.owner}/{gateway.client.repository}",
+                                                     reader.repository_id, number)
+                            except Exception:
+                                result = "failed"
+                            if result in ("creation-unconfirmed", "issue-mismatch", "ambiguous", "pr-changed", "failed"):
+                                print(f"FLOW attention: dependabot-{result} repo={reader.repository_id} pr={number}",
+                                      file=sys.stderr, flush=True)
+                                dependabot_retry[key] = time.monotonic() + 300
+                            else:
+                                dependabot_retry.pop(key, None)
+                            # Bound each pass so a backlog of bot PRs does not
+                            # monopolize the existing admission worker.
+                            break
+                    except Exception:
+                        print("FLOW attention: dependabot-failed", file=sys.stderr, flush=True)
+            with request_scope('admission', reader.repository_id):
                 try:
-                    gateway, journal = dependabot
-                    for number in gateway.candidates():
-                        key = (reader.repository_id, number)
-                        if time.monotonic() < dependabot_retry.get(key, 0):
-                            continue
-                        try:
-                            result = intake_step(gateway, journal, f"{gateway.client.owner}/{gateway.client.repository}",
-                                                 reader.repository_id, number)
-                        except Exception:
-                            result = "failed"
-                        if result in ("creation-unconfirmed", "issue-mismatch", "ambiguous", "pr-changed", "failed"):
-                            print(f"FLOW attention: dependabot-{result} repo={reader.repository_id} pr={number}",
-                                  file=sys.stderr, flush=True)
-                            dependabot_retry[key] = time.monotonic() + 300
-                        else:
-                            dependabot_retry.pop(key, None)
-                        # Bound each pass so a backlog of bot PRs does not
-                        # monopolize the existing admission worker.
-                        break
-                except Exception:
-                    print("FLOW attention: dependabot-failed", file=sys.stderr, flush=True)
-            try:
-                uncertain = reader.reconcile_merges()
-                if uncertain and not reported.get((reader.repository_id, "uncertain")):
-                    print("FLOW attention: admission-merge-uncertain", file=sys.stderr, flush=True)
-                reported[(reader.repository_id, "uncertain")] = bool(uncertain)
-                numbers = reader.open_pr_numbers()
-            except Exception:
-                print("FLOW attention: admission-list-failed", file=sys.stderr, flush=True)
-                continue
-            for number in numbers:
-                if stop.is_set():
-                    break
-                try:
-                    result = admission_step(reader, number, authors)
-                    if result in ("tests-not-green", "sync-verified"):
-                        reader.rerun_blocked_ci(number)
-                    if result in ("protection-unverified", "checks-or-protection-changed"):
-                        print("FLOW attention: admission-" + result, file=sys.stderr, flush=True)
-                except FileExistsError:
-                    if not reported.get((reader.repository_id, "uncertain")):
+                    uncertain = reader.reconcile_merges()
+                    if uncertain and not reported.get((reader.repository_id, "uncertain")):
                         print("FLOW attention: admission-merge-uncertain", file=sys.stderr, flush=True)
-                    reported[(reader.repository_id, "uncertain")] = True
+                    reported[(reader.repository_id, "uncertain")] = bool(uncertain)
+                    numbers = reader.open_pr_numbers()
                 except Exception:
-                    print("FLOW attention: admission-failed", file=sys.stderr, flush=True)
+                    print("FLOW attention: admission-list-failed", file=sys.stderr, flush=True)
+                    continue
+                for number in numbers:
+                    if stop.is_set():
+                        break
+                    try:
+                        result = admission_step(reader, number, authors)
+                        if result in ("tests-not-green", "sync-verified"):
+                            reader.rerun_blocked_ci(number)
+                        if result in ("protection-unverified", "checks-or-protection-changed"):
+                            print("FLOW attention: admission-" + result, file=sys.stderr, flush=True)
+                    except FileExistsError:
+                        if not reported.get((reader.repository_id, "uncertain")):
+                            print("FLOW attention: admission-merge-uncertain", file=sys.stderr, flush=True)
+                        reported[(reader.repository_id, "uncertain")] = True
+                    except Exception:
+                        print("FLOW attention: admission-failed", file=sys.stderr, flush=True)
         wake.wait(20)
         wake.clear()

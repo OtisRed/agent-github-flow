@@ -1,5 +1,6 @@
 """Run one controller process on a private POSIX host; no implicit bootstrap."""
 import argparse
+from request_counts import request_scope, report
 import fcntl
 import json
 import os
@@ -352,6 +353,7 @@ def run(config):
                 except Exception:
                     print("FLOW attention: backup-failed", file=sys.stderr, flush=True)
             if monotonic_now >= next_report:
+                report()
                 size, age, unknown = store.queue_stats()
                 print(f"FLOW queue: size={size} oldest_known_seconds={age} unknown_age={unknown}", flush=True)
                 next_report = monotonic_now + 60
@@ -408,8 +410,9 @@ def run(config):
                     repository_id = min(archive_pending)
                     client = clients[repository_id][0]
                     try:
-                        archive_backlog.extend((repository_id, candidate) for candidate in
-                                               archive_candidates(client, datetime.now(zone)))
+                        with request_scope('archive', repository_id):
+                            archive_backlog.extend((repository_id, candidate) for candidate in
+                                                   archive_candidates(client, datetime.now(zone)))
                         archive_pending.remove(repository_id)
                     except Exception:
                         print("FLOW attention: archive-plan-failed", file=sys.stderr, flush=True)
@@ -425,8 +428,9 @@ def run(config):
                             stop.wait(1)
                             continue
                         try:
-                            outcome = archive_one(clients[repository_id][0], candidate, datetime.now(zone),
-                                                  evidence=archive_gates.get(repository_id))
+                            with request_scope('archive', repository_id):
+                                outcome = archive_one(clients[repository_id][0], candidate, datetime.now(zone),
+                                                      evidence=archive_gates.get(repository_id))
                         finally:
                             os.close(lock)
                         if outcome == "changed":
@@ -451,8 +455,9 @@ def run(config):
             client, enrolled_at, authors, pr_flow = project
             print("FLOW worker: step started", flush=True)
             step_started = time.monotonic()
-            result = process_one(store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
-                                 pr_flow=pr_flow)
+            with request_scope('event' if row['foreground'] else 'background', row['repository_id']):
+                result = process_one(store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
+                                     pr_flow=pr_flow)
             print("FLOW worker: step seconds=" + str(round(time.monotonic() - step_started, 1)), flush=True)
             if result["kind"] in ("read-failed", "blocked", "write-uncertain", "awaiting-card"):
                 # No issue IDs, response bodies, tokens or comment contents.
