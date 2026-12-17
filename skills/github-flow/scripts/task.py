@@ -151,6 +151,7 @@ class Task:
         require(not plain(path).exists(), "destination exists")
         data = dict(key=self.key, branch=self.branch, path=str(path), base=sha,
                     origin=origin_id(), managed=managed, files={}, state="creating",
+                    created_by="git", attachment="unknown" if managed else "not-applicable",
                     issue=int(self.key.split("-")[0]) if self.key[0].isdigit() else None)
         write(self.record, data)
         self.temp.mkdir()
@@ -179,6 +180,9 @@ def register(task, data, args):
         if value is not None:
             require(value > 0 and data.get(field) in (None, value), "invalid or conflicting " + field)
             data[field] = value
+    if args.attachment:
+        require(data["managed"] is True, "attachment requires a Codex location")
+        data["attachment"] = args.attachment
     if args.disposable:
         files = inventory(task.temp)
         for name in args.disposable:
@@ -245,7 +249,18 @@ def branches(task, sha):
     return name, local, remote
 
 
+def binding(data, path):
+    # Observations never grant permission to remove a checkout.
+    if not data["managed"]:
+        return dict(created_by=data.get("created_by", "unknown"), attachment="not-applicable",
+                    host_release="not-applicable")
+    return dict(created_by=data.get("created_by", "unknown"),
+                attachment=data.get("attachment", "unknown"),
+                host_release="waiting" if path else "absent")
+
+
 def checkout(task, data, sha):
+    require(type(data["managed"]) is bool, "invalid ownership")
     path = plain(Path(data["path"]))
     expected = (Path.home() / ".codex" / "worktrees" / task.key / task.root.name
                 if data["managed"] else task.root / ".worktrees" / task.key)
@@ -254,10 +269,16 @@ def checkout(task, data, sha):
                or t.get("branch") == "refs/heads/" + task.branch]
     if not matches and not path.exists():
         return None
-    require(len(matches) == 1 and Path(matches[0]["worktree"]) == path
-            and matches[0].get("branch") == "refs/heads/" + task.branch
-            and matches[0]["HEAD"] == sha and "locked" not in matches[0]
-            and not Path.cwd().resolve().is_relative_to(path), "busy or different worktree")
+    require(matches or not path.exists(), "unregistered directory")
+    require(len(matches) == 1 and Path(matches[0]["worktree"]) == path,
+            "ambiguous worktree or occupied branch")
+    require("locked" not in matches[0], "git lock")
+    require(path.is_dir(), "stale git registration")
+    require("detached" not in matches[0], "detached checkout")
+    require(not Path.cwd().resolve().is_relative_to(path), "current working directory")
+    require(matches[0]["HEAD"] == sha
+            and matches[0].get("branch") == "refs/heads/" + task.branch,
+            "worktree branch or SHA changed")
     require(not git("--no-optional-locks", "status", "--porcelain", "--ignored",
                     "--untracked-files=all", cwd=path), "dirty or ignored files")
     return path
@@ -320,7 +341,8 @@ def cleanup(task, data, args, *, approval=None):
     require(not api(repo, f"pulls?state=open&head={repo.split('/')[0]}:{task.branch}")
             and not api(repo, f"pulls?state=open&base={task.branch}"), "open PR")
     print(json.dumps(dict(cycle=event, sha=sha, worktree=bool(path), managed=data["managed"],
-                          local=bool(local), remote=bool(remote), files=list(files))))
+                          local=bool(local), remote=bool(remote), files=list(files),
+                          **binding(data, path))))
     if not args.apply:
         if path and data["managed"]:
             print("blocked: release in host, then retry")
@@ -332,7 +354,8 @@ def cleanup(task, data, args, *, approval=None):
         require(data.get("environment") == args.environment, "environment changed")
         publish(repo, data, event, args.environment)
         return
-    data.update(state="cleaning", cycle=event, environment=args.environment)
+    data.update(state="cleaning", cycle=event, environment=args.environment,
+                host_release=binding(data, path)["host_release"])
     write(task.record, data)
     if path:
         require(checkout(task, data, sha) == path, "checkout changed")
@@ -387,7 +410,25 @@ def enqueue(task, data, args):
     print("queued", dest)
 
 
-def retry_one(ticket_path):
+BLOCKERS = {
+    "waiting for host", "git lock", "unregistered directory", "ambiguous worktree or occupied branch",
+    "stale git registration", "detached checkout", "current working directory",
+    "worktree branch or SHA changed", "dirty or ignored files", "invalid ownership",
+    "account changed", "resource registration changed", "new cycle requires fresh release",
+    "no verified closure", "protected or changed branch", "branch moved", "open PR",
+    "PR head changed", "release in host, then retry", "path mismatch", "environment changed",
+}
+
+
+def retry_reason(error):
+    # Never include arbitrary exception text, process arguments or credentials.
+    reason = str(error)
+    if type(error) is ValueError and reason in BLOCKERS:
+        return reason
+    return type(error).__name__
+
+
+def retry_one(ticket_path, details=None):
     ticket = json.loads(plain(ticket_path).read_text(encoding="utf8"))
     root = plain(Path(ticket["root"]))
     with contextlib.chdir(root):
@@ -397,8 +438,12 @@ def retry_one(ticket_path):
             data = task.read()
             require(identity(data) == ticket["record"], "resource registration changed")
             require(data["state"] in ("active", "cleaning", "complete"), "unexpected task state")
+            if details is not None:
+                details["key"] = task.key
             if data["state"] != "complete":
                 path = checkout(task, data, ticket["sha"])
+                if details is not None:
+                    details.update(binding(data, path))
                 require(not path or not data["managed"], "waiting for host")
                 clear_files(task, data)
             require(int(run("gh", "api", "--hostname", "github.com", "user",
@@ -416,11 +461,15 @@ def retry():
         return
     failed = []
     for path in sorted(folder.glob("*.json")):
+        details = dict(ticket=path.stem)
         try:
-            retry_one(path)
+            retry_one(path, details)
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
-            failed.append(path.stem)
-            print("pending", path.stem, type(error).__name__)
+            details["reason"] = retry_reason(error)
+            failed.append(details)
+            print("pending", json.dumps(details))
+    report = plain(folder.parent / "cleanup-last-retry.json")
+    write(report, dict(observed_at=datetime.now().astimezone().isoformat(), pending=failed))
     require(not failed, f"{len(failed)} cleanup(s) pending")
 
 
@@ -481,6 +530,7 @@ def main():
     add = commands.add_parser("register")
     add.add_argument("--issue", type=int)
     add.add_argument("--pr", type=int)
+    add.add_argument("--attachment", choices=("unknown", "pending", "attached", "failed"))
     add.add_argument("--disposable", action="append")
     clean = commands.add_parser("cleanup")
     clean.add_argument("--apply", action="store_true")
@@ -490,12 +540,20 @@ def main():
     for command in commands.choices.values():
         command.add_argument("key")
     commands.add_parser("retry")
+    commands.add_parser("queue-status")
     project = commands.add_parser("project")
     project.add_argument("repository")
     project.add_argument("--apply", action="store_true")
     args = parser.parse_args()
-    if os.name == "nt" and (args.action == "retry" or getattr(args, "queue", False)):
+    if os.name == "nt" and (args.action in ("retry", "queue-status") or getattr(args, "queue", False)):
         use_cleanup_python()
+    if args.action == "queue-status":
+        folder = inbox()
+        report = plain(folder.parent / "cleanup-last-retry.json")
+        print(json.dumps(dict(queued=sorted(p.stem for p in folder.glob("*.json")),
+                              last_retry=json.loads(report.read_text(encoding="utf8"))
+                              if report.exists() else None)))
+        return
     if args.action == "project":
         print(json.dumps(project_plan(args.repository, args.apply)))
         return

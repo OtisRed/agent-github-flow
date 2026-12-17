@@ -84,6 +84,30 @@ Jeśli krok jest nierozstrzygnięty, zgłoś `blocked`. Zachowane trwałe środo
 wymaga jawnej decyzji. Nie wklejaj do publicznej karty ścieżek, nazw prywatnych
 plików ani wartości poświadczeń.
 
+## Codex worktree records
+
+After every attachment attempt, record the observed result from the trusted
+skill. Use the same key as start. Record pending while waiting and update it
+after confirmation. Use failed for an explicit rejection (including a full
+attachment list), unknown if the result cannot be established.
+
+```powershell
+python -B $task register 123-fix --attachment attached
+```
+
+- created_by=git records creation by this helper. The managed flag indicates
+  a protected Codex location. It does not prove that the host adopted it.
+  The attachment field records only the last reported outcome for this chat.
+  Older records without these fields are unknown. No outcome grants deletion.
+- Only a missing directory **and** no matching path or branch in the Git
+  worktree registry establish absence. The plan reports host_release as
+  waiting or absent for Codex locations. Cleanup records absence when it
+  proceeds. Detached, locked, dirty, reused and ambiguous paths stay blocked.
+- Never interrupt, switch, archive or unlink a chat to unblock a retry. Do
+  not infer release from elapsed time, process lists or missing attachments.
+  Let the host release its checkout. Leave the approval in place only while
+  it remains valid. Do not edit records or tickets to bypass these checks.
+
 ## Windows retries after release
 
 One scheduled task serves all participating repositories on this Windows account. Run the trusted installed skill from PowerShell. Use a trusted standalone Python 3.12+ outside WindowsApps. If PATH selects the Store launcher, pass the full interpreter path with `-PythonPath` for preview and installation. Preview first, install once after acceptance. Never point a persistent task at a worktree.
@@ -96,7 +120,7 @@ $task = Join-Path $dir 'task.py'
 Get-ScheduledTaskInfo -TaskName 'AGF cleanup'
 ```
 
-On Windows both `cleanup --queue` and `retry` read the registered AGF cleanup action before accessing the inbox. They automatically switch to its interpreter, even when started through Microsoft Store Python. A missing or mismatched task blocks queue access. Check the action and installed path before retrying. Do not copy tickets by hand. Other operations do not require Task Scheduler.
+On Windows `cleanup --queue`, `retry` and `queue-status` read the registered AGF cleanup action before accessing the inbox. They automatically switch to its interpreter, even when started through Microsoft Store Python. A missing or mismatched task blocks queue access. Check the action and installed path before retrying. Do not copy tickets by hand. Other operations do not require Task Scheduler.
 
 The scheduler runs at interactive logon and daily at noon, ignores overlapping starts and does not store a password. It runs only the local retry queue. No repository discovery, background scanning of disks, GitHub card archival or automatic authorization from closed issues.
 
@@ -108,5 +132,11 @@ python -B $task cleanup 123-fix --queue --released --environment not-created
 
 - Confirm permanent end of work and no live consumers before queuing. A Git lock or a remaining managed checkout postpones deletion. Git unlock by the owner or host archival allows the next retry. A chat attachment by itself is not a Git lock. Never reassign a queued checkout or unlock another user's work.
 - The private ticket under `%LOCALAPPDATA%\AGF\cleanup` binds the checkout, registered resources, PR head, closure cycle, account and environment. Do not edit tickets. The retry verifies current Git and GitHub state and leaves blocked entries pending. A branch protection change, new closure cycle or changed files require investigation. A sleeping or logged-out computer may delay processing.
+- Use `python -I -B $task queue-status` to read current ticket IDs and the
+  last retry snapshot (timestamp, ticket ID, task key when verified, reason
+  and available binding details). It does not start cleanup. A null snapshot
+  means no report yet. Compare the ticket IDs before acting on past failures.
+  The local file `%LOCALAPPDATA%/AGF/cleanup-last-retry.json` is a diagnostic
+  snapshot only. It never authorizes or schedules work.
 - Inspect the printed ticket and the task record on failure. Exit code 1 means at least one pending item or an execution error. After checking **all** pending releases, `python -I -B $task retry` runs the same queue once. After a successful receipt the ticket disappears. The local completed record remains for idempotent verification.
 - To withdraw approval, disable the task, wait until no retry is running, verify the exact ticket identity and remove only that ticket. Inspect any partial cleanup before resuming. To uninstall, use `Unregister-ScheduledTask -TaskName 'AGF cleanup'`. This does not undo completed cleanup.
