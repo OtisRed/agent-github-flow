@@ -104,6 +104,28 @@ class GitHubTests(unittest.TestCase):
         for path, token, _ in self.transport.calls:
             self.assertEqual(token, "synthetic-app-token" if path.startswith("/repos/") else "synthetic-project-token")
 
+    def test_status_mapping_is_bounded_and_never_caches_the_value(self):
+        from unittest.mock import patch
+        self.transport.status = None
+        with patch("mvp_github.time.monotonic", return_value=0) as clock:
+            for status in ("done", "review"):
+                self.transport.rest_status = status
+                self.assertEqual(self.github.read(20, 7)["status"], status)
+            def listings():
+                return sum("/fields?" in path for path, _, _ in self.transport.calls)
+            self.assertEqual(listings(), 1)
+            clock.return_value = 300
+            self.assertEqual(self.github._project_status_field_id("field1"), 23)
+            self.assertEqual(listings(), 2)
+            with self.assertRaises(ValueError):
+                self.github._project_status_field_id("replacement")
+            self.assertEqual(listings(), 3)
+            self.assertEqual(self.github._project_status_field_id("field1"), 23)
+            self.assertEqual(listings(), 4)
+            self.github.project_number = 4
+            with self.assertRaisesRegex(AssertionError, "projectsV2/4/fields"):
+                self.github._project_status_field_id("field1")
+
     def test_known_card_skips_project_pagination_but_reads_new_status(self):
         self.github.read(20, 7)
         self.transport.calls.clear()
@@ -317,7 +339,8 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(reads, [
             ("/users/Owner/projectsV2/3/fields?per_page=100", "synthetic-project-token"),
             ("/users/Owner/projectsV2/3/items/41?fields=23", "synthetic-project-token"),
-        ] * 2)
+            ("/users/Owner/projectsV2/3/items/41?fields=23", "synthetic-project-token"),
+        ])
 
     def test_unverified_rest_identity_or_option_leaves_status_unavailable(self):
         self.transport.status = None
