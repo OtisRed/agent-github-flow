@@ -1,0 +1,49 @@
+"""Repository-scoped wakeups with a full safety sweep."""
+import sys
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from pr_admission_service import AdmissionWake, run_admission
+from mvp_intake import _pr_hint
+
+
+class WakeTests(unittest.TestCase):
+    def test_duplicates_and_ambiguous_checks(self):
+        wake = AdmissionWake()
+        for number in (3, 3, 4):
+            wake.notify_pr(1, number)
+        wake.notify_pr(2, None)
+        wake.notify_pr(2, 4)
+        self.assertEqual(wake.take(0), {1: {3, 4}, 2: None})
+        self.assertEqual(wake.take(0), {})
+        check = {"check_run": {"pull_requests": [{"number": 7}]}}
+        self.assertEqual(_pr_hint(check, "check_run"), 7)
+        check["check_run"]["pull_requests"].append({"number": 4})
+        self.assertIsNone(_pr_hint(check, "check_run"))
+
+    def test_start_then_signal_during_work_then_full_recovery(self):
+        stop, wake = threading.Event(), AdmissionWake()
+        clock, visits = [0], []
+        def listing(repo):
+            visits.append(repo)
+            if len(visits) == 1:
+                wake.notify_pr(2, 4)
+            if len(visits) == 5:
+                stop.set()
+            return [3, 4]
+        readers = [(SimpleNamespace(repository_id=i, reconcile_merges=lambda: False,
+                    open_pr_numbers=lambda i=i: listing(i)), frozenset()) for i in (1, 2)]
+        def wait(seconds):
+            if not wake.event.is_set():
+                clock[0] += seconds
+        with patch.object(wake.event, "wait", side_effect=wait), \
+                patch("pr_admission_service.time.monotonic", side_effect=lambda: clock[0]), \
+                patch("pr_admission_service.admission_step", return_value="pending") as step:
+            run_admission(stop, wake, readers)
+        self.assertEqual(visits, [1, 2, 2, 1, 2])
+        self.assertEqual(clock[0], 300)
+        self.assertEqual([c.args[1] for c in step.call_args_list], [3, 4, 3, 4, 4, 3, 4])
