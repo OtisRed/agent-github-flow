@@ -1,6 +1,7 @@
 """Optional central PR admission worker; disabled unless explicitly configured."""
 
 import sys
+import threading
 from request_counts import request_scope
 import time
 from pathlib import Path
@@ -50,12 +51,48 @@ def build_readers(config, private_key, *, transport=request, store=None, clients
     return readers
 
 
+class AdmissionWake:
+    """Coalesce signed hints. A full repository hint supersedes PR numbers."""
+    def __init__(self):
+        self.event = threading.Event()
+        self.pending = {}
+        self.lock = threading.Lock()
+
+    def __call__(self):
+        self.set()
+
+    def set(self):
+        self.event.set()
+
+    def notify_pr(self, repo, number):
+        with self.lock:
+            numbers = self.pending.setdefault(repo, set())
+            if number is None or (numbers is not None and len(numbers) >= 100):
+                self.pending[repo] = None
+            elif numbers is not None:
+                numbers.add(number)
+            self.event.set()
+
+    def take(self, timeout):
+        self.event.wait(timeout)
+        with self.lock:
+            batch, self.pending = self.pending, {}
+            self.event.clear()
+            return batch
+
+
 def run_admission(stop, wake, readers):
     """Rescan open PRs on startup, wakeups and a bounded periodic fallback."""
     reported = {}
     dependabot_retry = {}
+    deadline = 0
     while not stop.is_set():
+        batch = wake.take(max(0, deadline - time.monotonic()))
+        full = time.monotonic() >= deadline
         for reader, authors in readers:
+            if not full and reader.repository_id not in batch:
+                continue
+            targets = None if full else batch[reader.repository_id]
             if stop.is_set():
                 break
             dependabot = getattr(reader, "dependabot", None)
@@ -94,6 +131,8 @@ def run_admission(stop, wake, readers):
                     print("FLOW attention: admission-list-failed", file=sys.stderr, flush=True)
                     continue
                 for number in numbers:
+                    if targets is not None and number not in targets:
+                        continue
                     if stop.is_set():
                         break
                     try:
@@ -108,5 +147,5 @@ def run_admission(stop, wake, readers):
                         reported[(reader.repository_id, "uncertain")] = True
                     except Exception:
                         print("FLOW attention: admission-failed", file=sys.stderr, flush=True)
-        wake.wait(20)
-        wake.clear()
+        if full:
+            deadline = time.monotonic() + 300

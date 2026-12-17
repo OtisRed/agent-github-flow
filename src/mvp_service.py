@@ -33,7 +33,7 @@ from selective_promotion_executor import run_prepared_promotion
 from deployment_schedule import run_deployments
 from deployment_source import deployment_checks, deployment_targets
 from deployment_state import DeploymentState
-from pr_admission_service import build_readers, run_admission
+from pr_admission_service import AdmissionWake, build_readers, run_admission
 from pr_admission_github import normalize_retry_targets
 from webhook_ingress import validate_registry
 
@@ -222,7 +222,7 @@ def run(config):
     deployment_thread = None
     admission_thread = None
     stop = threading.Event()
-    wake_admission = threading.Event()
+    wake_admission = AdmissionWake()
     try:
         store = Store(state)
         store.next_pending()  # fail closed on a missing or incompatible database
@@ -270,7 +270,7 @@ def run(config):
                 quickfix_queue.put(repository_id)
 
         server = make_server(store, webhook_secret, registry, port=config["port"],
-                             wake_admission=wake_admission.set if readers else None,
+                             wake_admission=wake_admission if readers else None,
                              status_repositories=frozenset(clients), quickfix_closed=quickfix_closed)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
