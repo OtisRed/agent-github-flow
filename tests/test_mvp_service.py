@@ -73,7 +73,7 @@ class ServiceTests(unittest.TestCase):
             # Keep this test completely offline: the production service has
             # no test switch, and the synthetic client scans no remote repos.
             script = ("import sys; sys.path.insert(0, " + repr(str(ROOT / "src")) + "); "
-                      "import mvp_service; mvp_service.GitHub.reconciliation_candidates=lambda *a: []; "
+                      "import mvp_service; mvp_service.GitHub.reconciliation_candidates=lambda *a, proofs=None: []; "
                       "mvp_service.main()")
             command = [sys.executable, "-c", script, "run", str(config_path)]
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

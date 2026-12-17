@@ -4,8 +4,10 @@ The App token reads the repository; the user PAT reads and changes the personal
 Project. Each call has a fixed GitHub host, bounded response and no redirects.
 The caller provides the tokens and must protect their storage and access.
 """
+import hashlib
 import json
 import re
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -108,6 +110,23 @@ def _send(req, token, resource):
         raise GitHubRequestError('invalid-data') from None
 
 
+def closed_version(issue, item):
+    """Match the same closed cycle and card across App and Project reads."""
+    if (issue.get("state") != "closed" or not _node(item) or not _node(issue.get("node_id"))
+            or not _id(issue.get("number")) or type(issue.get("comments")) is not int
+            or issue["comments"] < 0 or "pull_request" in issue):
+        return None
+    dates = [issue.get(k) for k in ("created_at", "closed_at", "updated_at")]
+    try:
+        created, closed, updated = map(_date, dates)
+    except (ValueError, TypeError):
+        return None
+    if not created <= closed <= updated:
+        return None
+    identity = [issue["number"], issue["node_id"], item, issue["comments"], *dates]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
 def _node(value):
     return isinstance(value, str) and 0 < len(value) <= 256 and re.fullmatch(r"[^\s\x00-\x1f\x7f]+", value)
 
@@ -130,6 +149,9 @@ class GitHub:
         self.pr_flow_token = pr_flow_token
         self._last = None
         self._card_locator = None
+        self._status_field = None
+        self.scan_locators = {}
+        self.closed_scan_nodes = set()
 
     def read_pr_candidates(self, issue_number):
         if self.pr_flow_token is None:
@@ -332,7 +354,7 @@ class GitHub:
             seen.add(cursor)
         raise ValueError("Batch Project page limit")
 
-    def reconciliation_candidates(self, enrolled_at, known_issues=None):
+    def reconciliation_candidates(self, enrolled_at, known_issues=None, *, proofs=None):
         """Collect existing cards and issues created after enrollment, without writes."""
         boundary = _date(enrolled_at)
         if self.transport is request:
@@ -350,6 +372,9 @@ class GitHub:
         candidates, card_numbers, card_ids = set(), set(), set()
         items = self._project_items()
         historical = {}
+        recent = {}
+        locators = {}
+        closed = set()
         for item in items:
             if (not isinstance(item, dict) or item.get("content_type") not in ("Issue", "PullRequest", "DraftIssue")
                     or "archived_at" not in item):
@@ -370,6 +395,13 @@ class GitHub:
                     card_ids.add(item["node_id"])
                 card_numbers.add(number)
                 candidates.add(number)
+                if (_node(content.get("node_id")) and _id(item.get("id"))
+                        and _node(item.get("node_id")) and isinstance(item.get("project_url"), str)):
+                    locators[number] = (content["node_id"], item["id"], item["node_id"], item["project_url"])
+                    if content.get("state") == "closed":
+                        closed.add(content["node_id"])
+                if proofs and proofs.get(number) and closed_version(content, item.get("node_id")) == proofs[number]:
+                    recent[number] = item["node_id"]
                 if known_issues is not None and number not in known_issues and _node(item.get("node_id")):
                     try:
                         if (content.get("state") == "closed" and _node(content.get("node_id"))
@@ -389,6 +421,18 @@ class GitHub:
                 raise ValueError("Invalid issue listing")
             if _date(issue.get("created_at")) >= boundary:
                 candidates.add(issue["number"])
+        # A stale Project alone cannot suppress a lost event. Require the
+        # independent repository listing and a fresh batch status as well.
+        if recent:
+            matches = {}
+            for issue in issues:
+                if "pull_request" in issue:
+                    continue
+                number = issue["number"]
+                if number in recent:
+                    matches[number] = (number not in matches and
+                                       closed_version(issue, recent[number]) == proofs[number])
+            recent = {n: item for n, item in recent.items() if matches.get(n)}
         # Also recover previously opened archived issues, including those last
         # updated before enrollment. Do not enqueue unrelated missing cards.
         open_issues = self._rest_pages(repo_path + "/issues", token, params={"state": "open"})
@@ -405,16 +449,30 @@ class GitHub:
                     raise ValueError("Issue identity unavailable")
                 if self._archived_item(number, issue["node_id"]) is not None:
                     candidates.add(number)
+            recent.pop(number, None)
+        historical.update(recent)
         if historical:
             try:
                 done_items = self._batch_done_items()
             except Exception:
                 done_items = set()  # Keep the original full scan on any uncertainty.
             candidates.difference_update(number for number, item_id in historical.items() if item_id in done_items)
+        # Publish only a complete inventory. Never transfer status or issue data.
+        self.scan_locators = {n: locators[n] for n in candidates if n in locators}
+        self.closed_scan_nodes = closed
         return sorted(candidates)
 
 
     def _project_status_field_id(self, field_id):
+        # This client is scoped to one Project. The current GraphQL field
+        # identity must match on every call. Never reuse values or options.
+        key = (self.project_owner, self.project_number, field_id)
+        now = time.monotonic()
+        if self._status_field is not None:
+            previous, numeric, until = self._status_field
+            if previous == key and now < until:
+                return numeric
+        self._status_field = None
         path = f"/users/{self.project_owner}/projectsV2/{self.project_number}/fields"
         fields, link = self.transport(path + "?per_page=100", self.project_token)
         if not isinstance(fields, list) or len(fields) > 100 or link:
@@ -423,6 +481,7 @@ class GitHub:
         if (len(matches) != 1 or matches[0].get("node_id") != field_id
                 or matches[0].get("data_type") != "single_select" or not _id(matches[0].get("id"))):
             raise ValueError("Invalid REST Project field")
+        self._status_field = (key, matches[0]["id"], now + 300)
         return matches[0]["id"]
 
     @staticmethod
@@ -498,6 +557,9 @@ class GitHub:
     def _find_card(self, issue_number, issue_id):
         # Keep a locator for the last complete read, never a cached card or status.
         locator, self._card_locator = self._card_locator, None
+        hint = self.scan_locators.pop(issue_number, None)
+        if locator is None or locator[0] != issue_id:
+            locator = hint
         if locator is not None and locator[0] == issue_id:
             _, numeric_id, node_id, project_url = locator
             path = f"/users/{self.project_owner}/projectsV2/{self.project_number}/items/{numeric_id}"
@@ -540,7 +602,26 @@ class GitHub:
                 matches.append(archived)
         return matches[0] if matches else None
 
+    def read_background(self, repository_id, issue_number):
+        """A fresh REST card can supply the opening header for a closed issue."""
+        hint = self.scan_locators.get(issue_number)
+        if repository_id == self.repository_id and hint and hint[0] in self.closed_scan_nodes:
+            if self.transport is request:
+                rate_limits.check(self.project_token, "core")
+                rate_limits.check(self.project_token, "graphql")
+            card = self._find_card(issue_number, hint[0])
+            content = (card or {}).get("content") or {}
+            if (content.get("state") == "closed" and content.get("node_id") == hint[0]
+                    and card.get("archived_at") is None and card.get("node_id") == hint[2]
+                    and content.get("created_at") and content.get("updated_at")
+                    and content.get("closed_at") and "pull_request" not in content):
+                return self._read_snapshot(repository_id, issue_number, card)
+        return self.read(repository_id, issue_number)
+
     def read(self, repository_id, issue_number):
+        return self._read_snapshot(repository_id, issue_number, None)
+
+    def _read_snapshot(self, repository_id, issue_number, opening_card):
         self._last = None
         if repository_id != self.repository_id or type(issue_number) is not int or issue_number <= 0:
             raise ValueError("Unknown issue")
@@ -557,7 +638,7 @@ class GitHub:
                 or repo["full_name"].casefold() != f"{self.owner}/{self.repository}".casefold()):
             raise ValueError("Repository identity changed")
         path = f"/repos/{self.owner}/{self.repository}/issues/{issue_number}"
-        issue, _ = self.transport(path, token)
+        issue = opening_card["content"] if opening_card else self.transport(path, token)[0]
         if (not isinstance(issue, dict) or issue.get("number") != issue_number or not _node(issue.get("node_id"))
                 or issue.get("state") not in ("open", "closed") or "pull_request" in issue):
             raise ValueError("Invalid issue")
@@ -576,7 +657,7 @@ class GitHub:
         if any(not isinstance(item["created_at"], str) or type(item["id"]) is not int for item in reopens):
             raise ValueError("Invalid reopen event")
         reopens.sort(key=lambda item: (item["created_at"], item["id"]))
-        card = self._find_card(issue_number, issue["node_id"])
+        card = opening_card or self._find_card(issue_number, issue["node_id"])
         variables = {"owner": self.project_owner, "number": self.project_number}
         if card is None:
             data = self._graphql(PROJECT_ID_QUERY, variables)
@@ -593,6 +674,10 @@ class GitHub:
         # Re-read the issue header after collecting the snapshot. The worker also reads
         # the complete snapshot twice before it attempts a status change.
         again, _ = self.transport(path, token)
+        if opening_card and (again.get("closed_at") != issue["closed_at"]
+                             or again.get("number") != issue_number or "pull_request" in again
+                             or any(issue.get(k) != again.get(k) for k in ("node_id", "state", "created_at", "updated_at"))):
+            return self.read(repository_id, issue_number)
         if any(issue.get(key) != again.get(key) for key in ("node_id", "state", "created_at", "updated_at")):
             raise ValueError("Issue changed during read")
         numeric_id = card.get("id")
@@ -605,7 +690,8 @@ class GitHub:
         return {"complete": True, "state": issue["state"].upper(), "status": status,
                 "created_at": issue.get("created_at"), "updated_at": issue.get("updated_at"),
                 "comments": records, "latest_reopen": reopens[-1] if reopens else None,
-                "project_id": project_id, "item_id": item_id, "archived_card": archived}
+                "project_id": project_id, "item_id": item_id, "archived_card": archived,
+                "scan_version": closed_version(again, item_id) if status == "done" and not archived else None}
 
     def unarchive(self, repository_id, issue_number):
         last = self._last

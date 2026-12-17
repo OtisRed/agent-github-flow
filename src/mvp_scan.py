@@ -56,6 +56,9 @@ class ScanBacklog:
     def __init__(self):
         self.groups = {}
 
+    def pending_count(self):
+        return sum(len(numbers) for numbers in self.groups.values())
+
     def __bool__(self):
         return bool(self.groups)
 
@@ -73,6 +76,14 @@ class ScanBacklog:
         numbers.popleft()
         if numbers:
             self.groups[repo] = numbers
+
+
+def queue_report(stats, backlog, pending, collecting):
+    """Report separate stages. A live event can concern an unstaged scan item."""
+    size, age, unknown = stats
+    return (f"FLOW queue: size={size} oldest_known_seconds={age} unknown_age={unknown} "
+            f"scan_waiting={backlog.pending_count()} scan_projects_pending={len(pending)} "
+            f"scan_collecting={int(collecting)}")
 
 
 class Rotation:
@@ -101,7 +112,7 @@ def stage_one(store, backlog):
     return True
 
 
-def collect_in_background(store, clients, repository_ids, stop):
+def collect_in_background(store, clients, repository_ids, stop, *, startup=False):
     """Collect candidates read-only without holding up the sole issue worker."""
     results = queue.SimpleQueue()
 
@@ -115,11 +126,14 @@ def collect_in_background(store, clients, repository_ids, stop):
                 try:
                     known = store.known_issue_numbers(repository_id)
                     with request_scope('scan', repository_id):
-                        candidates = client.reconciliation_candidates(enrolled_at, known)
+                        options = {"proofs": store.startup_proofs(repository_id)} if startup else {}
+                        candidates = client.reconciliation_candidates(enrolled_at, known, **options)
                 except Exception:
                     results.put((repository_id, None, time.monotonic() - started))
                 else:
-                    results.put((repository_id, candidates, time.monotonic() - started))
+                    results.put((repository_id, candidates, time.monotonic() - started,
+                                 dict(getattr(client, "scan_locators", {})),
+                                 set(getattr(client, "closed_scan_nodes", set()))))
         finally:
             results.put(None)
 

@@ -104,6 +104,28 @@ class GitHubTests(unittest.TestCase):
         for path, token, _ in self.transport.calls:
             self.assertEqual(token, "synthetic-app-token" if path.startswith("/repos/") else "synthetic-project-token")
 
+    def test_status_mapping_is_bounded_and_never_caches_the_value(self):
+        from unittest.mock import patch
+        self.transport.status = None
+        with patch("mvp_github.time.monotonic", return_value=0) as clock:
+            for status in ("done", "review"):
+                self.transport.rest_status = status
+                self.assertEqual(self.github.read(20, 7)["status"], status)
+            def listings():
+                return sum("/fields?" in path for path, _, _ in self.transport.calls)
+            self.assertEqual(listings(), 1)
+            clock.return_value = 300
+            self.assertEqual(self.github._project_status_field_id("field1"), 23)
+            self.assertEqual(listings(), 2)
+            with self.assertRaises(ValueError):
+                self.github._project_status_field_id("replacement")
+            self.assertEqual(listings(), 3)
+            self.assertEqual(self.github._project_status_field_id("field1"), 23)
+            self.assertEqual(listings(), 4)
+            self.github.project_number = 4
+            with self.assertRaisesRegex(AssertionError, "projectsV2/4/fields"):
+                self.github._project_status_field_id("field1")
+
     def test_known_card_skips_project_pagination_but_reads_new_status(self):
         self.github.read(20, 7)
         self.transport.calls.clear()
@@ -113,6 +135,63 @@ class GitHubTests(unittest.TestCase):
         self.assertIn("/users/Owner/projectsV2/3/items/41", paths)
         self.assertFalse(any("/items?" in path for path in paths))
         self.assertEqual(paths.count("/repos/Owner/Project/issues/7"), 2)
+
+    def test_closed_background_keeps_history_and_rechecks_issue(self):
+        content = self.transport.item["content"]
+        content.update(state="closed", created_at="2026-11-02T00:00:00Z",
+                       updated_at="2026-11-03T00:00:00Z", closed_at="2026-11-03T00:00:00Z")
+        self.transport.status = "done"
+        def transport(path, token, *, body=None):
+            data, link = self.transport(path, token, body=body)
+            if path.endswith("/issues/7"):
+                data = dict(content)
+            return data, link
+        self.github.transport = transport
+        self.github.closed_scan_nodes = {"issue1"}
+        expected = self.github.read(20, 7)
+        self.assertEqual(len(self.transport.calls), 7)
+        self.github.scan_locators = {7: ("issue1", 41, "item1", self.transport.item["project_url"])}
+        self.transport.calls.clear()
+        self.assertEqual(self.github.read_background(20, 7), expected)
+        self.assertEqual(len(self.transport.calls), 6)
+        for endpoint in ("/comments?", "/events?"):
+            self.assertTrue(any(endpoint in call[0] for call in self.transport.calls))
+        self.github.transport = self.transport  # App now sees an open issue.
+        self.github.scan_locators = {7: ("issue1", 41, "item1", self.transport.item["project_url"])}
+        self.assertEqual(self.github.read_background(20, 7)["state"], "OPEN")
+
+    def test_scan_locator_reads_live_card_without_relisting_three_pages(self):
+        def transport(path, token, *, body=None):
+            if "/items?" in path:
+                page = int(path.split("after=")[1]) if "after=" in path else 1
+                self.transport.calls.append((path, token, body))
+                if page < 3:
+                    return [], f'<https://api.github.com/users/Owner/projectsV2/3/items?after={page+1}>; rel="next"'
+                return [self.transport.item], None
+            return self.transport(path, token, body=body)
+
+        self.github.transport = transport
+        self.github.reconciliation_candidates("2026-11-01T00:00:00Z")
+        hints = self.github.scan_locators.copy()
+        self.assertIn(7, hints)
+        costs = []
+        for locators in ({}, hints):
+            self.github._card_locator = None
+            self.github.scan_locators = locators
+            self.transport.calls.clear()
+            self.transport.status = "review"
+            self.assertEqual(self.github.read(20, 7)["status"], "review")
+            costs.append(len(self.transport.calls))
+        self.assertEqual(costs, [9, 7])
+        self.assertFalse(self.github.scan_locators)
+        self.transport.status = "smoke"
+        self.assertEqual(self.github.read(20, 7)["status"], "smoke")
+
+    def test_scan_hint_for_missing_item_falls_back_to_inventory(self):
+        self.github.scan_locators = {7: ("issue1", 41, "item1", self.transport.item["project_url"])}
+        self.transport.item["id"] = 42
+        self.github.read(20, 7)
+        self.assertTrue(any("/items?" in call[0] for call in self.transport.calls))
 
     def test_stale_locator_restarts_discovery_and_rejects_ambiguity(self):
         self.github.read(20, 7)
@@ -260,7 +339,8 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(reads, [
             ("/users/Owner/projectsV2/3/fields?per_page=100", "synthetic-project-token"),
             ("/users/Owner/projectsV2/3/items/41?fields=23", "synthetic-project-token"),
-        ] * 2)
+            ("/users/Owner/projectsV2/3/items/41?fields=23", "synthetic-project-token"),
+        ])
 
     def test_unverified_rest_identity_or_option_leaves_status_unavailable(self):
         self.transport.status = None
@@ -367,6 +447,77 @@ class GitHubTests(unittest.TestCase):
         self.transport.batch = {"data": {"user": {"projectV2": {"id": "project1", "statusField": field,
             "items": {"nodes": [node], "pageInfo": {"hasNextPage": False, "endCursor": "cursor1"}}}}}}
         return node
+
+    def test_full_worker_pass_then_restart_reduces_calls_without_skipping_nightly(self):
+        import tempfile
+        from mvp_store import Store
+        from mvp_worker import process_one
+        self._historical_done()
+        self.transport.status = "done"
+        content = self.transport.item["content"]
+        content["comments"] = 0
+        def transport(path, token, *, body=None):
+            data, link = self.transport(path, token, body=body)
+            if path.endswith("/issues/7"):
+                data = dict(content)
+            if "/issues?" in path and "state=open" not in path:
+                data = [dict(content)]
+            return data, link
+        self.github.transport = transport
+        boundary = "2026-09-01T00:00:00Z"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "flow.sqlite"
+            store = Store(path)
+            store.initialize()
+            store.enable_scheduling()
+            store.enqueue(20, 7)
+            store.complete(20, 7, 1)
+            self.transport.calls.clear()
+            self.assertEqual(self.github.reconciliation_candidates(boundary, {7}), [7])
+            store.enqueue(20, 7, scan=True)
+            from mvp_scan import Rotation
+            row = store.next_pending(Rotation().selection())
+            self.assertEqual(row["foreground"], 0)
+            result = process_one(store, self.github, enrolled_at=boundary, trusted_authors=frozenset({1}), row=row)
+            self.assertEqual(result["kind"], "completed")
+            self.assertEqual(len(self.transport.calls), 10)
+            fresh = Store(path)
+            fresh.enable_scheduling()
+            self.transport.calls.clear()
+            proofs = fresh.startup_proofs(20)
+            self.assertEqual(self.github.reconciliation_candidates(boundary, {7}, proofs=proofs), [])
+            self.assertEqual(len(self.transport.calls), 5)
+            self.assertEqual(self.github.reconciliation_candidates(boundary, {7}), [7])
+
+    def test_restart_needs_matching_issue_cycle_card_and_fresh_done(self):
+        from mvp_github import closed_version
+        node = self._historical_done()
+        content = self.transport.item["content"]
+        content["comments"] = 0
+        live = dict(content)
+        opened = []
+        def transport(path, token, *, body=None):
+            if "/issues?" in path:
+                return (opened if "state=open" in path else [live]), None
+            return self.transport(path, token, body=body)
+        self.github.transport = transport
+        proofs = {7: closed_version(content, "item1")}
+        def scan(**options):
+            return self.github.reconciliation_candidates("2026-09-01T00:00:00Z", {7}, **options)
+        self.assertEqual(scan(), [7])  # nightly
+        self.assertEqual(scan(proofs=proofs), [])
+        for field, value in (("comments", 1), ("closed_at", None), ("state", "open"),
+                             ("node_id", "other"), ("updated_at", "2026-11-02T00:00:00Z")):
+            live[field] = value
+            self.assertEqual(scan(proofs=proofs), [7], field)
+            live.update(content)
+        opened.append(dict(live, state="open"))
+        self.assertEqual(scan(proofs=proofs), [7])
+        opened.clear()
+        node["status"].update(name="review", optionId="option-review")
+        self.assertEqual(scan(proofs=proofs), [7])
+        self.transport.batch = None
+        self.assertEqual(scan(proofs=proofs), [7])
 
     def test_batch_skips_only_historical_done_without_checkpoint(self):
         self._historical_done()
