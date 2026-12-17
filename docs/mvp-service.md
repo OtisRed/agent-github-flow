@@ -54,6 +54,14 @@ Po próbie odczytowej włącz `archive_require_evidence: true` tylko przy zweryf
 
 Po przejściu repozytorium z promocji prefiksowej na wybiórczą można ustawić `archive_legacy_prefix_tip` na pełny SHA `main` sprzed pierwszej promocji wybiórczej. Kontroler sprawdzi, czy wskazany commit nadal jest w historii `main` i czy zawiera wszystkie powiązane scalenia z bieżącego cyklu issue. Z historycznej ścieżki skorzysta wyłącznie, gdy rejestr nie zawiera wpisu dla tego cyklu. Istniejący wpis nadal podlega pełnej weryfikacji squasha.
 
+Dla pojedynczej historycznej promocji przez merge po tej granicy można dodać w konfiguracji danego projektu wpis z numerem issue, identyfikatorem zdarzenia zamknięcia, źródłowym PR, PR do `main` i pełnym SHA scalenia. Przykład dla AGF #269
+
+```json
+{"archive_historical_merges":[{"issue":269,"cycle":37368626532,"source_pr":270,"promotion_pr":271,"merge":"2f3361343f14a3c08c9b0fcd49f29efb3fc16082"}]}
+```
+
+W trybie wybiórczym kontroler użyje wpisu tylko przy braku zapisu w rejestrze dla tego cyklu. Sprawdza jeden PR źródłowy na `smoke`, scalenie po zamknięciu w tym samym repozytorium i obecność scalenia w historii `main`. Scalenie i pośredni commit muszą mieć tę samą bazę jako pierwszego rodzica. Drugim rodzicem scalenia musi być pośredni commit, a jego drugim rodzicem scalenie źródłowe. Wszystkie trzy drzewa muszą być identyczne. Nadal obowiązują potwierdzenie sprzątania i reguła komentarza promocji. Przed archiwizacją sprawdź wynik bez zapisu. Ponowne otwarcie i zamknięcie wymaga nowego dowodu.
+
 Ręczny zapis i nocny skan współdzielą blokadę pojedynczej operacji archiwizacji. W razie niepewnej odpowiedzi sprawdź aktualny stan karty przed ponownym wywołaniem. Ponowne otwarcie issue wymaga dowodów z nowego cyklu po kolejnym zamknięciu.
 
 Po ustawieniu `promotion_notice_since` dla wybiórczej promocji archiwizacja wymaga też dokładnego komentarza App dla cyklu i squasha, jeśli PR promocyjny został scalony w chwili aktywacji lub później. Starsze promocje, historyczny prefiks i sprawy bez zmian kodu przechodzą według swoich dotychczasowych dowodów.

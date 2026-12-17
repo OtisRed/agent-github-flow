@@ -16,7 +16,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from mvp_credentials import AppToken, load_app_private_key, read_private_file
-from archive_promotion import archive_evidence
+from archive_promotion import archive_evidence, historical_merges
 from mvp_archive import ArchiveProgress, archive_candidates, archive_one
 from mvp_decision import _date
 from mvp_rate_limits import Credential, rate_limits
@@ -89,6 +89,7 @@ def validate_config(config):
                 raise ValueError("Promotion notice requires an App bot identity")
         if "archive_require_evidence" in project and type(project["archive_require_evidence"]) is not bool:
             raise ValueError("Invalid archive evidence setting")
+        historical_merges(project)
         if "archive_legacy_prefix_tip" in project:
             tip = project["archive_legacy_prefix_tip"]
             if not isinstance(tip, str) or not SHA.fullmatch(tip):
