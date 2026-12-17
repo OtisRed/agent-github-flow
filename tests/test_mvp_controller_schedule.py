@@ -118,7 +118,7 @@ class NightlyControllerTests(unittest.TestCase):
             actions.append((tick, "plan archive"))
             return [(19,)]
 
-        def archive_one(_client, candidate, _now, *, evidence):
+        def archive_one(_client, candidate, _now, *, evidence, progress):
             self.assertEqual(candidate, (19,))
             actions.append((tick, "archive"))
             return "changed"
