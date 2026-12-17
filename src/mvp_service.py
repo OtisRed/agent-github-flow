@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from mvp_credentials import AppToken, load_app_private_key, read_private_file
 from archive_promotion import archive_evidence
-from mvp_archive import archive_candidates, archive_one
+from mvp_archive import ArchiveProgress, archive_candidates, archive_one
 from mvp_decision import _date
 from mvp_rate_limits import Credential, rate_limits
 from mvp_errors import report_read_failure
@@ -409,17 +409,24 @@ def run(config):
                 if archive_pending and not archive_backlog:
                     repository_id = min(archive_pending)
                     client = clients[repository_id][0]
+                    progress = ArchiveProgress()
+                    progress.stage = "plan"
                     try:
                         with request_scope('archive', repository_id):
                             archive_backlog.extend((repository_id, candidate) for candidate in
                                                    archive_candidates(client, datetime.now(zone)))
                         archive_pending.remove(repository_id)
-                    except Exception:
-                        print("FLOW attention: archive-plan-failed", file=sys.stderr, flush=True)
+                    except Exception as exc:
+                        kind, message = progress.failure(exc)
+                        if kind == "deferred":
+                            print("FLOW archive: " + message, flush=True)
+                            continue
+                        print("FLOW attention: " + message, file=sys.stderr, flush=True)
                         archive_failed = True
                         archive_pending.remove(repository_id)  # retry on the next night
                 if archive_backlog:
                     repository_id, candidate = archive_backlog.popleft()
+                    progress = ArchiveProgress()
                     try:
                         try:
                             lock = _lock(str(state) + ".archive.lock")
@@ -430,16 +437,25 @@ def run(config):
                         try:
                             with request_scope('archive', repository_id):
                                 outcome = archive_one(clients[repository_id][0], candidate, datetime.now(zone),
-                                                      evidence=archive_gates.get(repository_id))
+                                                      evidence=archive_gates.get(repository_id), progress=progress)
                         finally:
                             os.close(lock)
                         if outcome == "changed":
                             store.enqueue_now(repository_id, candidate[0])
                         elif outcome == "evidence-unavailable":
+                            if rate_limits.issue_reads_paused():
+                                archive_backlog.appendleft((repository_id, candidate))
+                                print("FLOW archive: archive-deferred stage=evidence", flush=True)
+                                continue
                             print("FLOW attention: archive-evidence-unavailable", file=sys.stderr, flush=True)
                             archive_failed = True
-                    except Exception:
-                        print("FLOW attention: archive-write-unconfirmed", file=sys.stderr, flush=True)
+                    except Exception as exc:
+                        kind, message = progress.failure(exc)
+                        if kind == "deferred":
+                            archive_backlog.appendleft((repository_id, candidate))
+                            print("FLOW archive: " + message, flush=True)
+                            continue
+                        print("FLOW attention: " + message, file=sys.stderr, flush=True)
                         archive_failed = True
                 if archive_in_progress and not archive_pending and not archive_backlog:
                     print("FLOW archive: nightly " + ("failed" if archive_failed else "complete"), flush=True)

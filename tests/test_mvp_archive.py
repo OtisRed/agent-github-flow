@@ -1,4 +1,5 @@
 import copy
+from unittest.mock import patch
 import sys
 import unittest
 from datetime import datetime, timezone
@@ -6,13 +7,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_archive import ARCHIVE_MUTATION, archive_candidates, archive_one
-from mvp_github import PROJECT_QUERY, UNARCHIVE_MUTATION
+from mvp_archive import ArchiveProgress
+from mvp_errors import GitHubRequestError
+from mvp_decision import STATUSES
+from mvp_github import GitHub, PROJECT_QUERY, UNARCHIVE_MUTATION
 
 
 NOW = datetime(2026, 11, 15, tzinfo=timezone.utc)
 
 
 class FakeGitHub:
+    _read_project_card = GitHub._read_project_card
+    _rest_status = staticmethod(GitHub._rest_status)
+
+    def _project_status_field_id(self, field):
+        return 23
     owner = "Owner"
     repository = "Project"
     project_owner = "Owner"
@@ -20,7 +29,7 @@ class FakeGitHub:
     project_token = "pat"
 
     def __init__(self):
-        self.item = {"id": 1, "node_id": "item1", "content_type": "Issue", "archived_at": None,
+        self.item = {"id": 1, "project_url": "project", "node_id": "item1", "content_type": "Issue", "archived_at": None,
                      "content": {"node_id": "issue1", "number": 7,
                                  "repository_url": "https://api.github.com/repos/Owner/Project",
                                  "state": "closed", "closed_at": "2026-11-01T00:00:00Z"}}
@@ -50,9 +59,9 @@ class FakeGitHub:
     def _graphql(self, query, variables):
         if query == PROJECT_QUERY:
             field = {"id": "field", "name": "Status", "dataType": "SINGLE_SELECT",
-                     "options": [{"name": "done", "id": "d"}, {"name": "smoke", "id": "s"}]}
-            value = {"name": self.status, "optionId": "d" if self.status == "done" else "s",
-                     "field": {"id": "field"}}
+                     "options": [{"name": name, "id": name} for name in sorted(STATUSES)]}
+            value = None if self.status is None else {"name": self.status, "optionId": self.status,
+                                                      "field": {"id": "field"}}
             return {"user": {"projectV2": {"id": "project1"}}, "node": {"id": "item1",
                     "isArchived": self.item["archived_at"] is not None,
                     "project": {"id": "project1", "statusField": field}, "status": value}}
@@ -75,6 +84,46 @@ class ArchiveTests(unittest.TestCase):
     def setUp(self):
         self.github = FakeGitHub()
         self.candidate = (7, 1, "item1")
+
+    def test_missing_graphql_status_needs_matching_rest_identity(self):
+        self.github.status = None
+        original = self.github.transport
+        def transport(path, token, **kwargs):
+            if path.endswith("?fields=23"):
+                self.assertEqual(token, "pat")
+                return dict(self.github.item, node_id=node, fields=[{
+                    "id": 23, "name": "Status", "data_type": "single_select",
+                    "value": {"name": {"raw": "done"}, "id": "done"}}]), None
+            return original(path, token, **kwargs)
+        self.github.transport = transport
+        node = "item1"
+        self.assertEqual(archive_one(self.github, self.candidate, NOW, dry_run=True), "eligible")
+        node = "swapped"
+        with self.assertRaises(ValueError):
+            archive_one(self.github, self.candidate, NOW)
+        self.assertEqual(self.github.writes, [])
+
+    def test_pause_only_before_write(self):
+        progress = ArchiveProgress()
+        error = GitHubRequestError("http-403", retry_seconds=30)
+        with patch("mvp_archive.rate_limits.issue_reads_paused", return_value=True):
+            with patch.object(self.github, "transport", side_effect=error), self.assertRaises(GitHubRequestError):
+                archive_one(self.github, self.candidate, NOW, progress=progress)
+            self.assertEqual(progress.failure(error)[0], "deferred")
+            self.assertEqual(self.github.writes, [])
+            original = self.github._graphql
+            def interrupted(query, variables):
+                result = original(query, variables)
+                if query == ARCHIVE_MUTATION:
+                    raise error
+                return result
+            self.github._graphql = interrupted
+            with self.assertRaises(GitHubRequestError):
+                archive_one(self.github, self.candidate, NOW, progress=progress)
+            self.assertEqual(progress.failure(error)[0], "unconfirmed")
+            self.assertEqual(self.github.writes, ["archive"])
+            self.assertEqual(archive_one(self.github, self.candidate, NOW), "skipped")
+            self.assertEqual(self.github.writes, ["archive"])
 
     def test_exact_14_days_and_both_close_reasons_and_handed_off(self):
         for reason in ("completed", "not_planned"):
