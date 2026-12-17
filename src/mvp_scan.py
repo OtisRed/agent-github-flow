@@ -56,6 +56,9 @@ class ScanBacklog:
     def __init__(self):
         self.groups = {}
 
+    def pending_count(self):
+        return sum(len(numbers) for numbers in self.groups.values())
+
     def __bool__(self):
         return bool(self.groups)
 
@@ -73,6 +76,14 @@ class ScanBacklog:
         numbers.popleft()
         if numbers:
             self.groups[repo] = numbers
+
+
+def queue_report(stats, backlog, pending, collecting):
+    """Report separate stages. A live event can concern an unstaged scan item."""
+    size, age, unknown = stats
+    return (f"FLOW queue: size={size} oldest_known_seconds={age} unknown_age={unknown} "
+            f"scan_waiting={backlog.pending_count()} scan_projects_pending={len(pending)} "
+            f"scan_collecting={int(collecting)}")
 
 
 class Rotation:
