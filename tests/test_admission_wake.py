@@ -12,6 +12,41 @@ from mvp_intake import _pr_hint
 
 
 class WakeTests(unittest.TestCase):
+    def test_empty_fleet_cost_and_one_targeted_signal(self):
+        from pr_admission_service import AdmissionReader, DependabotGitHub
+        calls, readers = [], []
+        stop, wake = threading.Event(), AdmissionWake()
+
+        def empty(path, token):
+            calls.append(path)
+            return [], None
+
+        for repo in range(1, 9):
+            name = f"project{repo}"
+            reader = AdmissionReader(owner="owner", repository=name, repository_id=repo,
+                                     token=lambda: "stub", transport=empty)
+            reader.reconcile_merges = lambda: False
+            if repo <= 2:
+                client = SimpleNamespace(repository_id=repo, owner="owner", repository=name)
+                reader.dependabot = DependabotGitHub(client, lambda: "bot", empty), None
+            readers.append((reader, frozenset({1})))
+
+        waits = []
+        def take(delay):
+            waits.append(delay)
+            if len(waits) == 2:
+                self.assertEqual(len(calls), 8)
+                wake.notify_pr(3, 10)
+            elif len(waits) == 3:
+                stop.set()
+            return wake.take(0)
+
+        with patch("pr_admission_service.time.monotonic", return_value=0):
+            run_admission(stop, SimpleNamespace(take=take), readers)
+        self.assertEqual(waits, [0, 300, 300])
+        self.assertEqual(len(calls), 9)
+        self.assertIn("/project3/pulls?", calls[-1])
+
     def test_limit_mid_batch_suspends_and_recovers_full_round(self):
         stop, wake = threading.Event(), AdmissionWake()
         visits, delays = [], []

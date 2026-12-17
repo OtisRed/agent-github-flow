@@ -197,43 +197,61 @@ class AdmissionReader:
                 return result
         raise ValueError("Ruleset page limit")
 
-    def open_pr_numbers(self):
+    def _has_next_pull_page(self, link, page):
+        next_links = []
+        if link:
+            if not isinstance(link, str):
+                raise ValueError("Invalid PR pagination")
+            for part in re.split(r",\s*(?=<)", link):
+                match = re.fullmatch(r'<([^>]+)>;\s*rel="([^"]+)"', part.strip())
+                if not match:
+                    raise ValueError("Invalid PR pagination")
+                if match.group(2) == "next":
+                    next_links.append(match.group(1))
+            if len(next_links) > 1:
+                raise ValueError("Ambiguous PR pagination")
+            if next_links:
+                parsed = urlparse(next_links[0])
+                if (parsed.scheme != "https" or parsed.netloc != "api.github.com"
+                        or parsed.path not in (self.root + "/pulls", f"/repositories/{self.repository_id}/pulls")
+                        or parsed.fragment or parse_qs(parsed.query).get("page") != [str(page + 1)]):
+                    raise ValueError("Invalid next PR page")
+        return bool(next_links)
+
+    def open_pulls(self, *, all_bases=False):
         token = self.token()
-        numbers = []
+        params = {"state": "open"}
+        if not all_bases:
+            params["base"] = "smoke"
+        pulls = {}
         for page in range(1, MAX_PAGES + 1):
-            rows, link = self.transport(self.root + "/pulls?" + urlencode({"state": "open", "base": "smoke", "per_page": 100, "page": page}), token)
+            query = urlencode({**params, "per_page": 100, "page": page})
+            rows, link = self.transport(self.root + "/pulls?" + query, token)
             if not isinstance(rows, list) or len(rows) > 100:
                 raise ValueError("Invalid pull request listing")
             for row in rows:
-                if not isinstance(row, dict) or type(row.get("number")) is not int or row["number"] <= 0:
-                    raise ValueError("Invalid pull request")
-                if row.get("draft") is False:
-                    numbers.append(row["number"])
-                elif row.get("draft") is not True:
+                number = row.get("number") if isinstance(row, dict) else None
+                if type(number) is not int or number <= 0 or number in pulls:
+                    raise ValueError("Invalid or duplicate pull request")
+                if type(row.get("draft")) is not bool:
                     raise ValueError("Unknown pull request draft state")
-            next_links = []
-            if link:
-                if not isinstance(link, str):
-                    raise ValueError("Invalid PR pagination")
-                for part in re.split(r",\s*(?=<)", link):
-                    match = re.fullmatch(r'<([^>]+)>;\s*rel="([^"]+)"', part.strip())
-                    if not match:
-                        raise ValueError("Invalid PR pagination")
-                    if match.group(2) == "next":
-                        next_links.append(match.group(1))
-                if len(next_links) > 1:
-                    raise ValueError("Ambiguous PR pagination")
-                if next_links:
-                    parsed = urlparse(next_links[0])
-                    if (parsed.scheme != "https" or parsed.netloc != "api.github.com"
-                            or parsed.path not in (self.root + "/pulls", f"/repositories/{self.repository_id}/pulls")
-                            or parsed.fragment or parse_qs(parsed.query).get("page") != [str(page + 1)]):
-                        raise ValueError("Invalid next PR page")
-            if not next_links and len(rows) < 100:
-                if len(set(numbers)) != len(numbers):
-                    raise ValueError("Duplicate pull request")
-                return numbers
+                if all_bases:
+                    self._validate_list_base(row)
+                pulls[number] = row
+            if not self._has_next_pull_page(link, page) and len(rows) < 100:
+                return list(pulls.values())
         raise ValueError("Pull request page limit")
+
+    def _validate_list_base(self, row):
+        base = row.get("base")
+        repo = base.get("repo") if isinstance(base, dict) else None
+        if (not isinstance(repo, dict) or type(repo.get("id")) is not int
+                or repo["id"] != self.repository_id or not isinstance(base.get("ref"), str)
+                or not base["ref"] or row.get("state") != "open"):
+            raise ValueError("Unknown pull request base")
+
+    def open_pr_numbers(self):
+        return [pr["number"] for pr in self.open_pulls() if not pr["draft"]]
 
     def read_snapshot(self, number):
         if type(number) is not int or number <= 0:

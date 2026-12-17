@@ -14,9 +14,9 @@ class WorkerTests(unittest.TestCase):
         stop = threading.Event()
         from pr_admission_service import AdmissionWake
         wake = AdmissionWake()
-        gateway = SimpleNamespace(candidates=lambda: [1, 2], client=SimpleNamespace(owner="o", repository="r"))
+        gateway = SimpleNamespace(repository_id=20, candidates=lambda rows: [1, 2], client=SimpleNamespace(owner="o", repository="r"))
         calls = []
-        reader = SimpleNamespace(repository_id=20, dependabot=(gateway, object()),
+        reader = SimpleNamespace(repository_id=20, open_pulls=lambda **kw: [], dependabot=(gateway, object()),
                                  reconcile_merges=lambda: calls.append("admission") or [],
                                  open_pr_numbers=lambda: stop.set() or [])
         with patch("pr_admission_service.intake_step", side_effect=RuntimeError("failure")) as intake:
