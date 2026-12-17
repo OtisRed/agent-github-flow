@@ -39,6 +39,37 @@ class Workspace(unittest.TestCase):
         self.assertEqual(result.returncode == 0, ok, result.stderr)
         return result.stdout
 
+    def test_project_plan_and_repeat(self):
+        slug = "example/repo"
+        self.git("remote", "set-url", "origin", "https://github.com/" + slug + ".git")
+        unchanged = self.root / "work.txt"
+        unchanged.write_text("keep")
+        before = self.git("worktree", "list", "--porcelain")
+        self.cli("project", "example/other", "--apply", ok=False)
+        plan = json.loads(self.cli("project", slug))
+        self.assertEqual(plan["pending"], [".tmp", ".worktrees"])
+        self.assertFalse((self.root / ".tmp").exists())
+        self.assertEqual(self.git("status", "--porcelain"), "?? work.txt")
+        self.assertEqual(json.loads(self.cli("project", slug, "--apply"))["pending"], [])
+        exclude = self.root / ".git/info/exclude"
+        after = exclude.read_bytes()
+        self.cli("project", slug, "--apply")
+        self.assertEqual(exclude.read_bytes(), after)
+        self.assertEqual(unchanged.read_text(), "keep")
+        self.assertEqual(before, self.git("worktree", "list", "--porcelain"))
+
+    def test_project_adapter_and_collision(self):
+        for slug in ("OtisRed/VSonenote-plugin", "example/repo"):
+            self.git("remote", "set-url", "origin", "https://github.com/" + slug + ".git")
+            if slug.startswith("OtisRed"):
+                self.assertEqual(json.loads(self.cli("project", slug))["route"], "agent:worktree")
+            else:
+                folder = self.root / ".worktrees"
+                folder.mkdir()
+                (folder / "legacy").write_text("keep")
+            self.cli("project", slug, "--apply", ok=False)
+            self.assertFalse((self.root / ".tmp").exists())
+
     def test_isolated(self):
         self.cli("start", "42")
         self.cli("start", "quickfix-two")
