@@ -226,3 +226,27 @@ sudo -u agent-flow python3 -B src/archive_promotion.py OtisRed/agent-github-flow
 
 Odczyt może zwrócić cykl przy braku potwierdzenia sprzątania. Sam odczyt
 nie uruchamia archiwizacji. Zobacz [tryb ręczny i nocny podgląd](mvp-service.md#ręczny-podgląd-i-archiwizacja-z-dowodami).
+
+## Odczyt kolejki uzgadniania
+
+W logu FLOW queue pole size oznacza kolejkę SQLite. scan_waiting to liczba
+pozycji w pamięci, które czekają na przekazanie do SQLite. scan_collecting=1
+oznacza trwające zbieranie lub odbieranie wyników. scan_projects_pending
+liczy projekty bez potwierdzonego wyniku bieżącego skanu, również po błędzie.
+Wartości nie sumujemy jako liczby unikatowych issue. Zdarzenie i skan mogą
+dotyczyć tej samej karty. Zera nie potwierdzają powodzenia archiwizacji.
+
+### Skrócony skan po restarcie
+
+Skan startowy nadal sprawdza listy kart i issue. Może pominąć szczegółowy
+odczyt zamkniętej karty po potwierdzonym uzgodnieniu w tle w ostatnich 24 h.
+Tabela scan_proofs zawiera skrót wersji, generację i czas, bez treści komentarzy.
+Wpis powstaje w tej samej transakcji co zakończenie pracy. Starsze wydania
+ignorują tę tabelę. Przy starcie usuwamy przeterminowane wpisy.
+
+Wymagana jest zgodność identyfikatorów, dat utworzenia, aktualizacji i zamknięcia,
+liczby komentarzy oraz niezależne potwierdzenie done. Nowe zdarzenie, ponowne
+otwarcie, śledzony komentarz FLOW lub brak potwierdzenia wyklucza skrót.
+Skan nocny nie korzysta z tych wpisów. Pierwsze uruchomienie po aktualizacji
+nie ma jeszcze dowodów. Pominięcie odczytu nie upoważnia do zmiany statusu
+ani archiwizacji.

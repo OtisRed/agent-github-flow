@@ -52,7 +52,7 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import mvp_service
 started, release, processed = map(Path, sys.argv[2:5])
-def scan(*args):
+def scan(*args, proofs=None):
     started.touch()
     deadline=time.monotonic()+15
     while not release.exists() and time.monotonic()<deadline: time.sleep(.05)

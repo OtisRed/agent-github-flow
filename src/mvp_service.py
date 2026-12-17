@@ -24,7 +24,7 @@ from mvp_errors import report_read_failure
 from mvp_github import GitHub
 from mvp_http import make_server
 from mvp_scan import (Rotation, ScanBacklog, collect_in_background, initial_night, plan_maintenance, plan_work,
-                      record_candidates, stage_one)
+                      queue_report, record_candidates, stage_one)
 from mvp_store import Store
 from mvp_worker import process_one
 from promotion_plan import SHA
@@ -355,8 +355,8 @@ def run(config):
                     print("FLOW attention: backup-failed", file=sys.stderr, flush=True)
             if monotonic_now >= next_report:
                 report()
-                size, age, unknown = store.queue_stats()
-                print(f"FLOW queue: size={size} oldest_known_seconds={age} unknown_age={unknown}", flush=True)
+                print(queue_report(store.queue_stats(), scan_backlog, pending_scans,
+                                   scan_results is not None), flush=True)
                 next_report = monotonic_now + 60
             if rate_limits.issue_reads_paused():
                 if maintenance.backup and backup_pending:
@@ -364,7 +364,8 @@ def run(config):
                 stop.wait(1)
                 continue
             if maintenance.collect:
-                scan_results = collect_in_background(store, scan_clients, sorted(pending_scans), stop)
+                scan_results = collect_in_background(store, scan_clients, sorted(pending_scans), stop,
+                                                     startup=scan_reason == "startup")
                 scan_results_epoch = scan_epoch
             if maintenance.advance_deadline:
                 next_scan = time.monotonic() + 60
@@ -377,7 +378,10 @@ def run(config):
                     if result is None:
                         scan_results = None
                         break
-                    repository_id, candidates, elapsed = result
+                    repository_id, candidates, elapsed, *hints = result
+                    if hints and scan_results_epoch == scan_epoch:
+                        clients[repository_id][0].scan_locators = hints[0]
+                        clients[repository_id][0].closed_scan_nodes = hints[1]
                     if candidates is None:
                         print("FLOW attention: reconciliation-failed", file=sys.stderr, flush=True)
                     else:
