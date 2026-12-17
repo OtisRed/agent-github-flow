@@ -87,7 +87,8 @@ def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flo
         store.yield_turn(repo, number)
         return {"kind": "rescan"}
 
-    if row["uncertain_since"] is not None:
+    recovering = row["uncertain_since"] is not None
+    if recovering:
         if not _intent_intact(row, current, trusted_authors):
             store.block(repo, number, generation, "uncertain-intent-unverified")
             return {"kind": "blocked", "reason": "uncertain-intent-unverified"}
@@ -116,7 +117,14 @@ def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flo
         if handoff == "legacy-comment-edited":
             return {"kind": "blocked", "reason": handoff}
 
-    if decision["kind"] == "no-change":
+    # A completed background card needs no second full read. The first
+    # snapshot already includes all history and a second issue header.
+    # complete() consumes only this generation, preserving concurrent events.
+    settled = (not recovering and row.get("foreground") == 0
+               and row["completed_generation"] > 0 and generation == row["completed_generation"] + 1
+               and current["state"] == "CLOSED" and current["status"] == "done"
+               and decision == {"kind": "target", "status": "done"})
+    if decision["kind"] == "no-change" or settled:
         store.complete(repo, number, generation)
         return {"kind": "completed"}
 
