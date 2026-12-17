@@ -17,9 +17,9 @@ python -B $task cleanup 123-fix --apply --released --environment not-created
 
 - Start checks both branches as below and prints checkout, scratch directory and exact base. Use a unique key per task. For quickfix use e.g. `quickfix-unique42`, then register `--issue 123 --pr 456` before review. Immediately register every draft. Use one key per PR. For multiple PRs or machines per issue reconcile all resources manually before one combined receipt.
 - Keep one-off outputs exclusively in the printed primary `.tmp/<key>/`. Register each disposable file by basename once final. Only flat, regular, single-link files matching recorded SHA-256 are eligible. Unknown files, nested directories or changes require inspection. Do not put credentials, user data or persistent environments here.
-- The checkout normally lives at `.worktrees/<key>/`. With a mandatory Codex host use `start 123-fix --codex` and attach the printed path to the chat. Always find it via primary `.worktrees/<key>.json`. Keep this local record for retries. Never commit it, copy it between clones or reuse a completed key. After interrupted creation or a stale lock, inspect the actual refs, record, directory and running processes before any repair.
+- The checkout normally lives at `.worktrees/<key>/`. With a mandatory Codex host use `start 123-fix --codex` and attach the printed path to the chat. Always find it via primary `.worktrees/<key>.json`. Keep this local record for retries. Never commit it, copy it between clones or reuse a completed key. After interrupted creation or a legacy lock, inspect the actual refs, record, directory and running processes before any repair.
 - Plan is read-only. Fetch beforehand if remote-tracking refs may lag. Only after verifying done, exclusive use, no protected/shared branch, no other PR resources, no unrecorded leftovers and full authority, pass `--released`. This is the operator's attestation, not automatic process detection. Release managed folders through their host first. Never force removal. Choose `--environment not-created`, `removed` after separate verified teardown, or `retained` only for an agreed persistent environment.
-- Apply synchronizes main and smoke, verifies closure and merged PR, removes eligible resources and posts the current cycle receipt as the authenticated trusted user. Read back the issue. If blocked, record the reason per the contract below and retry after resolution. For legacy/unregistered work, no-code, transfers, detached active chats or ambiguous cases use the manual checks below. Never post success for partial work. A completed record prevents reusing the key. No scheduled job is installed.
+- Apply synchronizes main and smoke, verifies closure and merged PR, removes eligible resources and posts the current cycle receipt as the authenticated trusted user. Read back the issue. If blocked, record the reason per the contract below and retry after resolution. For legacy/unregistered work, no-code, transfers, detached active chats or ambiguous cases use the manual checks below. Never post success for partial work. A completed record prevents reusing the key. See [Windows retries](#windows-retries-after-release) for explicit opt-in.
 
 ## Before creating a task worktree
 
@@ -62,3 +62,28 @@ wynik zgodnie z sekcją „Potwierdzenie sprzątania przed archiwizacją” w
 Jeśli krok jest nierozstrzygnięty, zgłoś `blocked`. Zachowane trwałe środowisko
 wymaga jawnej decyzji. Nie wklejaj do publicznej karty ścieżek, nazw prywatnych
 plików ani wartości poświadczeń.
+
+## Windows retries after release
+
+One scheduled task serves all participating repositories on this Windows account. Run the trusted installed skill from PowerShell. Preview first, install once after acceptance. Never point a persistent task at a worktree.
+
+```powershell
+$dir = Join-Path $HOME '.codex/skills/github-flow/scripts'
+$task = Join-Path $dir 'task.py'
+& "$dir/install-cleanup.ps1"
+& "$dir/install-cleanup.ps1" -Install
+Get-ScheduledTaskInfo -TaskName 'AGF cleanup'
+```
+
+The scheduler runs at interactive logon and daily at noon, ignores overlapping starts and does not store a password. It runs only the local retry queue. No repository discovery, background scanning of disks, GitHub card archival or automatic authorization from closed issues.
+
+After the owner accepts and closes an issue, verify done, fetch the refs, run the read-only plan and do the release checks above. Prefer immediate cleanup when possible. For an enrolled task with deferred release, record one explicit approval from the primary checkout. Example for a task with no environment:
+
+```powershell
+python -B $task cleanup 123-fix --queue --released --environment not-created
+```
+
+- Confirm permanent end of work and no live consumers before queuing. A Git lock or a remaining managed checkout postpones deletion. Git unlock by the owner or host archival allows the next retry. A chat attachment by itself is not a Git lock. Never reassign a queued checkout or unlock another user's work.
+- The private ticket under `%LOCALAPPDATA%\AGF\cleanup` binds the checkout, registered resources, PR head, closure cycle, account and environment. Do not edit tickets. The retry verifies current Git and GitHub state and leaves blocked entries pending. A branch protection change, new closure cycle or changed files require investigation. A sleeping or logged-out computer may delay processing.
+- Inspect the printed ticket and the task record on failure. Exit code 1 means at least one pending item or an execution error. After checking **all** pending releases, `python -I -B $task retry` runs the same queue once. After a successful receipt the ticket disappears. The local completed record remains for idempotent verification.
+- To withdraw approval, disable the task, wait until no retry is running, verify the exact ticket identity and remove only that ticket. Inspect any partial cleanup before resuming. To uninstall, use `Unregister-ScheduledTask -TaskName 'AGF cleanup'`. This does not undo completed cleanup.
