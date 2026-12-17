@@ -70,6 +70,48 @@ class Workspace(unittest.TestCase):
             self.cli("project", slug, "--apply", ok=False)
             self.assertFalse((self.root / ".tmp").exists())
 
+    def test_scheduled_python(self):
+        spec = importlib.util.spec_from_file_location("agf_task", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        exe = self.root / "python.exe"
+        exe.touch()
+        script = self.root / "trusted folder/task.py"
+        action = (f"<Exec><Command>{exe}</Command>"
+                  f'<Arguments>-I -B "{script}" retry</Arguments>'
+                  f"<WorkingDirectory>{script.parent}</WorkingDirectory></Exec>")
+        xml = f'<Task xmlns="urn:task"><Actions>{action}</Actions></Task>'
+        self.assertEqual(mod.scheduled_python(xml, script), exe)
+        for bad in ("invalid", xml.replace(action, action * 2),
+                    xml.replace("retry", "start"), xml.replace("task.py", "other.py"),
+                    xml.replace(str(exe), "python.exe"),
+                    xml.replace("<WorkingDirectory>", "<WorkingDirectory>wrong")):
+            with self.subTest(xml=bad), self.assertRaises(ValueError):
+                mod.scheduled_python(bad, script)
+
+    def test_interpreter_switch(self):
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location("agf_task", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with patch.object(mod.os, "environ", dict(os.environ, SystemRoot=str(self.root))), \
+             patch.object(mod.subprocess, "check_output", return_value="<Task/>".encode("utf-16")), \
+             patch.object(mod, "scheduled_python", return_value=Path(sys.executable)) as lookup, \
+             patch.object(mod.subprocess, "run", return_value=SimpleNamespace(returncode=7)) as call:
+            os.environ.pop("AGF_CLEANUP_REEXEC", None)
+            mod.use_cleanup_python()
+            call.assert_not_called()
+            lookup.return_value = self.root / "python.exe"
+            with self.assertRaises(SystemExit) as exit_status:
+                mod.use_cleanup_python()
+            self.assertEqual(exit_status.exception.code, 7)
+            self.assertEqual(call.call_args.args[0],
+                             [str(lookup.return_value), "-I", "-B", str(SCRIPT), *sys.argv[1:]])
+            os.environ["AGF_CLEANUP_REEXEC"] = "1"
+            with self.assertRaises(ValueError):
+                mod.use_cleanup_python()
+            call.assert_called_once()
+
     def test_isolated(self):
         self.cli("start", "42")
         self.cli("start", "quickfix-two")
