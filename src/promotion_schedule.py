@@ -1,6 +1,7 @@
 """Nightly promotion on the existing controller host."""
 import queue
 from request_counts import request_scope
+from mvp_rate_limits import rate_limits
 import sys
 from contextlib import contextmanager
 from datetime import datetime
@@ -78,6 +79,8 @@ def run_promotions(stop, config, private_key, *, transport=request, quickfix_que
             for repository_id, (project, mode, token) in projects.items():
                 if stop.is_set():
                     break
+                if rate_limits.app_delay():
+                    break  # keep queued quickfix requests, re-evaluate the nightly window
                 if not nightly and repository_id not in requested:
                     continue
                 with request_scope('promotion', repository_id):

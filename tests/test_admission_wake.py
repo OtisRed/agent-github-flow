@@ -12,6 +12,24 @@ from mvp_intake import _pr_hint
 
 
 class WakeTests(unittest.TestCase):
+    def test_limit_mid_batch_suspends_and_recovers_full_round(self):
+        stop, wake = threading.Event(), AdmissionWake()
+        visits, delays = [], []
+        def listing(repo):
+            visits.append(repo)
+            if repo == 2:
+                stop.set()
+            return []
+        def delay():
+            return 60 if visits == [1] and not delays else 0
+        readers = [(SimpleNamespace(repository_id=i, reconcile_merges=lambda: False,
+                    open_pr_numbers=lambda i=i: listing(i)), frozenset()) for i in (1, 2)]
+        with patch.object(stop, "wait", side_effect=delays.append), \
+                patch("pr_admission_service.rate_limits.app_delay", side_effect=delay):
+            run_admission(stop, wake, readers)
+        self.assertEqual(delays, [60])
+        self.assertEqual(visits, [1, 1, 2])
+
     def test_duplicates_and_ambiguous_checks(self):
         wake = AdmissionWake()
         for number in (3, 3, 4):

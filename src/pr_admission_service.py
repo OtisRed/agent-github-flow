@@ -3,6 +3,7 @@
 import sys
 import threading
 from request_counts import request_scope
+from mvp_rate_limits import rate_limits
 import time
 from pathlib import Path
 
@@ -87,6 +88,12 @@ def run_admission(stop, wake, readers):
     dependabot_retry = {}
     deadline = 0
     while not stop.is_set():
+        delay = rate_limits.app_delay()
+        if delay:
+            # A limit can interrupt an earlier batch. Recover all open PRs.
+            deadline = 0
+            stop.wait(delay)
+            continue
         batch = wake.take(max(0, deadline - time.monotonic()))
         full = time.monotonic() >= deadline
         for reader, authors in readers:
@@ -94,6 +101,8 @@ def run_admission(stop, wake, readers):
                 continue
             targets = None if full else batch[reader.repository_id]
             if stop.is_set():
+                break
+            if rate_limits.app_delay():
                 break
             dependabot = getattr(reader, "dependabot", None)
             if dependabot:
@@ -120,6 +129,8 @@ def run_admission(stop, wake, readers):
                             break
                     except Exception:
                         print("FLOW attention: dependabot-failed", file=sys.stderr, flush=True)
+            if rate_limits.app_delay():
+                break
             with request_scope('admission', reader.repository_id):
                 try:
                     uncertain = reader.reconcile_merges()
@@ -133,7 +144,7 @@ def run_admission(stop, wake, readers):
                 for number in numbers:
                     if targets is not None and number not in targets:
                         continue
-                    if stop.is_set():
+                    if stop.is_set() or rate_limits.app_delay():
                         break
                     try:
                         result = admission_step(reader, number, authors)
@@ -147,5 +158,7 @@ def run_admission(stop, wake, readers):
                         reported[(reader.repository_id, "uncertain")] = True
                     except Exception:
                         print("FLOW attention: admission-failed", file=sys.stderr, flush=True)
-        if full:
+        if rate_limits.app_delay():
+            deadline = 0
+        elif full:
             deadline = time.monotonic() + 300
