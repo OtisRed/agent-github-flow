@@ -1,6 +1,6 @@
 # Run from the trusted, installed github-flow skill. No elevation or stored password.
 [CmdletBinding()]
-param([switch]$Install, [string]$PythonPath)
+param([switch]$Install, [string]$PythonPath, [string]$PrepareRoot)
 
 $ErrorActionPreference = 'Stop'
 $name = 'AGF cleanup'
@@ -24,6 +24,17 @@ $triggers = @(
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 $definition = New-ScheduledTask -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description 'Retry approved AGF releases only'
+if ($PrepareRoot) {
+    $root = (Resolve-Path -LiteralPath $PrepareRoot -ErrorAction Stop).ProviderPath
+    Push-Location -LiteralPath $root
+    try {
+        & $python -I -B $script check-pilot
+        if ($LASTEXITCODE -ne 0) { throw 'Expected a prepared AGF primary checkout' }
+    } finally { Pop-Location }
+    $name = 'AGF prepare'
+    $action = New-ScheduledTaskAction -Execute $python -Argument ('-I -B "' + $script + '" prepare') -WorkingDirectory $root
+    $definition = New-ScheduledTask -Action $action -Principal $principal -Settings $settings -Description 'On demand only: prepare reserved tasks in the trusted AGF primary checkout'
+}
 if (!$Install) { return $definition }
 $installed = Join-Path $HOME '.codex\skills\github-flow\scripts\task.py'
 if ($script -ne $installed) { throw 'Invoke from the global github-flow skill' }

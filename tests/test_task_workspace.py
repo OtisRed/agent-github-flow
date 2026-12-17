@@ -137,8 +137,9 @@ class Workspace(unittest.TestCase):
         self.cli("start", "42", ok=False)
         self.assertFalse((self.root / ".worktrees/42").exists())
 
-    def fixture(self):
-        self.cli("start", "42")
+    def fixture(self, prepared=False):
+        if not prepared:
+            self.cli("start", "42")
         work = self.root / ".worktrees/42"
         (work / "change").write_text("ok")
         self.git("-C", str(work), "add", "change")
@@ -313,6 +314,47 @@ class Workspace(unittest.TestCase):
             self.assertEqual(len(self.receipts), 1)
             self.assertFalse(self.git("branch", "--list", "codex/42"))
             self.assertFalse(self.git("ls-remote", "origin", "refs/heads/codex/42"))
+
+    def test_independent_worker(self):
+        spec = importlib.util.spec_from_file_location("runner", SCRIPT)
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
+        runner.ensure_ignored(self.root)
+        with self.assertRaises(ValueError):
+            runner.prepare()
+        runner.repository = lambda: "OtisRed/agent-github-flow"
+        task = runner.Task("42")
+        runner.reserve(task, "chat1")
+        runner.reserve(task, "chat1")
+        with self.assertRaisesRegex(ValueError, "already reserved"):
+            runner.reserve(task, "chat2")
+        self.cli("start", "42", ok=False)
+        runner.prepare()
+        runner.prepare()
+        runner.reserve(task, "chat1")
+        data = task.read()
+        self.assertEqual(data["attachment"], "not-applicable")
+        self.assertEqual(data["base"], self.git("rev-parse", "origin/smoke"))
+        clean, work = self.fixture(prepared=True)
+        opts = SimpleNamespace(released=True, environment="not-created")
+        with self.assertRaisesRegex(ValueError, "worktree reserved"):
+            clean()
+        with self.assertRaisesRegex(ValueError, "worktree reserved"):
+            self.mod.enqueue(self.task, self.task.read(), opts)
+        with self.assertRaisesRegex(ValueError, "reservation mismatch"):
+            runner.release(task, "chat2")
+        runner.release(task, "chat1")
+        with self.assertRaisesRegex(ValueError, "task unavailable"):
+            runner.reserve(task, "chat1")
+        self.mod.enqueue(self.task, self.task.read(), opts)
+        self.mod.retry()
+        self.mod.retry()
+        self.assertFalse(work.exists())
+        self.assertEqual(len(self.receipts), 1)
+        self.assertFalse(self.git("branch", "--list", "codex/42"))
+        self.assertFalse(self.git("ls-remote", "origin", "refs/heads/codex/42"))
 
     def test_release_and_retry(self):
         work = self.queue()
