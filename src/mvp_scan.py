@@ -131,7 +131,8 @@ def collect_in_background(store, clients, repository_ids, stop):
                     results.put((repository_id, None, time.monotonic() - started))
                 else:
                     results.put((repository_id, candidates, time.monotonic() - started,
-                                 dict(getattr(client, "scan_locators", {}))))
+                                 dict(getattr(client, "scan_locators", {})),
+                                 set(getattr(client, "closed_scan_nodes", set()))))
         finally:
             results.put(None)
 

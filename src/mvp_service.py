@@ -379,6 +379,7 @@ def run(config):
                     repository_id, candidates, elapsed, *hints = result
                     if hints and scan_results_epoch == scan_epoch:
                         clients[repository_id][0].scan_locators = hints[0]
+                        clients[repository_id][0].closed_scan_nodes = hints[1]
                     if candidates is None:
                         print("FLOW attention: reconciliation-failed", file=sys.stderr, flush=True)
                     else:
