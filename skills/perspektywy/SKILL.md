@@ -25,3 +25,7 @@ Otwórz kartę, która najlepiej pasuje do pytania.
 Dobierz drugą kartę, jeśli rozstrzyga osobne istotne pytanie, które może zmienić decyzję. Odpowiedzialności, kryteria odbioru i zabezpieczenia wynikają z kontraktu projektu.
 
 Zapisz pytanie, ustalenie, dowód albo brakującą obserwację oraz następne działanie. Prowadzący odpowiada za decyzję. Użycie karty w tej samej sesji nie spełnia wymogu drugiego niezależnego review.
+
+## Host tools
+
+The entry-point sampler requires the sibling github-flow skill in the same skills directory. The shared [resolver](../github-flow/scripts/host-tools.mjs) uses system installations of Git on Windows (Program Files on C:) and Linux (/usr/bin or /usr/local/bin). If a required tool is absent, report tool-unavailable and check its installation. Do not select binaries from the working directory or PATH.

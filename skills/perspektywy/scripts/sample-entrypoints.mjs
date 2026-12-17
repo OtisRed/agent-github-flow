@@ -1,3 +1,4 @@
+import { hostTool } from '../../github-flow/scripts/host-tools.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { posix } from 'node:path';
@@ -36,8 +37,9 @@ function run() {
     throw new Error('Use --repo, --base and --head, with optional --scope <relative-directory> and --seed.');
   }
 
+  const gitFile = hostTool('git');
   const git = (...args) => execFileSync(
-    'git', ['--literal-pathspecs', '-C', repo, ...args],
+    gitFile, ['--literal-pathspecs', '-C', repo, ...args],
     { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   const resolveCommit = ref => git('rev-parse', '--verify', '--end-of-options', ref + '^{commit}').trim();

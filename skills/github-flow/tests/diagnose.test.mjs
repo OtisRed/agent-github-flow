@@ -104,3 +104,58 @@ test('a non-repository is unverified, not reported as a missing GitHub Project',
     assert.equal(result.checks.some((c) => c.id === 'github-project' && c.state === 'missing'), false);
   } finally { removeFixture(root); }
 });
+
+test('raw paths cannot disguise invalid identities through URL normalization', () => {
+  for (const prefix of ['https://github.com/', 'ssh://git@github.com/', 'git@github.com:']) {
+    assert.deepEqual(parseGitHubRemote(prefix + 'Org/a.b-c_1.git/'), { owner: 'Org', repo: 'a.b-c_1' });
+    for (const invalid of ['../repo', 'a/..', 'a/.git', 'a/%2e%2e/b/c', 'a/../b/c',
+      'a//b', '/a/b', 'a/b//', 'a/b#ref', 'a/b?x', 'a/b\\c', 'a/space here']) {
+      assert.equal(parseGitHubRemote(prefix + invalid), null, prefix + invalid);
+    }
+  }
+  assert.equal(parseGitHubRemote('https://github.com@other.test/Org/Repo'), null);
+});
+
+test('live diagnostics keep incomplete reads separate from conflicts and stop at metadata failure', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'github-flow-test-'));
+  try {
+    const calls = [];
+    const replies = new Map([
+      ['rev-parse', root], ['remote', 'origin'], ['get-url', 'git@github.com:org/repo.git'],
+      ['repos/org/repo', '{"default_branch":"main"}'],
+      ['repos/org/repo/contents/.github/workflows?ref=main', '[{"name":"ci.yml","type":"file"}]'],
+    ]);
+    const execute = (cmd, args) => {
+      const key = cmd === 'gh' || args[1] === 'get-url' ? args[1] : args[0];
+      calls.push(key);
+      assert.ok(replies.has(key), key);
+      return { ok: true, text: replies.get(key) };
+    };
+    const project = parseProjectArgument('user:owner/14');
+    const read = () => diagnose(root, true, project, {}, execute);
+    const board = {
+      fields: { nodes: [], pageInfo: { hasNextPage: true } },
+      workflows: { nodes: [], pageInfo: { hasNextPage: false } },
+    };
+    const checkBoard = (state) => {
+      replies.set('graphql', JSON.stringify({ data: { user: { projectV2: board } } }));
+      const result = read();
+      assert.equal(result.checks.find(c => c.id === 'github-project').state, state);
+      assert.deepEqual(result.inventory.defaultBranchWorkflowFiles, ['ci.yml']);
+      return result;
+    };
+    checkBoard('unverified');
+    board.fields.pageInfo.hasNextPage = false;
+    checkBoard('conflict');
+    board.fields.nodes.push({ name: 'Status', options: [{name: 'done'}] });
+    assert.deepEqual(checkBoard('ok').inventory.liveProject.statusOptions, ['done']);
+    calls.length = 0;
+    replies.set('repos/org/repo', '{}');
+    assert.equal(read().checks.at(-1).state, 'unverified');
+    assert.deepEqual(calls, ['rev-parse', 'remote', 'get-url', 'repos/org/repo']);
+    calls.length = 0;
+    replies.set('get-url', 'https://github.com/org/../other/repo');
+    assert.equal(read().checks.at(-1).state, 'unverified');
+    assert.deepEqual(calls, ['rev-parse', 'remote', 'get-url']);
+  } finally { removeFixture(root); }
+});
