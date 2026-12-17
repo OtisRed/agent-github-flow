@@ -152,6 +152,154 @@ def register(task, data, args):
     write(task.record, data)
 
 
+
+def repository():
+    url = git("remote", "get-url", "origin")
+    require(url == git("remote", "get-url", "--push", "--all", "origin"), "different push target")
+    match = re.fullmatch(r"(?:https://github.com/|git@github.com:)([\w.-]+/[\w.-]+?)(?:\.git)?", url)
+    require(match, "expected GitHub origin")
+    return match[1]
+
+
+def api(repo, endpoint, pages=False):
+    args = ["gh", "api", "--hostname", "github.com", "repos/" + repo + "/" + endpoint]
+    if pages:
+        return [row for page in json.loads(run(*args, "--paginate", "--slurp")) for row in page]
+    return json.loads(run(*args))
+
+
+def cycle(repo, issue):
+    path = f"issues/{issue}"
+    events = api(repo, path + "/events?per_page=100", True)
+    last = [e for e in events if e["event"] in ("closed", "reopened")]
+    info = api(repo, path)
+    require(last and last[-1]["event"] == "closed" and info["state"] == "closed"
+            and info["closed_at"] == last[-1]["created_at"] and "pull_request" not in info,
+            "no verified closure")
+    return last[-1]["id"]
+
+
+def source(repo, data):
+    pr = api(repo, f"pulls/{data['pr']}")
+    head = pr["head"]
+    require(pr["merged"] and pr["base"]["ref"] == "smoke"
+            and head["repo"]["full_name"].lower() == repo.lower()
+            and head["ref"] == data["branch"]
+            and re.findall(r"(?im)^Refs[ \t]+#(\d+)[ \t]*\r?$", pr["body"] or "")
+            == [str(data["issue"])], "PR mismatch")
+    for sha in (pr["merge_commit_sha"], head["sha"]):
+        require(git("merge-base", sha, "refs/remotes/origin/smoke") == sha,
+                "integration unverified, fetch smoke or inspect squash")
+    return head["sha"]
+
+
+def branches(task, sha):
+    name = "refs/heads/" + task.branch
+    local = git("for-each-ref", "--format=%(objectname)", name)
+    remote = git("ls-remote", "--refs", "origin", name)
+    require(local in ("", sha) and remote in ("", sha + "\t" + name), "branch moved")
+    return name, local, remote
+
+
+def checkout(task, data, sha):
+    path = plain(Path(data["path"]))
+    expected = (Path.home() / ".codex" / "worktrees" / task.key / task.root.name
+                if data["managed"] else task.root / ".worktrees" / task.key)
+    require(path == expected, "path mismatch")
+    matches = [t for t in trees() if Path(t["worktree"]) == path
+               or t.get("branch") == "refs/heads/" + task.branch]
+    if not matches and not path.exists():
+        return None
+    require(len(matches) == 1 and Path(matches[0]["worktree"]) == path
+            and matches[0].get("branch") == "refs/heads/" + task.branch
+            and matches[0]["HEAD"] == sha and "locked" not in matches[0]
+            and not Path.cwd().resolve().is_relative_to(path), "busy or different worktree")
+    require(not git("--no-optional-locks", "status", "--porcelain", "--ignored",
+                    "--untracked-files=all", cwd=path), "dirty or ignored files")
+    return path
+
+
+def clear_files(task, data):
+    files = inventory(task.temp)
+    require(files.items() <= data["files"].items(), "unknown or changed scratch files")
+    return files
+
+
+def publish(repo, data, event, environment):
+    issue = data["issue"]
+    temp = "removed" if data["files"] else "not-created"
+    marker = f"[ARCHIVE-CLEANUP]\nCycle: {event}\n"
+    body = (marker + f"Scope: code\nWorktrees: removed\nBranches: removed\n"
+            f"Temporary: {temp}\nEnvironment: {environment}")
+    path = f"issues/{issue}/comments"
+    me = int(run("gh", "api", "--hostname", "github.com", "user", "--jq", ".id"))
+
+    def latest():
+        rows = api(repo, path + "?per_page=100", True)
+        return next((r for r in reversed(rows) if r["user"]["id"] == me
+                     and r["body"].replace("\r\n", "\n").startswith(marker)), None)
+
+    row = latest()
+    require(cycle(repo, issue) == event, "closure changed")
+    if row and row["body"].replace("\r\n", "\n") == body:
+        require(row["created_at"] == row["updated_at"], "edited receipt")
+        return
+    require(not row or ": blocked" in row["body"], "inspect different receipt")
+    run("gh", "api", "--hostname", "github.com", f"repos/{repo}/{path}", "-f", "body=" + body)
+    row = latest()
+    require(row and row["body"].replace("\r\n", "\n") == body, "receipt unverified")
+
+
+def cleanup(task, data, args):
+    require(data.get("pr") and data.get("issue"), "register PR and issue first")
+    repo = repository()
+    event = cycle(repo, data["issue"])
+    require(data.get("cycle", event) == event, "different closure, inspect manually")
+    if args.apply:
+        require(Path.cwd().resolve() == task.root, "apply only from primary checkout")
+        require(args.released and args.environment, "confirm release and environment")
+        sync()
+    sha = source(repo, data)
+    name, local, remote = branches(task, sha)
+    path = checkout(task, data, sha)
+    files = clear_files(task, data)
+    require(not api(repo, f"pulls?state=open&head={repo.split('/')[0]}:{task.branch}")
+            and not api(repo, f"pulls?state=open&base={task.branch}"), "open PR")
+    print(json.dumps(dict(cycle=event, sha=sha, worktree=bool(path), managed=data["managed"],
+                          local=bool(local), remote=bool(remote), files=list(files))))
+    if not args.apply:
+        if path and data["managed"]:
+            print("blocked: release in host, then retry")
+        return
+    require(not path or not data["managed"], "release in host, then retry")
+    require(cycle(repo, data["issue"]) == event, "closure changed")
+    if data["state"] == "complete":
+        require(not (local or remote or path or files or task.temp.exists()), "resources reused")
+        require(data.get("environment") == args.environment, "environment changed")
+        publish(repo, data, event, args.environment)
+        return
+    data.update(state="cleaning", cycle=event, environment=args.environment)
+    write(task.record, data)
+    if path:
+        require(checkout(task, data, sha) == path, "checkout changed")
+        git("worktree", "remove", str(path), cwd=task.root)
+    require(checkout(task, data, sha) is None, "worktree remains")
+    if remote:
+        git("push", "--no-follow-tags", "--force-with-lease=" + name + ":" + sha, "origin", ":" + name)
+    if local:
+        require(checkout(task, data, sha) is None, "branch occupied")
+        git("update-ref", "-d", name, sha)
+    require(not any(branches(task, sha)[1:]), "branch remains")
+    for filename in clear_files(task, data):
+        (task.temp / filename).unlink()
+    if task.temp.exists():
+        task.temp.rmdir()
+    publish(repo, data, event, args.environment)
+    data.update(state="complete")
+    write(task.record, data)
+    print("verified")
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
@@ -161,18 +309,27 @@ def main():
     add.add_argument("--issue", type=int)
     add.add_argument("--pr", type=int)
     add.add_argument("--disposable", action="append")
+    clean = commands.add_parser("cleanup")
+    clean.add_argument("--apply", action="store_true")
+    clean.add_argument("--released", action="store_true")
+    clean.add_argument("--environment", choices=("removed", "not-created", "retained"))
     for command in commands.choices.values():
         command.add_argument("key")
     args = parser.parse_args()
     task = Task(args.key)
     if args.action == "start":
         ensure_ignored(task.root)
+    if args.action == "cleanup" and not args.apply:
+        cleanup(task, task.read(), args)
+        return
     lock = task.record.with_suffix(".lock")
     handle = lock.open("x")
     try:
         with handle:
             if args.action == "start":
                 task.start(args.codex)
+            elif args.action == "cleanup":
+                cleanup(task, task.read(), args)
             else:
                 register(task, task.read(), args)
     finally:
