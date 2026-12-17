@@ -34,3 +34,4 @@
 
 - [Katalog współdzielonych agentów](agents/README.md) — źródła profili i lokalizacja w Windows.
 - [Katalog współdzielonych skilli](skills/README.md) — źródło wydań, instalacja oraz prywatne dodatki.
+- [Inwentarz narzędzi VS Code Copilot](docs/copilot-tool-inventory.md) — migawka i sposób porównywania prób.
