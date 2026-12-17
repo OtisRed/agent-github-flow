@@ -143,7 +143,7 @@ class Task:
         self.temp = plain(self.root / ".tmp" / key)
         self.branch = "codex/" + key
 
-    def start(self, managed, owner=None):
+    def start(self, managed, owner=None, *, grant=None):
         require(owner or not self.record.with_suffix(".request").exists(), "pending request")
         require(not self.record.exists() and not self.temp.exists(), "task exists")
         sha = sync()
@@ -154,6 +154,8 @@ class Task:
                     origin=origin_id(), managed=managed, files={}, state="creating",
                     created_by="git", attachment="unknown" if managed else "not-applicable",
                     issue=int(self.key.split("-")[0]) if self.key[0].isdigit() else None)
+        if grant is not None:
+            data.update(grant=grant, reservation=dict(state="ready"))
         if owner:
             data["reservation"] = dict(owner=owner, state="held")
         write(self.record, data)
@@ -223,6 +225,85 @@ def prepare():
     require(not failures, f"{len(failures)} preparation(s) pending")
 
 
+LABEL = "workspace-requested"
+PILOT = "OtisRed/agent-github-flow"
+OWNER_ID = 28675024
+
+
+def eligible(row):
+    number = row["number"]
+    return (type(number) is int and number > 0 and "pull_request" not in row
+            and row["state"] == "open" and row["url"] == f"https://api.github.com/repos/{PILOT}/issues/{number}"
+            and any(label["name"] == LABEL for label in row["labels"]))
+
+
+def label_event(number):
+    events = api(PILOT, f"issues/{number}/events?per_page=100", True)
+    relevant = [e for e in events if e["event"] in ("closed", "reopened", "transferred")
+                or (e["event"] in ("labeled", "unlabeled") and e["label"]["name"] == LABEL)]
+    latest = max(relevant, key=lambda e: (e["created_at"], e["id"]), default=None)
+    require(latest and latest["event"] == "labeled" and type(latest["id"]) is int
+            and latest["id"] > 0 and (latest["actor"] or {}).get("id") == OWNER_ID,
+            "missing or untrusted label grant")
+    return latest["id"]
+
+
+def verify_request(number, event):
+    row = api(PILOT, f"issues/{number}")
+    require(eligible(row) and row["number"] == number and label_event(number) == event,
+            "workspace request changed")
+
+
+def prepare_label(number):
+    task = Task(f"{number}-workspace")
+    event = label_event(number)
+    with exclusive(task):
+        verify_request(number, event)
+        if not task.record.exists():
+            for record in task.record.parent.glob("*.json"):
+                other = json.loads(plain(record).read_text(encoding="utf8"))
+                require(other.get("issue") != number or other.get("state") == "complete",
+                        "existing workspace for issue")
+            require(not list(task.record.parent.glob(f"{number}-*.request"))
+                    and not (task.record.parent / f"{number}.request").exists(), "pending request")
+            task.start(False, grant=event)
+        data = task.read()
+        require(data.get("grant") == event and data["state"] == "active"
+                and data["issue"] == number and data["managed"] is False,
+                "different or completed workspace")
+        require(data["reservation"]["state"] in ("ready", "held"), "already released")
+        verify_request(number, event)
+        run("gh", "api", "--hostname", "github.com", "--method", "DELETE",
+            f"repos/{PILOT}/issues/{number}/labels/{LABEL}", "--silent")
+
+
+def watch_once():
+    pilot_root()
+    rows = api(PILOT, f"issues?state=open&labels={LABEL}&per_page=100", True)
+    failures = []
+    for row in rows:
+        if eligible(row):
+            try:
+                prepare_label(row["number"])
+            except ValueError as error:
+                failures.append(row["number"])
+                print("blocked", row["number"], error)
+    require(not failures, "inspect blocked workspace requests")
+
+
+def claim(task, owner):
+    request(task, owner)  # same owner syntax as local reservations
+    data = task.read()
+    require(data.get("grant") and data["state"] == "active" and not data["managed"]
+            and data["reservation"] in (dict(state="ready"), dict(state="held", owner=owner)),
+            "workspace unavailable")
+    path = checkout(task, data, data["base"])
+    require(path is not None, "missing workspace")
+    data["reservation"] = dict(owner=owner, state="held")
+    write(task.record, data)
+    print(path, data["base"], sep="\n")
+
+
 def release(task, owner):
     data = task.read()
     require(data["state"] == "active" and data.get("reservation") ==
@@ -242,6 +323,8 @@ def origin_id():
 
 
 def register(task, data, args):
+    if "grant" in data:
+        require(data["reservation"]["state"] == "held", "claim workspace first")
     require(data["state"] == "active", "task no longer active")
     for field in ("issue", "pr"):
         value = getattr(args, field)
@@ -607,11 +690,12 @@ def main():
     clean.add_argument("--released", action="store_true")
     clean.add_argument("--environment", choices=("removed", "not-created", "retained"))
     clean.add_argument("--queue", action="store_true")
-    for action in ("request", "release"):
+    for action in ("request", "release", "claim"):
         commands.add_parser(action).add_argument("--owner", required=True)
     for command in commands.choices.values():
         command.add_argument("key")
     commands.add_parser("check-pilot")
+    commands.add_parser("watch-once")
     commands.add_parser("prepare")
     commands.add_parser("retry")
     commands.add_parser("queue-status")
@@ -634,10 +718,10 @@ def main():
     if args.action == "project":
         print(json.dumps(project_plan(args.repository, args.apply)))
         return
-    if args.action in ("retry", "prepare"):
+    if args.action in ("retry", "prepare", "watch-once"):
         os.environ.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1", GCM_INTERACTIVE="Never")
-        return retry() if args.action == "retry" else prepare()
-    if args.action in ("request", "release"):
+        return {"retry": retry, "prepare": prepare, "watch-once": watch_once}[args.action]()
+    if args.action in ("request", "release", "claim"):
         pilot_root()
     task = Task(args.key)
     if args.action == "start":
@@ -650,6 +734,8 @@ def main():
             task.start(args.codex)
         elif args.action == "request":
             reserve(task, args.owner)
+        elif args.action == "claim":
+            claim(task, args.owner)
         elif args.action == "release":
             release(task, args.owner)
         elif args.action == "cleanup":
