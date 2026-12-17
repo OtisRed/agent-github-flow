@@ -112,7 +112,7 @@ def stage_one(store, backlog):
     return True
 
 
-def collect_in_background(store, clients, repository_ids, stop):
+def collect_in_background(store, clients, repository_ids, stop, *, startup=False):
     """Collect candidates read-only without holding up the sole issue worker."""
     results = queue.SimpleQueue()
 
@@ -126,7 +126,8 @@ def collect_in_background(store, clients, repository_ids, stop):
                 try:
                     known = store.known_issue_numbers(repository_id)
                     with request_scope('scan', repository_id):
-                        candidates = client.reconciliation_candidates(enrolled_at, known)
+                        options = {"proofs": store.startup_proofs(repository_id)} if startup else {}
+                        candidates = client.reconciliation_candidates(enrolled_at, known, **options)
                 except Exception:
                     results.put((repository_id, None, time.monotonic() - started))
                 else:

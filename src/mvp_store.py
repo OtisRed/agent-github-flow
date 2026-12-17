@@ -171,6 +171,12 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS queue_info (
                 position INTEGER PRIMARY KEY, live INTEGER NOT NULL, queued_at REAL NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS scan_proofs (
+                repository_id INTEGER NOT NULL, issue_number INTEGER NOT NULL,
+                generation INTEGER NOT NULL, version TEXT NOT NULL, checked REAL NOT NULL,
+                PRIMARY KEY(repository_id, issue_number))""")
+            now = self.clock()
+            db.execute("DELETE FROM scan_proofs WHERE checked <= ? OR checked > ?", (now - 86400, now))
             # A rollback may have drained entries without updating this table.
             db.execute("DELETE FROM queue_info WHERE position NOT IN (SELECT position FROM work_queue)")
         self.scheduled = True
@@ -291,6 +297,20 @@ class Store:
             row = db.execute("SELECT * FROM issues WHERE repository_id=? AND issue_number=?", key).fetchone()
             return dict(row) if row else None
 
+    def startup_proofs(self, repository_id):
+        """Only recent completed work, never pending events or tracked history."""
+        if not self.scheduled:
+            return {}
+        now = self.clock()
+        with closing(self._connect()) as db:
+            rows = db.execute("""SELECT issue_number, version FROM issues i
+                JOIN scan_proofs p USING(repository_id, issue_number, generation)
+                WHERE repository_id=? AND generation=completed_generation
+                  AND generation>blocked_generation AND uncertain_since IS NULL
+                  AND comment_id IS NULL AND reopen_id IS NULL AND error_code IS NULL
+                  AND checked > ? AND checked <= ?""", (_positive(repository_id), now - 86400, now))
+            return {number: version for number, version in rows}
+
     def known_issue_numbers(self, repository_id):
         """Preserve every recorded issue during a bulk reconciliation scan."""
         with closing(self._connect()) as db, db:
@@ -396,7 +416,7 @@ class Store:
                 raise ValueError("No uncertain write")
 
     def complete(self, repository_id, issue_number, generation, *, comment_id=None, comment_digest=None,
-                 reopen_id=None, recheck=False):
+                 reopen_id=None, recheck=False, scan_version=None):
         """Commit checked work and checkpoint, leaving newer wakeups pending."""
         key = (_positive(repository_id), _positive(issue_number))
         _positive(generation)
@@ -417,4 +437,9 @@ class Store:
                  generation, generation, generation))
             if result.rowcount != 1:
                 raise ValueError("Invalid generation or uncertain write")
+            if self.scheduled and scan_version:
+                db.execute("INSERT OR REPLACE INTO scan_proofs VALUES (?, ?, ?, ?, ?)",
+                           (*key, generation, scan_version, self.clock()))
+            elif self.scheduled:
+                db.execute("DELETE FROM scan_proofs WHERE repository_id=? AND issue_number=?", key)
             self._requeue(db, key)

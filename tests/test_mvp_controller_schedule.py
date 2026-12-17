@@ -104,7 +104,8 @@ class NightlyControllerTests(unittest.TestCase):
             if tick == 1:
                 raise OSError("synthetic backup error")
 
-        def collect(_store, _clients, repositories, _stop):
+        def collect(_store, _clients, repositories, _stop, *, startup):
+            self.assertEqual(startup, tick == 0)
             self.assertEqual(repositories, [20])
             actions.append((tick, "collect"))
             if tick == 0:

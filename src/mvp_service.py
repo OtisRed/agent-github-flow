@@ -363,7 +363,8 @@ def run(config):
                 stop.wait(1)
                 continue
             if maintenance.collect:
-                scan_results = collect_in_background(store, scan_clients, sorted(pending_scans), stop)
+                scan_results = collect_in_background(store, scan_clients, sorted(pending_scans), stop,
+                                                     startup=scan_reason == "startup")
                 scan_results_epoch = scan_epoch
             if maintenance.advance_deadline:
                 next_scan = time.monotonic() + 60

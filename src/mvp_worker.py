@@ -129,7 +129,10 @@ def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flo
                and current["state"] == "CLOSED" and current["status"] == "done"
                and decision == {"kind": "target", "status": "done"})
     if decision["kind"] == "no-change" or settled:
-        store.complete(repo, number, generation)
+        if settled and current.get("scan_version") and not current.get("latest_reopen") and not row.get("comment_id"):
+            store.complete(repo, number, generation, scan_version=current["scan_version"])
+        else:
+            store.complete(repo, number, generation)
         return {"kind": "completed"}
 
     # Two complete reads reduce stale decisions; GitHub offers no conditional
