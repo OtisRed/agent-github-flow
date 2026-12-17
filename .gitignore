@@ -1,4 +1,6 @@
 /worktrees/
+/.worktrees/
+/.tmp/
 .env
 .env.*
 !.env.example
