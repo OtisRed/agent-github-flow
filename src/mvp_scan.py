@@ -119,7 +119,8 @@ def collect_in_background(store, clients, repository_ids, stop):
                 except Exception:
                     results.put((repository_id, None, time.monotonic() - started))
                 else:
-                    results.put((repository_id, candidates, time.monotonic() - started))
+                    results.put((repository_id, candidates, time.monotonic() - started,
+                                 dict(getattr(client, "scan_locators", {}))))
         finally:
             results.put(None)
 
