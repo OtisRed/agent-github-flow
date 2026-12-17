@@ -6,7 +6,7 @@ import sqlite3
 from archive_cleanup import read_cleanup
 from deployment_source import pull_request_merge_oid
 from mvp_credentials import AppToken, read_private_file
-from mvp_decision import _id
+from mvp_decision import _date, _id
 from mvp_errors import GitHubRequestError
 from mvp_github import GitHub, request
 from promotion_plan import SHA
@@ -14,6 +14,51 @@ from promotion_notice import notice_body, notice_exists, notice_required
 from promotion_schedule import promotion_mode
 from selective_promotion_github import ObservationError, _completed_cycle, _merged_sources, _pages, _require
 from selective_promotion_receipt import read_receipt
+
+
+def historical_merges(project):
+    """Index explicit, single-source exceptions by closed cycle. Never infer a new cutoff."""
+    rows = project.get("archive_historical_merges", [])
+    if not isinstance(rows, list):
+        raise ValueError("Invalid archive merge list")
+    result = {}
+    ids = {"issue", "cycle", "source_pr", "promotion_pr"}
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != ids | {"merge"}
+                or not all(_id(row[k]) for k in ids)
+                or not isinstance(row["merge"], str) or not SHA.fullmatch(row["merge"])):
+            raise ValueError("Invalid archive merge")
+        key = row["issue"], row["cycle"]
+        if key in result:
+            raise ValueError("Ambiguous archive merge")
+        result[key] = row
+    return result
+
+
+def _historical_merge(pin, sources, repo_id, main, closed, fetch, contains, merge_oid):
+    """Require the original source as the second parent of the exact promotion bridge."""
+    _require(len(sources) == 1 and sources[0]["pr"] == pin["source_pr"], "source-set-changed")
+    pr, sha = pin["promotion_pr"], pin["merge"]
+    row = fetch(f"pulls/{pr}")
+    _require(row["number"] == pr and row["merged"] is True
+             and (row.get("merge_commit_sha") or merge_oid(pr)) == sha
+             and row["base"]["ref"] == "main" and row["base"]["repo"]["id"] == repo_id
+             and row["head"]["repo"]["id"] == repo_id and _date(row["merged_at"]) >= closed,
+             "historical-pr-mismatch")
+    base, head, source = row["base"]["sha"], row["head"]["sha"], sources[0]["sha"]
+    _require(all(isinstance(x, str) and SHA.fullmatch(x) for x in (head, base, source))
+             and contains(sha, main), "historical-merge-not-on-main")
+
+    def tree(commit, parents=None):
+        data = fetch(f"git/commits/{commit}")
+        _require(data["sha"] == commit and SHA.fullmatch(data["tree"]["sha"])
+                 and (parents is None or [p["sha"] for p in data["parents"]] == parents),
+                 "historical-commit-mismatch")
+        return data["tree"]["sha"]
+
+    _require(tree(sha, [base, head]) == tree(head, [base, source]) == tree(source),
+             "historical-tree-mismatch")
+    return dict(promotion="historical-merge", promotion_pr=pr, merge=sha)
 
 
 def read_archive_promotion(issue, project, state_path, transport, token, project_status, *, with_cleanup=False,
@@ -67,8 +112,11 @@ def read_archive_promotion(issue, project, state_path, transport, token, project
                 _require(target["number"] == recipient and "pull_request" not in target,
                          "invalid-worktree-recipient")
         main, smoke = refs()
-        sources = _merged_sources(fetch, {issue: (start, end)}, repo_id,
-                                  lambda pr: pull_request_merge_oid(transport, token, owner, name, pr))
+
+        def merge_oid(pr):
+            return pull_request_merge_oid(transport, token, owner, name, pr)
+
+        sources = _merged_sources(fetch, {issue: (start, end)}, repo_id, merge_oid)
         _require(bool(sources) or with_cleanup, "no-source-pr")
         source_prs = [{"pr": pr, "sha": sha} for pr, (_, sha) in sorted(sources.items())]
         _require(len({source["sha"] for source in source_prs}) == len(source_prs), "ambiguous-source-merge")
@@ -84,6 +132,8 @@ def read_archive_promotion(issue, project, state_path, transport, token, project
             result["promotion"] = "not-applicable"
         elif mode == "prefix":
             _require(all(contains(source["sha"], main) for source in source_prs), "source-not-on-main")
+        elif not matches and (pin := historical_merges(project).get((issue, cycle))):
+            result.update(_historical_merge(pin, source_prs, repo_id, main, end, fetch, contains, merge_oid))
         elif not matches and project.get("archive_legacy_prefix_tip") is not None:
             tip = project["archive_legacy_prefix_tip"]
             _require(isinstance(tip, str) and SHA.fullmatch(tip), "invalid-legacy-prefix-tip")
@@ -95,10 +145,11 @@ def read_archive_promotion(issue, project, state_path, transport, token, project
             entry = matches[0]
             _require(sorted(entry["source_prs"], key=lambda item: item["pr"]) == source_prs, "source-set-changed")
             result.update(promotion_pr=entry["promotion_pr"], squash=entry["squash"])
-            if with_cleanup and notice_required(fetch, project, entry["promotion_pr"]):
-                body = notice_body(owner, name, cycle, entry["promotion_pr"], entry["squash"])
-                _require(notice_exists(fetch, issue, body, project["admission_sync_bot_id"]),
-                         "promotion-notice-missing")
+        if with_cleanup and "promotion_pr" in result and notice_required(fetch, project, result["promotion_pr"]):
+            revision = result["merge"] if "merge" in result else result["squash"]
+            body = notice_body(owner, name, cycle, result["promotion_pr"], revision)
+            _require(notice_exists(fetch, issue, body, project["admission_sync_bot_id"]),
+                     "promotion-notice-missing")
         if with_cleanup:
             _require((cleanup["scope"] == "code") == bool(source_prs), "cleanup-scope-mismatch")
         _require(_completed_cycle(fetch, project_status, issue, allow_not_planned=with_cleanup) == (cycle, start, end)
