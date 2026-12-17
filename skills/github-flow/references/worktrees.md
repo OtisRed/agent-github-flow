@@ -84,6 +84,44 @@ To roll back, stop submitting requests, let preparation finish, disable
 AGF prepare, inspect pending requests and finish reservations with this
 version before downgrading. Older scripts do not enforce reservations.
 
+## Windows label requests (AGF pilot)
+
+Use one trusted Windows machine only. From the prepared AGF primary, run
+the installed install-cleanup.ps1 with -PrepareRoot (Get-Location).Path,
+-WatchLabels and -PythonPath pointing to the same standalone Python as
+AGF cleanup. Inspect, then add -Install. AGF workspace requests runs
+once a minute while the user is logged in, with overlapping runs ignored.
+It uses authenticated gh on github.com. An empty poll costs one REST call.
+
+Only an explicit workspace-requested label from the repository owner on
+an open AGF issue requests preparation. No title, comment or status is
+executed. An authorized client may request it only where host rules permit.
+Never use a label to bypass mandatory worktree creation or attachment.
+When the host requires that route, use it for new worktrees or consume
+an independently prepared directory where allowed. Check existing records
+first, including when a label disappears. Do not start a parallel checkout.
+
+The worker reserves <number>-workspace, verifies the grant again and
+removes just that label. Removal is not atomic with the last read.
+Removing a label cannot cancel or remove an existing workspace. Inspect
+failed jobs with the installed task.py watch-once only when authorized
+to process all pending requests. Old cycles, conflicting tasks and
+incomplete records require inspection; never delete a lock to retry.
+
+From the primary, after confirming the record is active and ready:
+
+~~~powershell
+$owner = [guid]::NewGuid().ToString('N')
+python -B $task claim 123-workspace --owner $owner
+~~~
+
+Proceed only after a successful claim. Keep the ID with this task.
+Check the returned base and path against current origin/smoke before
+editing. Use register, release and cleanup as above. A second owner
+cannot claim the same reservation. A ready workspace never expires.
+Disable-ScheduledTask -TaskName 'AGF workspace requests' stops further
+polling. Finish pending reservations before reverting the installed skill.
+
 ## Before creating a task worktree
 
 1. Verify the origin repository. Fetch main and smoke in one operation and record the full SHAs of refs/remotes/origin/main and refs/remotes/origin/smoke. Stop if the fetch or either remote ref is unavailable.
