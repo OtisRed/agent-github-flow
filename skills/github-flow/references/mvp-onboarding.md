@@ -1,5 +1,7 @@
 # Onboarding to the current MVP
 
+Check [task lifecycle](worktrees.md#one-entry-point) before the first task. Verify /.worktrees/ and /.tmp/ are ignored and untracked in the primary checkout. Confirm the shared start and register commands, mandatory host options and cleanup ownership. Record existing adapter exceptions and migrate separately.
+
 Use this sequence for a new repository or an existing project's controlled migration. The agent performs the supported setup within the authorized scope; ask the owner only when their authentication, a genuine decision, missing access, or the active tool's policy requires their participation. A checklist or green diagnostic alone is not a completed onboarding.
 
 ## 1. Establish the actual starting point

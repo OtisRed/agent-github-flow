@@ -1,0 +1,343 @@
+"""Shared GitHub Flow task workspace CLI. Use from any checkout of the repo."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def run(*args, cwd=None):
+    return subprocess.check_output(args, cwd=cwd, encoding="utf-8").rstrip("\n")
+
+
+def git(*args, cwd=None):
+    return run("git", *args, cwd=cwd)
+
+
+def ref(name):
+    return git("rev-parse", "--verify", "refs/" + name)
+
+
+def trees():
+    records = git("worktree", "list", "--porcelain", "-z").strip("\0")
+    for record in records.split("\0\0"):
+        yield dict(line.partition(" ")[::2] for line in record.split("\0"))
+
+
+def sync():
+    git("fetch", "origin", "main", "smoke")
+    targets = {b: ref("remotes/origin/" + b) for b in ("main", "smoke")}
+    for b, sha in targets.items():
+        name = "refs/heads/" + b
+        old = git("for-each-ref", "--format=%(objectname)", name)
+        if old == sha:
+            continue
+        if not old:
+            git("branch", "--track", b, "origin/" + b)
+            continue
+        require(git("merge-base", old, sha) == old, b + " diverged or ahead")
+        occupied = [t["worktree"] for t in trees() if t.get("branch") == name]
+        if occupied:
+            path, = occupied
+            require(not git("status", "--porcelain", cwd=path)
+                    and git("symbolic-ref", "HEAD", cwd=path) == name
+                    and git("rev-parse", "HEAD", cwd=path) == old, b + " busy")
+            git("merge", "--ff-only", sha, cwd=path)
+        else:
+            git("update-ref", name, sha, old)
+    for b, sha in targets.items():
+        require(ref("heads/" + b) == ref("remotes/origin/" + b) == sha, b + " changed")
+    return targets["smoke"]
+
+
+def plain(path):
+    require(not path.is_symlink() and not getattr(path, "is_junction", lambda: False)()
+            and path.resolve() == path, "redirected path: " + str(path))
+    return path
+
+
+def ensure_ignored(root):
+    for name in (".tmp", ".worktrees"):
+        plain(root / name)
+        require(not git("ls-files", "--", name, cwd=root), "tracked " + name)
+        probe = name + "/agf-probe"
+        if subprocess.run(["git", "check-ignore", "-q", probe], cwd=root).returncode:
+            exclude = Path(git("rev-parse", "--path-format=absolute",
+                               "--git-common-dir", cwd=root)) / "info" / "exclude"
+            exclude.parent.mkdir(exist_ok=True)
+            with plain(exclude).open("a", encoding="utf8") as file:
+                file.write("\n/" + name + "/\n")
+        git("check-ignore", probe, cwd=root)
+        (root / name).mkdir(exist_ok=True)
+
+
+def inventory(folder):
+    plain(folder)
+    result = {}
+    if folder.exists():
+        for path in folder.iterdir():
+            require(plain(path).is_file() and path.stat().st_nlink == 1,
+                    "only single-link scratch files supported")
+            with path.open("rb") as file:
+                result[path.name] = hashlib.file_digest(file, "sha256").hexdigest()
+    return result
+
+
+def write(path, data):
+    tmp = plain(path.with_suffix(".writing"))
+    with tmp.open("x", encoding="utf8") as f:
+        json.dump(data, f, indent=2)
+    tmp.replace(path)
+
+
+class Task:
+    def __init__(self, key):
+        require(re.fullmatch(r"[1-9][0-9]*(?:-[a-z0-9]+)*|quickfix-[a-z0-9]+(?:-[a-z0-9]+)*", key),
+                "use issue[-slug] or quickfix-slug")
+        self.root = Path(next(trees())["worktree"]).resolve()
+        self.key = key
+        self.record = plain(self.root / ".worktrees" / (key + ".json"))
+        self.temp = plain(self.root / ".tmp" / key)
+        self.branch = "codex/" + key
+
+    def start(self, managed):
+        require(not self.record.exists() and not self.temp.exists(), "task exists")
+        sha = sync()
+        path = (Path.home() / ".codex" / "worktrees" / self.key / self.root.name
+                if managed else self.root / ".worktrees" / self.key)
+        require(not plain(path).exists(), "destination exists")
+        data = dict(key=self.key, branch=self.branch, path=str(path), base=sha,
+                    origin=origin_id(), managed=managed, files={}, state="creating",
+                    issue=int(self.key.split("-")[0]) if self.key[0].isdigit() else None)
+        write(self.record, data)
+        self.temp.mkdir()
+        git("worktree", "add", "-b", self.branch, str(path), sha, cwd=self.root)
+        require(git("rev-parse", "HEAD", cwd=path) == sha, "unexpected HEAD")
+        data["state"] = "active"
+        write(self.record, data)
+        print(path, self.temp, sha, sep="\n")
+
+    def read(self):
+        data = json.loads(self.record.read_text(encoding="utf8"))
+        require(data["key"] == self.key and data["branch"] == self.branch
+                and data["origin"] == origin_id() and data["state"] != "creating",
+                "incomplete task or origin mismatch")
+        return data
+
+
+def origin_id():
+    return hashlib.sha256(git("remote", "get-url", "origin").encode()).hexdigest()
+
+
+def register(task, data, args):
+    require(data["state"] == "active", "task no longer active")
+    for field in ("issue", "pr"):
+        value = getattr(args, field)
+        if value is not None:
+            require(value > 0 and data.get(field) in (None, value), "invalid or conflicting " + field)
+            data[field] = value
+    if args.disposable:
+        files = inventory(task.temp)
+        for name in args.disposable:
+            require(name in files and name not in data["files"], "unknown or already registered file")
+            data["files"][name] = files[name]
+    write(task.record, data)
+
+
+
+def repository():
+    url = git("remote", "get-url", "origin")
+    require(url == git("remote", "get-url", "--push", "--all", "origin"), "different push target")
+    match = re.fullmatch(r"(?:https://github.com/|git@github.com:)([\w.-]+/[\w.-]+?)(?:\.git)?", url)
+    require(match, "expected GitHub origin")
+    return match[1]
+
+
+def api(repo, endpoint, pages=False):
+    args = ["gh", "api", "--hostname", "github.com", "repos/" + repo + "/" + endpoint]
+    if pages:
+        return [row for page in json.loads(run(*args, "--paginate", "--slurp")) for row in page]
+    return json.loads(run(*args))
+
+
+def cycle(repo, issue):
+    path = f"issues/{issue}"
+    events = api(repo, path + "/events?per_page=100", True)
+    last = [e for e in events if e["event"] in ("closed", "reopened")]
+    info = api(repo, path)
+    require(last and last[-1]["event"] == "closed" and info["state"] == "closed"
+            and info["closed_at"] == last[-1]["created_at"] and "pull_request" not in info,
+            "no verified closure")
+    return last[-1]["id"]
+
+
+def source(repo, data):
+    pr = api(repo, f"pulls/{data['pr']}")
+    head = pr["head"]
+    require(pr["merged"] and pr["base"]["ref"] == "smoke"
+            and head["repo"]["full_name"].lower() == repo.lower()
+            and head["ref"] == data["branch"]
+            and re.findall(r"(?im)^Refs[ \t]+#(\d+)[ \t]*\r?$", pr["body"] or "")
+            == [str(data["issue"])], "PR mismatch")
+    for sha in (pr["merge_commit_sha"], head["sha"]):
+        require(git("merge-base", sha, "refs/remotes/origin/smoke") == sha,
+                "integration unverified, fetch smoke or inspect squash")
+    return head["sha"]
+
+
+def branches(task, sha):
+    name = "refs/heads/" + task.branch
+    local = git("for-each-ref", "--format=%(objectname)", name)
+    remote = git("ls-remote", "--refs", "origin", name)
+    require(local in ("", sha) and remote in ("", sha + "\t" + name), "branch moved")
+    return name, local, remote
+
+
+def checkout(task, data, sha):
+    path = plain(Path(data["path"]))
+    expected = (Path.home() / ".codex" / "worktrees" / task.key / task.root.name
+                if data["managed"] else task.root / ".worktrees" / task.key)
+    require(path == expected, "path mismatch")
+    matches = [t for t in trees() if Path(t["worktree"]) == path
+               or t.get("branch") == "refs/heads/" + task.branch]
+    if not matches and not path.exists():
+        return None
+    require(len(matches) == 1 and Path(matches[0]["worktree"]) == path
+            and matches[0].get("branch") == "refs/heads/" + task.branch
+            and matches[0]["HEAD"] == sha and "locked" not in matches[0]
+            and not Path.cwd().resolve().is_relative_to(path), "busy or different worktree")
+    require(not git("--no-optional-locks", "status", "--porcelain", "--ignored",
+                    "--untracked-files=all", cwd=path), "dirty or ignored files")
+    return path
+
+
+def clear_files(task, data):
+    files = inventory(task.temp)
+    require(files.items() <= data["files"].items(), "unknown or changed scratch files")
+    return files
+
+
+def publish(repo, data, event, environment):
+    issue = data["issue"]
+    temp = "removed" if data["files"] else "not-created"
+    marker = f"[ARCHIVE-CLEANUP]\nCycle: {event}\n"
+    body = (marker + f"Scope: code\nWorktrees: removed\nBranches: removed\n"
+            f"Temporary: {temp}\nEnvironment: {environment}")
+    path = f"issues/{issue}/comments"
+    me = int(run("gh", "api", "--hostname", "github.com", "user", "--jq", ".id"))
+
+    def latest():
+        rows = api(repo, path + "?per_page=100", True)
+        return next((r for r in reversed(rows) if r["user"]["id"] == me
+                     and r["body"].replace("\r\n", "\n").startswith(marker)), None)
+
+    row = latest()
+    require(cycle(repo, issue) == event, "closure changed")
+    if row and row["body"].replace("\r\n", "\n") == body:
+        require(row["created_at"] == row["updated_at"], "edited receipt")
+        return
+    require(not row or ": blocked" in row["body"], "inspect different receipt")
+    run("gh", "api", "--hostname", "github.com", f"repos/{repo}/{path}", "-f", "body=" + body)
+    row = latest()
+    require(row and row["body"].replace("\r\n", "\n") == body, "receipt unverified")
+
+
+def cleanup(task, data, args):
+    require(data.get("pr") and data.get("issue"), "register PR and issue first")
+    repo = repository()
+    event = cycle(repo, data["issue"])
+    require(data.get("cycle", event) == event, "different closure, inspect manually")
+    if args.apply:
+        require(Path.cwd().resolve() == task.root, "apply only from primary checkout")
+        require(args.released and args.environment, "confirm release and environment")
+        sync()
+    sha = source(repo, data)
+    name, local, remote = branches(task, sha)
+    path = checkout(task, data, sha)
+    files = clear_files(task, data)
+    require(not api(repo, f"pulls?state=open&head={repo.split('/')[0]}:{task.branch}")
+            and not api(repo, f"pulls?state=open&base={task.branch}"), "open PR")
+    print(json.dumps(dict(cycle=event, sha=sha, worktree=bool(path), managed=data["managed"],
+                          local=bool(local), remote=bool(remote), files=list(files))))
+    if not args.apply:
+        if path and data["managed"]:
+            print("blocked: release in host, then retry")
+        return
+    require(not path or not data["managed"], "release in host, then retry")
+    require(cycle(repo, data["issue"]) == event, "closure changed")
+    if data["state"] == "complete":
+        require(not (local or remote or path or files or task.temp.exists()), "resources reused")
+        require(data.get("environment") == args.environment, "environment changed")
+        publish(repo, data, event, args.environment)
+        return
+    data.update(state="cleaning", cycle=event, environment=args.environment)
+    write(task.record, data)
+    if path:
+        require(checkout(task, data, sha) == path, "checkout changed")
+        git("worktree", "remove", str(path), cwd=task.root)
+    require(checkout(task, data, sha) is None, "worktree remains")
+    if remote:
+        git("push", "--no-follow-tags", "--force-with-lease=" + name + ":" + sha, "origin", ":" + name)
+    if local:
+        require(checkout(task, data, sha) is None, "branch occupied")
+        git("update-ref", "-d", name, sha)
+    require(not any(branches(task, sha)[1:]), "branch remains")
+    for filename in clear_files(task, data):
+        (task.temp / filename).unlink()
+    if task.temp.exists():
+        task.temp.rmdir()
+    publish(repo, data, event, args.environment)
+    data.update(state="complete")
+    write(task.record, data)
+    print("verified")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="action", required=True)
+    start = commands.add_parser("start")
+    start.add_argument("--codex", action="store_true")
+    add = commands.add_parser("register")
+    add.add_argument("--issue", type=int)
+    add.add_argument("--pr", type=int)
+    add.add_argument("--disposable", action="append")
+    clean = commands.add_parser("cleanup")
+    clean.add_argument("--apply", action="store_true")
+    clean.add_argument("--released", action="store_true")
+    clean.add_argument("--environment", choices=("removed", "not-created", "retained"))
+    for command in commands.choices.values():
+        command.add_argument("key")
+    args = parser.parse_args()
+    task = Task(args.key)
+    if args.action == "start":
+        ensure_ignored(task.root)
+    if args.action == "cleanup" and not args.apply:
+        cleanup(task, task.read(), args)
+        return
+    lock = task.record.with_suffix(".lock")
+    handle = lock.open("x")
+    try:
+        with handle:
+            if args.action == "start":
+                task.start(args.codex)
+            elif args.action == "cleanup":
+                cleanup(task, task.read(), args)
+            else:
+                register(task, task.read(), args)
+    finally:
+        lock.unlink()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError, KeyError) as error:
+        sys.exit(f"blocked: {error}")
