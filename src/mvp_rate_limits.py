@@ -40,6 +40,15 @@ class RateLimits:
         if wait > 0 or any(key in self.probes for key in keys):
             raise GitHubRequestError('rate-deferred', retry_seconds=max(5, math.ceil(wait)))
 
+    def issue_reads_paused(self):
+        """All status clients share the installation and Project budgets."""
+        with self.lock:
+            now = self.monotonic()
+            return any(self.cooldowns.get(key, (0, 0))[0] > now or key in self.probes
+                       for key in (('app-installation', 'core'), ('app-installation', 'all'),
+                                   ('project-pat', 'core'), ('project-pat', 'graphql'),
+                                   ('project-pat', 'all'), ('app-auth', 'core'), ('app-auth', 'all')))
+
     def check(self, token, resource):
         with self.lock:
             self._check(self._keys(token, resource), self.monotonic())
