@@ -1,12 +1,18 @@
 # Run from the trusted, installed github-flow skill. No elevation or stored password.
 [CmdletBinding()]
-param([switch]$Install)
+param([switch]$Install, [string]$PythonPath)
 
 $ErrorActionPreference = 'Stop'
 $name = 'AGF cleanup'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $script = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'task.py')).Path
-$python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+if (!$PythonPath) {
+    $PythonPath = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+}
+$python = (Get-Item -LiteralPath $PythonPath).FullName
+if ($python -match 'WindowsApps' -or (Split-Path -Leaf $python) -ne 'python.exe') {
+    throw 'Pass -PythonPath with a standalone Python 3.12+ python.exe outside WindowsApps'
+}
 & $python -I -B -c 'import sys; sys.exit(sys.version_info < (3,12))'
 if ($LASTEXITCODE -ne 0) { throw 'Python 3.12+ required' }
 $null = Get-Command git.exe, gh.exe -CommandType Application
