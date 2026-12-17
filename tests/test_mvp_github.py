@@ -448,6 +448,77 @@ class GitHubTests(unittest.TestCase):
             "items": {"nodes": [node], "pageInfo": {"hasNextPage": False, "endCursor": "cursor1"}}}}}}
         return node
 
+    def test_full_worker_pass_then_restart_reduces_calls_without_skipping_nightly(self):
+        import tempfile
+        from mvp_store import Store
+        from mvp_worker import process_one
+        self._historical_done()
+        self.transport.status = "done"
+        content = self.transport.item["content"]
+        content["comments"] = 0
+        def transport(path, token, *, body=None):
+            data, link = self.transport(path, token, body=body)
+            if path.endswith("/issues/7"):
+                data = dict(content)
+            if "/issues?" in path and "state=open" not in path:
+                data = [dict(content)]
+            return data, link
+        self.github.transport = transport
+        boundary = "2026-09-01T00:00:00Z"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "flow.sqlite"
+            store = Store(path)
+            store.initialize()
+            store.enable_scheduling()
+            store.enqueue(20, 7)
+            store.complete(20, 7, 1)
+            self.transport.calls.clear()
+            self.assertEqual(self.github.reconciliation_candidates(boundary, {7}), [7])
+            store.enqueue(20, 7, scan=True)
+            from mvp_scan import Rotation
+            row = store.next_pending(Rotation().selection())
+            self.assertEqual(row["foreground"], 0)
+            result = process_one(store, self.github, enrolled_at=boundary, trusted_authors=frozenset({1}), row=row)
+            self.assertEqual(result["kind"], "completed")
+            self.assertEqual(len(self.transport.calls), 10)
+            fresh = Store(path)
+            fresh.enable_scheduling()
+            self.transport.calls.clear()
+            proofs = fresh.startup_proofs(20)
+            self.assertEqual(self.github.reconciliation_candidates(boundary, {7}, proofs=proofs), [])
+            self.assertEqual(len(self.transport.calls), 5)
+            self.assertEqual(self.github.reconciliation_candidates(boundary, {7}), [7])
+
+    def test_restart_needs_matching_issue_cycle_card_and_fresh_done(self):
+        from mvp_github import closed_version
+        node = self._historical_done()
+        content = self.transport.item["content"]
+        content["comments"] = 0
+        live = dict(content)
+        opened = []
+        def transport(path, token, *, body=None):
+            if "/issues?" in path:
+                return (opened if "state=open" in path else [live]), None
+            return self.transport(path, token, body=body)
+        self.github.transport = transport
+        proofs = {7: closed_version(content, "item1")}
+        def scan(**options):
+            return self.github.reconciliation_candidates("2026-09-01T00:00:00Z", {7}, **options)
+        self.assertEqual(scan(), [7])  # nightly
+        self.assertEqual(scan(proofs=proofs), [])
+        for field, value in (("comments", 1), ("closed_at", None), ("state", "open"),
+                             ("node_id", "other"), ("updated_at", "2026-11-02T00:00:00Z")):
+            live[field] = value
+            self.assertEqual(scan(proofs=proofs), [7], field)
+            live.update(content)
+        opened.append(dict(live, state="open"))
+        self.assertEqual(scan(proofs=proofs), [7])
+        opened.clear()
+        node["status"].update(name="review", optionId="option-review")
+        self.assertEqual(scan(proofs=proofs), [7])
+        self.transport.batch = None
+        self.assertEqual(scan(proofs=proofs), [7])
+
     def test_batch_skips_only_historical_done_without_checkpoint(self):
         self._historical_done()
         self.assertEqual(self.github.reconciliation_candidates("2026-11-01T00:00:00Z", set()), [8, 11])

@@ -4,6 +4,7 @@ The App token reads the repository; the user PAT reads and changes the personal
 Project. Each call has a fixed GitHub host, bounded response and no redirects.
 The caller provides the tokens and must protect their storage and access.
 """
+import hashlib
 import json
 import re
 import time
@@ -107,6 +108,23 @@ def _send(req, token, resource):
         raise GitHubRequestError('network') from None
     except (ValueError, UnicodeError):
         raise GitHubRequestError('invalid-data') from None
+
+
+def closed_version(issue, item):
+    """Match the same closed cycle and card across App and Project reads."""
+    if (issue.get("state") != "closed" or not _node(item) or not _node(issue.get("node_id"))
+            or not _id(issue.get("number")) or type(issue.get("comments")) is not int
+            or issue["comments"] < 0 or "pull_request" in issue):
+        return None
+    dates = [issue.get(k) for k in ("created_at", "closed_at", "updated_at")]
+    try:
+        created, closed, updated = map(_date, dates)
+    except (ValueError, TypeError):
+        return None
+    if not created <= closed <= updated:
+        return None
+    identity = [issue["number"], issue["node_id"], item, issue["comments"], *dates]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
 def _node(value):
@@ -336,7 +354,7 @@ class GitHub:
             seen.add(cursor)
         raise ValueError("Batch Project page limit")
 
-    def reconciliation_candidates(self, enrolled_at, known_issues=None):
+    def reconciliation_candidates(self, enrolled_at, known_issues=None, *, proofs=None):
         """Collect existing cards and issues created after enrollment, without writes."""
         boundary = _date(enrolled_at)
         if self.transport is request:
@@ -354,6 +372,7 @@ class GitHub:
         candidates, card_numbers, card_ids = set(), set(), set()
         items = self._project_items()
         historical = {}
+        recent = {}
         locators = {}
         closed = set()
         for item in items:
@@ -381,6 +400,8 @@ class GitHub:
                     locators[number] = (content["node_id"], item["id"], item["node_id"], item["project_url"])
                     if content.get("state") == "closed":
                         closed.add(content["node_id"])
+                if proofs and proofs.get(number) and closed_version(content, item.get("node_id")) == proofs[number]:
+                    recent[number] = item["node_id"]
                 if known_issues is not None and number not in known_issues and _node(item.get("node_id")):
                     try:
                         if (content.get("state") == "closed" and _node(content.get("node_id"))
@@ -400,6 +421,18 @@ class GitHub:
                 raise ValueError("Invalid issue listing")
             if _date(issue.get("created_at")) >= boundary:
                 candidates.add(issue["number"])
+        # A stale Project alone cannot suppress a lost event. Require the
+        # independent repository listing and a fresh batch status as well.
+        if recent:
+            matches = {}
+            for issue in issues:
+                if "pull_request" in issue:
+                    continue
+                number = issue["number"]
+                if number in recent:
+                    matches[number] = (number not in matches and
+                                       closed_version(issue, recent[number]) == proofs[number])
+            recent = {n: item for n, item in recent.items() if matches.get(n)}
         # Also recover previously opened archived issues, including those last
         # updated before enrollment. Do not enqueue unrelated missing cards.
         open_issues = self._rest_pages(repo_path + "/issues", token, params={"state": "open"})
@@ -416,6 +449,8 @@ class GitHub:
                     raise ValueError("Issue identity unavailable")
                 if self._archived_item(number, issue["node_id"]) is not None:
                     candidates.add(number)
+            recent.pop(number, None)
+        historical.update(recent)
         if historical:
             try:
                 done_items = self._batch_done_items()
@@ -655,7 +690,8 @@ class GitHub:
         return {"complete": True, "state": issue["state"].upper(), "status": status,
                 "created_at": issue.get("created_at"), "updated_at": issue.get("updated_at"),
                 "comments": records, "latest_reopen": reopens[-1] if reopens else None,
-                "project_id": project_id, "item_id": item_id, "archived_card": archived}
+                "project_id": project_id, "item_id": item_id, "archived_card": archived,
+                "scan_version": closed_version(again, item_id) if status == "done" and not archived else None}
 
     def unarchive(self, repository_id, issue_number):
         last = self._last
