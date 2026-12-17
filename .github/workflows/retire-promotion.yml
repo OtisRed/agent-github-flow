@@ -1,0 +1,41 @@
+name: Retire AGF promotion branch
+on:
+  workflow_run:
+    workflows: [Repository CI]
+    types: [completed]
+    branches: [smoke]
+  workflow_dispatch:
+    inputs:
+      sync:
+        description: Full smoke merge SHA for read-only inspection
+        type: string
+        required: true
+permissions: {}
+jobs:
+  retire:
+    if: >-
+      github.repository_id == '1441717950' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.id == 1441717950 &&
+      contains(github.event.workflow_run.head_commit.message, ' from OtisRed/sync-main/')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+      - name: Verify the promotion and retire its unchanged branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNC: ${{ github.event.workflow_run.head_sha || inputs.sync }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            python3 scripts/retire_promotion.py "$SYNC" --apply
+          else
+            python3 scripts/retire_promotion.py "$SYNC"
+          fi

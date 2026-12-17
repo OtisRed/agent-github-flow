@@ -106,3 +106,25 @@ Pomijanie synchronizacji dotyczy wpisu w kolejce. Starszy zamknięty prefiks mo�
 W trybie strict GitHub wymaga aktualnego main w historii kandydata. Jeśli wybrany zamknięty prefiks już go zawiera, kontroler używa powiązanego commita. Jeżeli main i wspólna baza mają identyczne drzewa, kontroler składa techniczny commit z rodzicami main i końcem prefiksu oraz drzewem tego prefiksu. Zmiana zawartości na main nadal blokuje promocję.
 
 Gałąź techniczna identyfikuje bazę i źródło. Zmiana bazy wymaga nowego kandydata i własnego CI. Potwierdzenie wdrożenia wiąże rzeczywisty head PR ze źródłami i ponownie sprawdza rodziców oraz drzewo. Ustawienie strict jest osobnym krokiem operacyjnym po potwierdzeniu ścieżki. Przy strict=false nadal obowiązuje dotychczasowy sposób tworzenia kandydata.
+
+## Retencja gałęzi promocji w AGF
+
+Po udanym push CI dla synchronizacji App do smoke workflow
+`retire-promotion.yml` uruchamia skrypt z main. Dla nowych jednorazowych
+kandydatów AGF używaj nazw `codex/selective-<opis>` albo `promote/agf-<opis>`
+(małe litery ASCII, cyfry, kropki, podkreślenia i myślniki). Zarezerwuj te
+nazwy wyłącznie dla publikacji jednego commita przez OtisRed. Pracuj w
+tymczasowym checkoutcie i zwolnij go po publikacji. GitHub nie wykrywa
+czyichś lokalnych checkoutów. Automat usuwa wyłącznie zdalną gałąź kandydata.
+
+Wymagane są scalenie PR do main z manifestem AGF, zgodne drzewo, potwierdzony
+most synchronizacji, oba commity w historii gałęzi docelowych i niezmieniony
+SHA kandydata. Ochrona gałęzi lub otwarty PR blokuje operację. Git push z
+lease chroni zmianę SHA po kontroli. Sprawdzenie otwartych PR nie jest
+atomowe z usunięciem, dlatego nie używaj ponownie tej samej nazwy.
+Dowód promocji zostaje w rejestrze i na main. Nie usuwaj gałęzi sync-main.
+
+Ręczne uruchomienie z main z parametrem sync (pełny SHA scalenia do smoke)
+tylko sprawdza. W razie błędu sprawdź stan refu i ponów pierwotny przebieg
+automatyczny. Wynik absent oznacza, że gałęzi już nie ma. Wyłączenie workflow
+w Actions zatrzymuje sprzątanie bez zatrzymania promocji czy wdrożeń.
