@@ -114,6 +114,30 @@ class GitHubTests(unittest.TestCase):
         self.assertFalse(any("/items?" in path for path in paths))
         self.assertEqual(paths.count("/repos/Owner/Project/issues/7"), 2)
 
+    def test_closed_background_keeps_history_and_rechecks_issue(self):
+        content = self.transport.item["content"]
+        content.update(state="closed", created_at="2026-11-02T00:00:00Z",
+                       updated_at="2026-11-03T00:00:00Z", closed_at="2026-11-03T00:00:00Z")
+        self.transport.status = "done"
+        def transport(path, token, *, body=None):
+            data, link = self.transport(path, token, body=body)
+            if path.endswith("/issues/7"):
+                data = dict(content)
+            return data, link
+        self.github.transport = transport
+        self.github.closed_scan_nodes = {"issue1"}
+        expected = self.github.read(20, 7)
+        self.assertEqual(len(self.transport.calls), 7)
+        self.github.scan_locators = {7: ("issue1", 41, "item1", self.transport.item["project_url"])}
+        self.transport.calls.clear()
+        self.assertEqual(self.github.read_background(20, 7), expected)
+        self.assertEqual(len(self.transport.calls), 6)
+        for endpoint in ("/comments?", "/events?"):
+            self.assertTrue(any(endpoint in call[0] for call in self.transport.calls))
+        self.github.transport = self.transport  # App now sees an open issue.
+        self.github.scan_locators = {7: ("issue1", 41, "item1", self.transport.item["project_url"])}
+        self.assertEqual(self.github.read_background(20, 7)["state"], "OPEN")
+
     def test_scan_locator_reads_live_card_without_relisting_three_pages(self):
         def transport(path, token, *, body=None):
             if "/items?" in path:

@@ -45,7 +45,11 @@ def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flo
         return {"kind": "idle"}
     repo, number, generation = row["repository_id"], row["issue_number"], row["generation"]
     try:
-        current = github.read(repo, number)
+        reader = github.read
+        if (row.get("foreground") == 0 and row["uncertain_since"] is None
+                and row["completed_generation"] > 0 and generation == row["completed_generation"] + 1):
+            reader = getattr(github, "read_background", reader)
+        current = reader(repo, number)
     except Exception as exc:
         _defer_read(store, repo, number, exc)
         return read_failure('snapshot', exc)

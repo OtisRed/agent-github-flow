@@ -131,6 +131,7 @@ class GitHub:
         self._last = None
         self._card_locator = None
         self.scan_locators = {}
+        self.closed_scan_nodes = set()
 
     def read_pr_candidates(self, issue_number):
         if self.pr_flow_token is None:
@@ -352,6 +353,7 @@ class GitHub:
         items = self._project_items()
         historical = {}
         locators = {}
+        closed = set()
         for item in items:
             if (not isinstance(item, dict) or item.get("content_type") not in ("Issue", "PullRequest", "DraftIssue")
                     or "archived_at" not in item):
@@ -375,6 +377,8 @@ class GitHub:
                 if (_node(content.get("node_id")) and _id(item.get("id"))
                         and _node(item.get("node_id")) and isinstance(item.get("project_url"), str)):
                     locators[number] = (content["node_id"], item["id"], item["node_id"], item["project_url"])
+                    if content.get("state") == "closed":
+                        closed.add(content["node_id"])
                 if known_issues is not None and number not in known_issues and _node(item.get("node_id")):
                     try:
                         if (content.get("state") == "closed" and _node(content.get("node_id"))
@@ -418,6 +422,7 @@ class GitHub:
             candidates.difference_update(number for number, item_id in historical.items() if item_id in done_items)
         # Publish only a complete inventory. Never transfer status or issue data.
         self.scan_locators = {n: locators[n] for n in candidates if n in locators}
+        self.closed_scan_nodes = closed
         return sorted(candidates)
 
 
@@ -550,7 +555,26 @@ class GitHub:
                 matches.append(archived)
         return matches[0] if matches else None
 
+    def read_background(self, repository_id, issue_number):
+        """A fresh REST card can supply the opening header for a closed issue."""
+        hint = self.scan_locators.get(issue_number)
+        if repository_id == self.repository_id and hint and hint[0] in self.closed_scan_nodes:
+            if self.transport is request:
+                rate_limits.check(self.project_token, "core")
+                rate_limits.check(self.project_token, "graphql")
+            card = self._find_card(issue_number, hint[0])
+            content = (card or {}).get("content") or {}
+            if (content.get("state") == "closed" and content.get("node_id") == hint[0]
+                    and card.get("archived_at") is None and card.get("node_id") == hint[2]
+                    and content.get("created_at") and content.get("updated_at")
+                    and content.get("closed_at") and "pull_request" not in content):
+                return self._read_snapshot(repository_id, issue_number, card)
+        return self.read(repository_id, issue_number)
+
     def read(self, repository_id, issue_number):
+        return self._read_snapshot(repository_id, issue_number, None)
+
+    def _read_snapshot(self, repository_id, issue_number, opening_card):
         self._last = None
         if repository_id != self.repository_id or type(issue_number) is not int or issue_number <= 0:
             raise ValueError("Unknown issue")
@@ -567,7 +591,7 @@ class GitHub:
                 or repo["full_name"].casefold() != f"{self.owner}/{self.repository}".casefold()):
             raise ValueError("Repository identity changed")
         path = f"/repos/{self.owner}/{self.repository}/issues/{issue_number}"
-        issue, _ = self.transport(path, token)
+        issue = opening_card["content"] if opening_card else self.transport(path, token)[0]
         if (not isinstance(issue, dict) or issue.get("number") != issue_number or not _node(issue.get("node_id"))
                 or issue.get("state") not in ("open", "closed") or "pull_request" in issue):
             raise ValueError("Invalid issue")
@@ -586,7 +610,7 @@ class GitHub:
         if any(not isinstance(item["created_at"], str) or type(item["id"]) is not int for item in reopens):
             raise ValueError("Invalid reopen event")
         reopens.sort(key=lambda item: (item["created_at"], item["id"]))
-        card = self._find_card(issue_number, issue["node_id"])
+        card = opening_card or self._find_card(issue_number, issue["node_id"])
         variables = {"owner": self.project_owner, "number": self.project_number}
         if card is None:
             data = self._graphql(PROJECT_ID_QUERY, variables)
@@ -603,6 +627,10 @@ class GitHub:
         # Re-read the issue header after collecting the snapshot. The worker also reads
         # the complete snapshot twice before it attempts a status change.
         again, _ = self.transport(path, token)
+        if opening_card and (again.get("closed_at") != issue["closed_at"]
+                             or again.get("number") != issue_number or "pull_request" in again
+                             or any(issue.get(k) != again.get(k) for k in ("node_id", "state", "created_at", "updated_at"))):
+            return self.read(repository_id, issue_number)
         if any(issue.get(key) != again.get(key) for key in ("node_id", "state", "created_at", "updated_at")):
             raise ValueError("Issue changed during read")
         numeric_id = card.get("id")
