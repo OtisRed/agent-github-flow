@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from archive_promotion import read_archive_promotion
+from archive_promotion import historical_merges, read_archive_promotion
 from mvp_store import APPLICATION_ID
 from promotion_notice import notice_body
 
@@ -41,9 +41,10 @@ class ArchivePromotionTests(unittest.TestCase):
     def transport(self, path, _token, *, body=None):
         if path == "/graphql":
             self.assertTrue(body["query"].startswith("query"))
-            self.assertEqual(body["variables"]["number"], 2)
+            number = body["variables"]["number"]
+            oid = {2: self.source, 7: self.main}[number]
             return {"data": {"repository": {"pullRequest": {
-                "number": 2, "merged": True, "mergeCommit": {"oid": self.source}}}}}, None
+                "number": number, "merged": True, "mergeCommit": {"oid": oid}}}}}, None
         self.assertIsNone(body)
         self.assertTrue(path == "/repos/Owner/repo" or path.startswith("/repos/Owner/repo/"))
         return self.data[path.removeprefix("/repos/Owner/repo").lstrip("/")], None
@@ -111,6 +112,73 @@ class ArchivePromotionTests(unittest.TestCase):
     def test_selective_blocks_history_from_old_closed_cycle(self):
         self.selective(cycle=8)
         self.assertEqual(self.observe()["reason"], "promotion-not-confirmed")
+
+    def historical(self, cycle=8):
+        self.selective(cycle=cycle, confirmed=False)
+        self.project["archive_historical_merges"] = [
+            dict(issue=3, cycle=4, source_pr=2, promotion_pr=7, merge=self.main)]
+        head = "7" * 40
+        self.data["pulls/7"] = dict(number=7, merged=True, merge_commit_sha=self.main,
+                                    merged_at="2026-11-24T03:00:00Z",
+                                    base=dict(ref="main", sha=self.base, repo=dict(id=1)),
+                                    head=dict(sha=head, repo=dict(id=1)))
+        for commit, parents in [(self.main, [self.base, head]), (head, [self.base, self.source]),
+                                (self.source, [])]:
+            self.data["git/commits/" + commit] = dict(sha=commit, tree=dict(sha=self.tree),
+                                                      parents=[dict(sha=x) for x in parents])
+
+    def test_historical_bridge_requires_cleanup_and_applicable_notice(self):
+        self.historical()
+        self.assertEqual(self.cleanup("code")["promotion"], "historical-merge")
+        self.assertEqual(self.cleanup("no-code")["reason"], "cleanup-scope-mismatch")
+        self.project.update(promotion_notice_since="2026-11-24T00:00:00Z", admission_sync_bot_id=7)
+        self.assertEqual(self.cleanup("code")["reason"], "promotion-notice-missing")
+
+    def test_historical_app_resolves_missing_rest_merge(self):
+        self.historical()
+        del self.data["pulls/7"]["merge_commit_sha"]
+        self.assertEqual(self.cleanup("code")["merge"], self.main)
+
+    def test_historical_cannot_override_pending_ledger(self):
+        self.historical(cycle=4)
+        self.assertEqual(self.observe()["reason"], "promotion-not-confirmed")
+
+    def test_historical_requires_current_cycle_and_exact_source(self):
+        self.historical()
+        pin = self.project["archive_historical_merges"][0]
+        pin["source_pr"] = 9
+        self.assertEqual(self.observe()["reason"], "source-set-changed")
+        pin["cycle"] = 6
+        self.assertEqual(self.observe()["reason"], "promotion-not-confirmed")
+
+    def test_historical_rejects_wrong_tree_parent_or_repo(self):
+        self.historical()
+        source = self.data["git/commits/" + self.source]
+        source["tree"]["sha"] = self.base
+        self.assertEqual(self.observe()["reason"], "historical-tree-mismatch")
+        source["tree"]["sha"] = self.tree
+        self.data["git/commits/" + "7"*40]["parents"].reverse()
+        self.assertEqual(self.observe()["reason"], "historical-commit-mismatch")
+        self.data["pulls/7"]["head"]["repo"]["id"] = 99
+        self.assertEqual(self.observe()["reason"], "historical-pr-mismatch")
+
+    def test_historical_requires_reachable_merge(self):
+        self.historical()
+        pin = self.project["archive_historical_merges"][0]
+        pin["merge"] = self.data["pulls/7"]["merge_commit_sha"] = "9" * 40
+        self.data[f"compare/{pin['merge']}...{self.main}?per_page=1"] = {"merge_base_commit": {"sha": self.base}}
+        self.assertEqual(self.observe()["reason"], "historical-merge-not-on-main")
+
+    def test_historical_configuration_rejects_duplicate_and_invalid_ids(self):
+        self.historical()
+        pins = self.project["archive_historical_merges"]
+        pins.append(dict(pins[0]))
+        with self.assertRaises(ValueError):
+            historical_merges(self.project)
+        pins.pop()
+        pins[0]["issue"] = True
+        with self.assertRaises(ValueError):
+            historical_merges(self.project)
 
     def legacy_prefix(self):
         self.selective(cycle=8)
