@@ -11,6 +11,25 @@ from mvp_store import Store
 
 
 class ScanQueueTests(unittest.TestCase):
+    def test_progress_distinguishes_unstaged_scan_from_empty_sqlite_queue(self):
+        from mvp_scan import queue_report
+        from unittest.mock import Mock
+        backlog = ScanBacklog()
+        backlog.extend([(1, 123456), (1, 2), (2, 1)])
+        store = Mock()
+        store.enqueue.side_effect = OSError()
+        with self.assertRaises(OSError):
+            stage_one(store, backlog)
+        self.assertEqual(queue_report((0, 0, 0), backlog, {3}, True),
+                         "FLOW queue: size=0 oldest_known_seconds=0 unknown_age=0 "
+                         "scan_waiting=3 scan_projects_pending=1 scan_collecting=1")
+        store.enqueue.side_effect = None
+        for left in (2, 1, 0):
+            stage_one(store, backlog)
+            self.assertEqual(backlog.pending_count(), left)
+        self.assertIn("scan_waiting=0 scan_projects_pending=0 scan_collecting=0",
+                      queue_report((1, 12, 0), backlog, set(), False))
+
     def test_collection_failure_does_not_prevent_next_project(self):
         class Client:
             def __init__(self, result):

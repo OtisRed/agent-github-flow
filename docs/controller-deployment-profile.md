@@ -226,3 +226,12 @@ sudo -u agent-flow python3 -B src/archive_promotion.py OtisRed/agent-github-flow
 
 Odczyt może zwrócić cykl przy braku potwierdzenia sprzątania. Sam odczyt
 nie uruchamia archiwizacji. Zobacz [tryb ręczny i nocny podgląd](mvp-service.md#ręczny-podgląd-i-archiwizacja-z-dowodami).
+
+## Odczyt kolejki uzgadniania
+
+W logu FLOW queue pole size oznacza kolejkę SQLite. scan_waiting to liczba
+pozycji w pamięci, które czekają na przekazanie do SQLite. scan_collecting=1
+oznacza trwające zbieranie lub odbieranie wyników. scan_projects_pending
+liczy projekty bez potwierdzonego wyniku bieżącego skanu, również po błędzie.
+Wartości nie sumujemy jako liczby unikatowych issue. Zdarzenie i skan mogą
+dotyczyć tej samej karty. Zera nie potwierdzają powodzenia archiwizacji.

@@ -24,7 +24,7 @@ from mvp_errors import report_read_failure
 from mvp_github import GitHub
 from mvp_http import make_server
 from mvp_scan import (Rotation, ScanBacklog, collect_in_background, initial_night, plan_maintenance, plan_work,
-                      record_candidates, stage_one)
+                      queue_report, record_candidates, stage_one)
 from mvp_store import Store
 from mvp_worker import process_one
 from promotion_plan import SHA
@@ -354,8 +354,8 @@ def run(config):
                     print("FLOW attention: backup-failed", file=sys.stderr, flush=True)
             if monotonic_now >= next_report:
                 report()
-                size, age, unknown = store.queue_stats()
-                print(f"FLOW queue: size={size} oldest_known_seconds={age} unknown_age={unknown}", flush=True)
+                print(queue_report(store.queue_stats(), scan_backlog, pending_scans,
+                                   scan_results is not None), flush=True)
                 next_report = monotonic_now + 60
             if rate_limits.issue_reads_paused():
                 if maintenance.backup and backup_pending:
