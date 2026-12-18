@@ -318,3 +318,45 @@ python -B $task cleanup 123-fix --queue --released --environment not-created
   The host must release protected worktrees. Never infer abandonment from a
   quiet chat, a clean diff or a missing attachment. After checking **all** pending releases, `python -I -B $task retry` runs the same queue once. After a successful receipt the ticket disappears. The local completed record remains for idempotent verification.
 - To withdraw approval, disable the task, wait until no retry is running, verify the exact ticket identity and remove only that ticket. Inspect any partial cleanup before resuming. To uninstall, use `Unregister-ScheduledTask -TaskName 'AGF cleanup'`. This does not undo completed cleanup.
+
+## Local Docker Desktop
+
+Prefer the project's shared smoke. Keep shared smoke, persistent data, SonarQube,
+research captures and any real session outside automatic teardown. Never run
+a global volume or network prune. Do not start Docker for maintenance.
+
+Only for a new disposable SEcosystem or Dydaktyka Compose environment using
+the project's standard smoke definition, from the primary checkout after
+claiming the task, run once (PowerShell 7):
+
+~~~powershell
+$key = '123-example'
+$file = ".tmp/$key/docker.json"
+$overlay = python -I -B $task docker-overlay $key
+if ($LASTEXITCODE) { throw 'Review task registration' }
+$overlay | Set-Content -Encoding utf8NoBOM -LiteralPath $file
+$name = ($overlay | ConvertFrom-Json).name
+python -I -B $task register $key --disposable docker.json
+docker --context desktop-linux compose -p $name -f $definition -f $file config --quiet
+~~~
+
+Set $definition to the task checkout's deploy/smoke/compose.yml (SEcosystem)
+or deploy/local-smoke/compose.yaml (Dydaktyka) and supply the project's
+synthetic configuration first. Use the same explicit -p and both -f options
+for up and stop, with free local ports. Do not reuse a shared launcher with
+a fixed project name. If the port is occupied, use shared smoke or wait.
+Never use external or shared mounts for this registration.
+Stop only the owned sandbox before release. After owner acceptance, done,
+exclusive release and the usual resource checks use cleanup with
+--queue --released --environment docker. The retry worker verifies the
+ticket and labels, refuses live or shared resources and reports removed
+after teardown. If Docker is off, the ticket waits for a later retry.
+
+For housekeeping run task.py docker-plan first. On Windows opt in by creating
+an empty file %LOCALAPPDATA%/AGF/docker.enabled next to the cleanup folder.
+Remove that file to disable housekeeping. AGF cleanup records docker-last.json.
+It inspects local desktop-linux only, reports old stopped containers for review,
+and removes unused single-tag project smoke images older than seven days
+only with a matching commit and Dockerfile in an enrolled checkout.
+Build cache is eligible after seven days with a 2 GB target, not a hard cap.
+Legacy containers, volumes and networks require manual ownership checks.
