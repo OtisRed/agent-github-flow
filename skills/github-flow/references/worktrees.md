@@ -16,7 +16,10 @@ python -B $task project owner/repository --apply
 The plan checks local origin, cached main and smoke refs and reserved paths.
 Apply only prepares ignored local directories and missing Git excludes.
 A clean plan does not establish branch freshness or authorize cleanup.
-For VSone use its agent:worktree and local release procedure instead.
+VSone defaults to the local adapter. For Windows registration only, run
+`task.py project OtisRed/VSonenote-plugin --prepare-agf` in the primary
+extension checkout, inspect pending paths, then repeat with `--apply`.
+This prepares directories only. It neither enables the worker nor transfers ownership.
 Check other local adapters explicitly. Never infer ownership of legacy
 worktrees, including those for existing chats. Keep persistent deployments,
 databases and recordings outside task scratch. Only queue a registered
@@ -195,9 +198,17 @@ When an issue reaches verified `done`, promptly inspect its associated worktree,
 
 If the worktree is clean, fully integrated, inactive and any ignored data is proven disposable or preserved, use the project's existing authorized worktree lifecycle owner; otherwise use `git worktree remove <exact-path>` without `--force` under the appropriate authority. Re-read state immediately before removal and verify the worktree registry and directory after it. Never recursively delete the directory directly, prune unrelated registrations, detach a junction's target, or broaden an uncertain selection. If validation or removal fails, stop and report the specific reason. The active-chat case below can release a verified branch while the host keeps the folder. Schedule or hook-based cleanup is not implied by this instruction.
 
-VSone uses its own `agent:worktree` lifecycle owner. In versions containing the per-repository worktree change, use its current instructions for the ignored primary-checkout root and issue-targeted cleanup after confirmed `done`. Older checkouts can still contain the previous helper: follow the instructions and capabilities of the checked-out version rather than assuming it has been updated. Keep the former external root in the inventory, do not silently migrate or delete its worktrees, and do not create a second cleanup controller.
+For VSone, establish the owner from the records before acting. Match the
+repository, issue, branch and path against `git worktree list --porcelain`.
+For a matching AGF task record, check its reservation and use only AGF
+claim, register, release and queued cleanup. For a checkout recorded by
+`agent:worktree`, use only the local procedure supported by that checkout
+after confirmed `done`. Include the former external root in the inventory.
+If ownership is missing, conflicting or preparation is pending, stop and
+resolve it before creating or cleaning anything. Never adopt old directories
+or run both procedures for the same task.
 
-The current VSone cleanup checks that the worktree branch is an ancestor of `smoke`. A squash or rebase merge may leave the branch outside that ancestry and therefore require manual review even when its changes are integrated. Preserve the branch and do not bypass the guard; when the repository permits it, retain branch ancestry during merge if later automatic cleanup is intended.
+The local VSone adapter's cleanup checks that the worktree branch is an ancestor of `smoke`. A squash or rebase merge may leave the branch outside that ancestry and therefore require manual review even when its changes are integrated. Preserve the branch and do not bypass the guard; when the repository permits it, retain branch ancestry during merge if later automatic cleanup is intended.
 
 ## At closure after merge to smoke
 
