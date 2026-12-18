@@ -59,6 +59,41 @@ class Workspace(unittest.TestCase):
         self.assertEqual(unchanged.read_text(), "keep")
         self.assertEqual(before, self.git("worktree", "list", "--porcelain"))
 
+    def test_project_vsone_registration(self):
+        slug = "OtisRed/VSonenote-plugin"
+        self.git("remote", "set-url", "origin", "https://github.com/" + slug + ".git")
+        self.git("worktree", "add", "--detach", "../VSone-3943", "HEAD")
+        marker = self.root.parent / "VSone-3943" / "legacy"
+        marker.write_text("keep")
+        before = self.git("worktree", "list", "--porcelain")
+        args = ("project", slug, "--prepare-agf")
+        plan = json.loads(self.cli(*args))
+        self.assertEqual(plan["route"], "task")
+        self.assertEqual(plan["pending"], [".tmp", ".worktrees"])
+        self.assertFalse((self.root / ".tmp").exists())
+        applied = json.loads(self.cli(*args, "--apply"))
+        self.assertEqual(applied, dict(plan, pending=[]))
+        exclude = self.root / ".git/info/exclude"
+        after = exclude.read_bytes()
+        self.assertEqual(json.loads(self.cli(*args, "--apply")), applied)
+        self.assertEqual(exclude.read_bytes(), after)
+        self.assertEqual(json.loads(self.cli("project", slug))["route"], "agent:worktree")
+        self.assertEqual(self.git("worktree", "list", "--porcelain"), before)
+        self.assertEqual(marker.read_text(), "keep")
+
+    def test_project_registration_guard(self):
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts/agent-worktree.mjs").touch()
+        for slug in ("example/repo", "OtisRed/VSonenote-plugin"):
+            self.git("remote", "set-url", "origin", "https://github.com/" + slug + ".git")
+            if slug.startswith("OtisRed"):
+                folder = self.root / ".worktrees"
+                folder.mkdir()
+                (folder / "legacy").write_text("keep")
+            self.cli("project", slug, "--prepare-agf", "--apply", ok=False)
+            self.assertFalse((self.root / ".tmp").exists())
+        self.assertEqual((folder / "legacy").read_text(), "keep")
+
     def test_project_adapter_and_collision(self):
         for slug in ("OtisRed/VSonenote-plugin", "example/repo"):
             self.git("remote", "set-url", "origin", "https://github.com/" + slug + ".git")
