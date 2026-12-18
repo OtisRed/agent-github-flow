@@ -211,7 +211,24 @@ $task = Join-Path $dir 'task.py'
 Get-ScheduledTaskInfo -TaskName 'AGF cleanup'
 ```
 
-On Windows `cleanup --queue`, `retry` and `queue-status` read the registered AGF cleanup action before accessing the inbox. They automatically switch to its interpreter, even when started through Microsoft Store Python. A missing or mismatched task blocks queue access. Check the action and installed path before retrying. Do not copy tickets by hand. Other operations do not require Task Scheduler.
+For all three scheduled actions pass the console python.exe as -PythonPath.
+The installer requires its sibling pythonw.exe and uses that for the scheduler.
+After updating the trusted installed skill, preview each action as above.
+For existing idle tasks use -UpdateAction instead of -Install with the same
+parameters (cleanup, -PrepareRoot for prepare, and -PrepareRoot with -WatchReady
+for polling). This changes only the executable of a matching action.
+Keep the existing triggers and principal. To roll back, restore the original
+python.exe actions before reverting the installed script.
+
+The windowless launcher runs the CLI with CREATE_NO_WINDOW and disconnected
+standard streams. Check the last run and most recent failure under
+%LOCALAPPDATA%/AGF/last-<action>.json and error-<action>.json for retry,
+prepare and poll-ready. These bounded records contain timestamps and status,
+not command output. Check queue-status, pending requests and .ready-status
+for details. A launch failure before Python starts requires Task Scheduler
+diagnostics.
+
+On Windows `cleanup --queue`, `retry` and `queue-status` read the registered AGF cleanup action before accessing the inbox. They automatically switch to the associated console python.exe, even when started through Microsoft Store Python. A missing or mismatched task blocks queue access. Check the action and installed path before retrying. Do not copy tickets by hand. Other operations do not require Task Scheduler.
 
 The scheduler runs at interactive logon and daily at noon, ignores overlapping starts and does not store a password. It runs only the local retry queue. No repository discovery, background scanning of disks, GitHub card archival or automatic authorization from closed issues.
 
