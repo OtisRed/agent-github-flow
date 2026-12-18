@@ -126,13 +126,20 @@ primary checkout paths. Example:
   "1450293166": "C:/path/to/Jedzenie",
   "1465201818": "C:/path/to/Przewodnik UEP",
   "1389497586": "C:/path/to/SEcosystem",
-  "1462623765": "C:/path/to/automatyzacje"
+  "1462623765": "C:/path/to/automatyzacje",
+  "1177770130": "C:/path/to/Reflex/extensions/onenote"
 }
 ~~~
 
+For VSone, register the extension repository, not its parent workspace.
+Check for existing VSone-<number> directories and AGF reservations before
+starting work. Claim an AGF checkout only once. Never run the local creation
+helper for the same task. Follow VSone instructions for dependencies and
+keep the local cleanup helper for worktrees it owns.
+
 For Dydaktyka, Chef (OtisRed/Jedzenie), Przewodnik UEP
-(OtisRed/przewodnik-uep), SEcosystem (OtisRed/SEcosystem) and Automatyzacje
-(OtisRed/automatyzacje), the worker reads each project's open PRs once
+(OtisRed/przewodnik-uep), SEcosystem (OtisRed/SEcosystem), Automatyzacje
+(OtisRed/automatyzacje) and VSone (OtisRed/VSonenote-plugin), the worker reads each project's open PRs once
 per pass only when a new workspace is eligible. A primary checkout can
 stay on an older branch. Do not switch it for automatic preparation.
 A standalone Refs #N line blocks a duplicate even on an unnumbered branch.

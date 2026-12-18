@@ -486,7 +486,8 @@ class Workspace(unittest.TestCase):
         second = 1444254170
         for repo, folder in [(second, "other"), (r.DYDAKTYKA_ID, "third"),
                              (r.CHEF_ID, "Jedzenie"), (r.UEP_ID, "Przewodnik UEP"),
-                             (r.SECOSYSTEM_ID, "SEcosystem"), (r.AUTOMATYZACJE_ID, "automatyzacje")]:
+                             (r.SECOSYSTEM_ID, "SEcosystem"), (r.AUTOMATYZACJE_ID, "automatyzacje"),
+                             (r.VSONE_ID, "onenote")]:
             path = self.root.parent / folder
             self.git("clone", "--branch", "main", str(self.root.parent / "remote"), str(path))
             with contextlib.chdir(path):
@@ -498,14 +499,15 @@ class Workspace(unittest.TestCase):
         r.api = lambda *args, **kwargs: [{"body": "Refs #410"}]
         rows = [[r.AGF_ID, 41, 141], [r.DYDAKTYKA_ID, 41, 341],
                 [r.CHEF_ID, 41, 441], [r.UEP_ID, 41, 541],
-                [r.SECOSYSTEM_ID, 41, 641], [r.AUTOMATYZACJE_ID, 41, 741], [second, 41, 241]]
+                [r.SECOSYSTEM_ID, 41, 641], [r.AUTOMATYZACJE_ID, 41, 741],
+                [r.VSONE_ID, 41, 841], [second, 41, 241]]
         r.ready_snapshot = lambda: r.split_snapshot(rows)
         r.poll_ready()
         self.assertEqual(len(list(r.records(self.root))), 1)
         self.assertEqual(len(list(r.records(other))), 1)
         self.assertTrue(r.Task("41-ready-141").record.exists())
         for project, grant in [(r.CHEF_ID, 441), (r.UEP_ID, 541),
-                               (r.SECOSYSTEM_ID, 641), (r.AUTOMATYZACJE_ID, 741)]:
+                               (r.SECOSYSTEM_ID, 641), (r.AUTOMATYZACJE_ID, 741), (r.VSONE_ID, 841)]:
             with contextlib.chdir(roots[project]):
                 task = r.Task(f"41-ready-{grant}")
                 self.assertEqual(task.read()["grant"], grant)
@@ -545,12 +547,23 @@ class Workspace(unittest.TestCase):
         r.api.assert_called_once_with("OtisRed/dydaktyka", "pulls?state=open&per_page=100", pages=True)
         self.assertFalse(list(r.records(self.root)))
 
+    def test_vsone_existing_directory_blocks_duplicate_before_pr_lookup(self):
+        from unittest.mock import Mock
+        r = self.label_fixture()
+        self.git("worktree", "add", "--detach", "../VSone-3943", "HEAD")
+        r.api = Mock()
+        self.assertEqual(r.reconcile_ready(self.root, {3943: 141}, 0, r.VSONE_ID), [])
+        r.api.assert_not_called()
+        self.assertFalse(list(r.records(self.root)))
+        self.assertFalse(r.legacy_checkout(394))
+
     def test_project_pr_scope(self):
         from unittest.mock import Mock
         r = self.label_fixture()
         for project, slug in [(r.CHEF_ID, "OtisRed/Jedzenie"), (r.UEP_ID, "OtisRed/przewodnik-uep"),
                               (r.SECOSYSTEM_ID, "OtisRed/SEcosystem"),
-                              (r.AUTOMATYZACJE_ID, "OtisRed/automatyzacje")]:
+                              (r.AUTOMATYZACJE_ID, "OtisRed/automatyzacje"),
+                              (r.VSONE_ID, "OtisRed/VSonenote-plugin")]:
             r.api = Mock(return_value=[{"body": "Refs #41"}])
             self.assertEqual(r.reconcile_ready(self.root, {}, 0, project), [])
             r.api.assert_not_called()

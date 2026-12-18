@@ -181,7 +181,8 @@ CHEF_ID = 1450293166
 UEP_ID = 1465201818
 SECOSYSTEM_ID = 1389497586
 AUTOMATYZACJE_ID = 1462623765
-CHECK_OPEN_PRS = frozenset((DYDAKTYKA_ID, CHEF_ID, UEP_ID, SECOSYSTEM_ID, AUTOMATYZACJE_ID))
+VSONE_ID = 1177770130
+CHECK_OPEN_PRS = frozenset((DYDAKTYKA_ID, CHEF_ID, UEP_ID, SECOSYSTEM_ID, AUTOMATYZACJE_ID, VSONE_ID))
 PROJECTS = {
     AGF_ID: "OtisRed/agent-github-flow",
     1444254170: "OtisRed/autotranskrypcja",
@@ -190,6 +191,7 @@ PROJECTS = {
     UEP_ID: "OtisRed/przewodnik-uep",
     SECOSYSTEM_ID: "OtisRed/SEcosystem",
     AUTOMATYZACJE_ID: "OtisRed/automatyzacje",
+    VSONE_ID: "OtisRed/VSonenote-plugin",
 }
 
 
