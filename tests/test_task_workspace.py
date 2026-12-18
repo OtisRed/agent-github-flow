@@ -321,17 +321,27 @@ class Workspace(unittest.TestCase):
         ticket, = m.inbox().glob("*.json")
         before = ticket.read_bytes()
 
-        def status():
+        def status(*flags):
             stream = StringIO()
-            with patch.object(sys, "argv", ["task.py", "queue-status"]), \
+            with patch.object(sys, "argv", ["task.py", "queue-status", *flags]), \
                     patch.object(m, "use_cleanup_python"), redirect_stdout(stream):
                 m.main()
             return json.loads(stream.getvalue())
 
         def blocked(reason):
-            with self.assertRaisesRegex(ValueError, "pending"):
+            waiting = reason == "waiting for host"
+            snapshot = status()["last_retry"]
+            with patch.object(m, "api", side_effect=AssertionError("unexpected network")), \
+                    patch.object(m, "write", side_effect=AssertionError("unexpected write")):
+                diagnostic = status("--inspect-local")
+            self.assertEqual(diagnostic["last_retry"], snapshot)
+            local, = diagnostic["local"]
+            self.assertEqual(local["outcome"], "waiting-host" if waiting else "blocked")
+            with contextlib.nullcontext() if waiting else self.assertRaisesRegex(ValueError, "pending"):
                 m.retry()
             result = status()
+            self.assertEqual(result["last_retry"]["blocked"], int(not waiting))
+            self.assertEqual(result["last_retry"]["waiting_host"], int(waiting))
             self.assertEqual(result["queued"], [ticket.stem])
             row, = result["last_retry"]["pending"]
             self.assertEqual((row["key"], row["reason"]), ("42", reason))
@@ -351,6 +361,19 @@ class Workspace(unittest.TestCase):
                 row = blocked("waiting for host")
                 self.assertEqual(row["attachment"], outcome)
                 self.assertEqual(row["host_release"], "waiting")
+            broken = ticket.with_name("broken.json")
+            broken.write_text("{")
+            with self.assertRaisesRegex(ValueError, "1 cleanup"):
+                m.retry()
+            mixed = status()["last_retry"]
+            self.assertEqual((mixed["waiting_host"], mixed["blocked"]), (1, 1))
+            self.assertEqual(ticket.read_bytes(), before)
+            broken.unlink()
+            self.task.temp.mkdir(exist_ok=True)
+            extra = self.task.temp / "unregistered"
+            extra.write_text("keep")
+            blocked("unknown or changed scratch files")
+            extra.unlink()
             self.git("worktree", "lock", str(path))
             blocked("git lock")
             self.git("worktree", "unlock", str(path))
@@ -364,6 +387,10 @@ class Workspace(unittest.TestCase):
             path.mkdir()
             blocked("unregistered directory")
             path.rmdir()
+            ready, = status("--inspect-local")["local"]
+            self.assertEqual(ready["outcome"], "needs-verification")
+            self.assertTrue(ticket.exists())
+            self.assertFalse(self.receipts)
             with patch.object(m, "run", side_effect=ValueError("private secret")):
                 with self.assertRaises(ValueError):
                     m.retry()
