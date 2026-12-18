@@ -9,6 +9,12 @@ const excludedDirectory = /(?:^|\/)(?:__tests__|__mocks__|tests?|fixtures?|vendo
 const excludedFile = /(?:[._-](?:test|spec|generated|min)\.|\.d\.ts$)/i;
 const historySampleSize = 12;
 
+// Keep seeded draws independent of the host locale and ICU version.
+function comparePaths(left, right) {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
 function moduleOf(path) {
   const parent = posix.dirname(path);
   return parent.split('/').slice(0, 2).join('/');
@@ -59,11 +65,11 @@ function run() {
     const path = entry.slice(split + 1);
     // Regular tracked files only. Skip symlinks and submodules.
     return /^100[0-7]{3} blob /.test(header) && source(path) && !changed.has(path) ? [path] : [];
-  }).sort();
+  }).sort(comparePaths);
 
   const near = choose(files.filter(path => changedModules.has(moduleOf(path))), seed, 'near');
   const elsewhere = files.filter(path => !changedModules.has(moduleOf(path)));
-  const otherModule = choose([...new Set(elsewhere.map(moduleOf))].sort(), seed, 'other-module');
+  const otherModule = choose([...new Set(elsewhere.map(moduleOf))].sort(comparePaths), seed, 'other-module');
   const other = choose(elsewhere.filter(path => moduleOf(path) === otherModule), seed, 'other-file');
 
   const sample = files.filter(path => path !== near && path !== other);
