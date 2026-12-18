@@ -171,6 +171,10 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS queue_info (
                 position INTEGER PRIMARY KEY, live INTEGER NOT NULL, queued_at REAL NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS workspace_ready (
+                repository_id INTEGER NOT NULL, issue_number INTEGER NOT NULL,
+                generation INTEGER NOT NULL, comment_id INTEGER NOT NULL,
+                PRIMARY KEY(repository_id, issue_number))""")
             db.execute("""CREATE TABLE IF NOT EXISTS scan_proofs (
                 repository_id INTEGER NOT NULL, issue_number INTEGER NOT NULL,
                 generation INTEGER NOT NULL, version TEXT NOT NULL, checked REAL NOT NULL,
@@ -416,7 +420,7 @@ class Store:
                 raise ValueError("No uncertain write")
 
     def complete(self, repository_id, issue_number, generation, *, comment_id=None, comment_digest=None,
-                 reopen_id=None, recheck=False, scan_version=None):
+                 reopen_id=None, recheck=False, scan_version=None, workspace_ready=False):
         """Commit checked work and checkpoint, leaving newer wakeups pending."""
         key = (_positive(repository_id), _positive(issue_number))
         _positive(generation)
@@ -437,6 +441,12 @@ class Store:
                  generation, generation, generation))
             if result.rowcount != 1:
                 raise ValueError("Invalid generation or uncertain write")
+            if self.scheduled and repository_id == 1441717950:
+                if workspace_ready and comment_id and not recheck:
+                    db.execute("INSERT OR REPLACE INTO workspace_ready VALUES (?, ?, ?, ?)",
+                               (*key, generation, comment_id))
+                else:
+                    db.execute("DELETE FROM workspace_ready WHERE repository_id=? AND issue_number=?", key)
             if self.scheduled and scan_version:
                 db.execute("INSERT OR REPLACE INTO scan_proofs VALUES (?, ?, ?, ?, ?)",
                            (*key, generation, scan_version, self.clock()))

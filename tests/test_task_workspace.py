@@ -315,6 +315,126 @@ class Workspace(unittest.TestCase):
             self.assertFalse(self.git("branch", "--list", "codex/42"))
             self.assertFalse(self.git("ls-remote", "origin", "refs/heads/codex/42"))
 
+    def label_fixture(self):
+        spec = importlib.util.spec_from_file_location("labels", SCRIPT)
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
+        runner.ensure_ignored(self.root)
+        runner.repository = lambda: runner.PILOT
+        self.row = dict(number=42, state="open", labels=[dict(name=runner.LABEL)],
+                        url=f"https://api.github.com/repos/{runner.PILOT}/issues/42")
+        self.grant = dict(id=9, actor=dict(id=runner.OWNER_ID), event="labeled",
+                          label=dict(name=runner.LABEL), created_at="2026-12-17T14:37:36Z")
+        self.rows, self.events, self.reads = [], [self.grant], []
+
+        def api(repo, path, pages=False):
+            self.assertEqual(repo, runner.PILOT)
+            self.reads.append(path)
+            if path.startswith("issues?"):
+                return self.rows
+            if "/events?" in path:
+                return self.events
+            self.assertEqual(path, "issues/42")
+            return self.row
+        runner.api = api
+        return runner
+
+    def test_idle_and_invalid_labels(self):
+        r = self.label_fixture()
+        r.watch_once()
+        self.assertEqual(len(self.reads), 1)
+        self.rows.extend([dict(self.row, pull_request={}), dict(self.row, state="closed"),
+                          dict(self.row, labels=[]), dict(self.row, url="other")])
+        r.watch_once()
+        self.assertEqual(len(self.reads), 2)
+        self.rows.append(self.row)
+        for event in [dict(self.grant, actor=dict(id=1)), dict(self.grant, event="unlabeled"),
+                      dict(self.grant, event="reopened"), dict(self.grant, actor=None)]:
+            self.events = [self.grant, dict(event, id=10)]
+            with self.assertRaisesRegex(ValueError, "blocked"):
+                r.watch_once()
+        self.assertFalse((self.root / ".worktrees/42-workspace").exists())
+
+    def test_pending_label_retry_and_claim(self):
+        r = self.label_fixture()
+        self.rows.append(self.row)
+        task = r.Task("42-workspace")
+        real = r.run
+        deletes = []
+
+        def run(*args, **kwargs):
+            if args[0] != "gh":
+                return real(*args, **kwargs)
+            self.assertEqual(args[-2], f"repos/{r.PILOT}/issues/42/labels/{r.LABEL}")
+            self.assertIn("DELETE", args)
+            deletes.append(args)
+            if len(deletes) == 1:
+                raise subprocess.CalledProcessError(1, args)
+            self.rows.clear()
+        r.run = run
+        with self.assertRaises(subprocess.CalledProcessError):
+            r.watch_once()
+        self.assertEqual(task.read()["reservation"], {"state": "ready"})
+        with self.assertRaisesRegex(ValueError, "reserved"):
+            r.check_release(task.read())
+        r.watch_once()
+        r.watch_once()
+        self.assertEqual(len(deletes), 2)
+        self.assertEqual(len(list(r.trees())), 2)
+        r.claim(task, "first")
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            r.claim(task, "second")
+        r.release(task, "first")
+        r.check_release(task.read())
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            r.claim(task, "first")
+
+    def test_label_existing_issue(self):
+        r = self.label_fixture()
+        self.cli("start", "42-other")
+        self.rows.append(self.row)
+        with self.assertRaisesRegex(ValueError, "blocked"):
+            r.watch_once()
+        self.assertEqual(len(list(r.trees())), 2)
+
+    def test_automatic_capacity_fresh_claim_and_expiry(self):
+        r = self.label_fixture()
+        grants = {41: 141, 42: 142, 43: 143, 44: 144}
+        r.ready_snapshot = lambda: grants
+        r.poll_ready()
+        first, second, third, fourth = [r.Task(f"{n}-ready-{i}") for n, i in grants.items()]
+        self.assertFalse(fourth.record.exists())
+        self.git("commit", "--allow-empty", "-m", "next")
+        self.git("push", "origin", "HEAD:main", "HEAD:smoke")
+        r.claim(first, "alice")
+        self.assertEqual(first.read()["base"], self.git("rev-parse", "HEAD").strip())
+        r.reconcile_ready(self.root, grants, third.read()["prepared_at"] + 86401)
+        self.assertEqual(first.read()["reservation"]["state"], "held")
+        for task in (second, third):
+            self.assertEqual(task.read()["state"], "complete")
+            self.assertFalse(Path(task.read()["path"]).exists())
+        self.assertTrue(fourth.record.exists())
+        self.assertEqual(self.reads, [])
+
+    def test_automatic_protects_work_and_checks_handoff(self):
+        r = self.label_fixture()
+        r.ready_snapshot = lambda: {}
+        r.poll_ready()
+        self.assertEqual(self.reads, [])
+        r.ready_snapshot = lambda: {41: 141}
+        r.poll_ready()
+        task = r.Task("41-ready-141")
+        r.ready_snapshot = lambda: {}
+        with self.assertRaisesRegex(ValueError, "changed handoff"):
+            r.claim(task, "alice")
+        file = Path(task.read()["path"]) / "work.txt"
+        file.write_text("keep")
+        with self.assertRaisesRegex(ValueError, "dirty"):
+            r.expire_ready(task, task.read()["prepared_at"] + 86401)
+        self.assertEqual(file.read_text(), "keep")
+
     def test_independent_worker(self):
         spec = importlib.util.spec_from_file_location("runner", SCRIPT)
         runner = importlib.util.module_from_spec(spec)

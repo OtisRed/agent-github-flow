@@ -84,6 +84,55 @@ To roll back, stop submitting requests, let preparation finish, disable
 AGF prepare, inspect pending requests and finish reservations with this
 version before downgrading. Older scripts do not enforce reservations.
 
+## Windows preparation from confirmed handoffs (AGF pilot)
+
+Use one trusted Windows machine. After promotion, deploy the controller
+with scheduling enabled first. Verify the service account can read the
+workspace_ready table. Check the installed task.py ready_snapshot()
+through the scheduled user's existing mikrus SSH alias (BatchMode,
+pinned host key, no prompts). Only confirmed trusted agent-ready FLOW
+handoffs for AGF are eligible. Pending generations, uncertain writes,
+errors and closed issues do not qualify. An existing handoff can qualify
+at the next reconciliation. Never manufacture a transition or use this
+worker to bypass host worktree or attachment rules.
+
+From the prepared AGF primary, preview the installed install-cleanup.ps1
+with -PrepareRoot (Get-Location).Path, -WatchReady and -PythonPath set
+to the same standalone interpreter as AGF cleanup. If AGF workspace
+requests already exists, confirm the prior action is that interpreter
+running the installed task.py watch-once in this checkout. Export its XML
+to private scratch for rollback, disable it, wait until idle and unregister
+only that task. Register the preview with -Install. Restore the old XML
+on failure. Leave AGF cleanup and AGF prepare unchanged.
+
+Every minute poll-ready reads one SSH snapshot when idle, without a
+GitHub request. Inspect .worktrees/.ready-status and .ready-last-error
+for stage, timestamp and blocked keys. Missing schema or failed SSH
+stops preparation. No polling of labels. For explicit owner requests,
+run task.py watch-once manually when authorized for all pending labels.
+It checks the owner event and open issue and removes workspace-requested
+after preparation. Retry the same event after an acknowledgement failure.
+Inspect incomplete records and conflicts before retrying.
+
+At most three unclaimed workspaces wait across both routes. A confirmed
+handoff uses <issue>-ready-<commentID>. A label uses <issue>-workspace.
+After 24 hours only untouched, unpublished automatic workspaces with
+empty scratch and unchanged base may expire. Keep their completion
+records to suppress replay. Label reservations do not expire.
+
+Where the host permits using a prepared checkout, claim before editing:
+
+~~~powershell
+$owner = [guid]::NewGuid().ToString('N')
+python -B $task claim 123-ready-456 --owner $owner
+~~~
+
+Keep this owner ID. Claim rechecks the handoff and fetches main and smoke.
+Only an untouched, waiting checkout can fast-forward. Confirm the printed
+path and origin/smoke SHA. Register, release and clean up as above.
+Disable-ScheduledTask -TaskName 'AGF workspace requests' stops polling.
+Resolve outstanding reservations before reverting the installed skill.
+
 ## Before creating a task worktree
 
 1. Verify the origin repository. Fetch main and smoke in one operation and record the full SHAs of refs/remotes/origin/main and refs/remotes/origin/smoke. Stop if the fetch or either remote ref is unavailable.
