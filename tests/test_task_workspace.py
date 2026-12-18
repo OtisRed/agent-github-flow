@@ -482,26 +482,33 @@ class Workspace(unittest.TestCase):
 
     def test_separate_roots_and_handoffs(self):
         r = self.label_fixture()
-        other = self.root.parent / "other"
-        self.git("clone", "--branch", "main", str(self.root.parent / "remote"), str(other))
-        os.chdir(other)
-        r.ensure_ignored(other)
-        os.chdir(self.root)
+        roots = {r.AGF_ID: self.root}
         second = 1444254170
-        third = self.root.parent / "third"
-        self.git("clone", "--branch", "main", str(self.root.parent / "remote"), str(third))
-        with contextlib.chdir(third):
-            r.ensure_ignored(third)
-        roots = {r.AGF_ID: self.root, second: other, r.DYDAKTYKA_ID: third}
+        for repo, folder in [(second, "other"), (r.DYDAKTYKA_ID, "third"),
+                             (r.CHEF_ID, "Jedzenie"), (r.UEP_ID, "Przewodnik UEP")]:
+            path = self.root.parent / folder
+            self.git("clone", "--branch", "main", str(self.root.parent / "remote"), str(path))
+            with contextlib.chdir(path):
+                r.ensure_ignored(path)
+            roots[repo] = path
+        other, third = roots[second], roots[r.DYDAKTYKA_ID]
         r.extra_roots = lambda: {k: v for k, v in roots.items() if k != r.AGF_ID}
         r.repository = lambda: next(r.PROJECTS[k] for k, v in roots.items() if v == Path.cwd())
         r.api = lambda *args, **kwargs: [{"body": "Refs #410"}]
-        rows = [[r.AGF_ID, 41, 141], [r.DYDAKTYKA_ID, 41, 341], [second, 41, 241]]
+        rows = [[r.AGF_ID, 41, 141], [r.DYDAKTYKA_ID, 41, 341],
+                [r.CHEF_ID, 41, 441], [r.UEP_ID, 41, 541], [second, 41, 241]]
         r.ready_snapshot = lambda: r.split_snapshot(rows)
         r.poll_ready()
         self.assertEqual(len(list(r.records(self.root))), 1)
         self.assertEqual(len(list(r.records(other))), 1)
         self.assertTrue(r.Task("41-ready-141").record.exists())
+        for project, grant in [(r.CHEF_ID, 441), (r.UEP_ID, 541)]:
+            with contextlib.chdir(roots[project]):
+                task = r.Task(f"41-ready-{grant}")
+                self.assertEqual(task.read()["grant"], grant)
+                r.claim(task, "owner")
+                r.release(task, "owner")
+                self.assertEqual(task.read()["reservation"]["state"], "released")
         with contextlib.chdir(third):
             ready = r.Task("41-ready-341")
             r.api = lambda *args, **kwargs: [{"body": "Refs #41"}]
@@ -534,6 +541,17 @@ class Workspace(unittest.TestCase):
         self.assertEqual(blocked, ["41-ready-141", "42-ready-142"])
         r.api.assert_called_once_with("OtisRed/dydaktyka", "pulls?state=open&per_page=100", pages=True)
         self.assertFalse(list(r.records(self.root)))
+
+    def test_chef_uep_pr_scope(self):
+        from unittest.mock import Mock
+        r = self.label_fixture()
+        for project, slug in [(r.CHEF_ID, "OtisRed/Jedzenie"), (r.UEP_ID, "OtisRed/przewodnik-uep")]:
+            r.api = Mock(return_value=[{"body": "Refs #41"}])
+            self.assertEqual(r.reconcile_ready(self.root, {}, 0, project), [])
+            r.api.assert_not_called()
+            self.assertEqual(r.reconcile_ready(self.root, {41: 141}, 0, project), ["41-ready-141"])
+            r.api.assert_called_once_with(slug, "pulls?state=open&per_page=100", pages=True)
+            self.assertFalse(list(r.records(self.root)))
 
     def test_missing_root_and_legacy_checkout(self):
         r = self.label_fixture()
