@@ -199,7 +199,7 @@ class WorkerTests(unittest.TestCase):
         with closing(sqlite3.connect(self.store.path)) as db:
             self.assertEqual(db.execute("SELECT * FROM workspace_ready").fetchall(), [])
         self.github.snapshot.update(state="OPEN", status="needs-design")
-        projects = (1389497586, 1444254170, 1445437304, 1450293166, 1462623765, 1465201818)
+        projects = (1177770130, 1389497586, 1444254170, 1445437304, 1450293166, 1462623765, 1465201818)
         for repo in projects:
             self.store.enqueue(repo, 7)
             self.assertEqual(self.run_worker()["kind"], "completed")
