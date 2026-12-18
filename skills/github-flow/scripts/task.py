@@ -179,13 +179,17 @@ AGF_ID = 1441717950
 DYDAKTYKA_ID = 1445437304
 CHEF_ID = 1450293166
 UEP_ID = 1465201818
-CHECK_OPEN_PRS = frozenset((DYDAKTYKA_ID, CHEF_ID, UEP_ID))
+SECOSYSTEM_ID = 1389497586
+AUTOMATYZACJE_ID = 1462623765
+CHECK_OPEN_PRS = frozenset((DYDAKTYKA_ID, CHEF_ID, UEP_ID, SECOSYSTEM_ID, AUTOMATYZACJE_ID))
 PROJECTS = {
     AGF_ID: "OtisRed/agent-github-flow",
     1444254170: "OtisRed/autotranskrypcja",
     DYDAKTYKA_ID: "OtisRed/dydaktyka",
     CHEF_ID: "OtisRed/Jedzenie",
     UEP_ID: "OtisRed/przewodnik-uep",
+    SECOSYSTEM_ID: "OtisRed/SEcosystem",
+    AUTOMATYZACJE_ID: "OtisRed/automatyzacje",
 }
 
 
@@ -283,9 +287,9 @@ def verify_request(number, event):
             "workspace request changed")
 
 
-READY_SQL = """SELECT w.repository_id, w.issue_number, w.comment_id
+READY_SQL = f"""SELECT w.repository_id, w.issue_number, w.comment_id
     FROM workspace_ready w JOIN issues i USING(repository_id, issue_number)
-    WHERE w.repository_id IN (1441717950,1444254170,1445437304,1450293166,1465201818) AND i.generation=w.generation
+    WHERE w.repository_id IN ({','.join(map(str, PROJECTS))}) AND i.generation=w.generation
       AND i.completed_generation=w.generation AND i.comment_id=w.comment_id
       AND i.blocked_generation<w.generation AND i.uncertain_since IS NULL
       AND i.error_code IS NULL ORDER BY w.comment_id"""
