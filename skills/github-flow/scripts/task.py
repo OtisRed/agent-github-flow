@@ -766,9 +766,35 @@ def scheduled_python(xml, script):
             and Path(action.findtext("{*}WorkingDirectory") or "") == script.parent,
             "unexpected cleanup script or arguments")
     exe = Path(action.findtext("{*}Command") or "")
-    require(exe.is_absolute() and exe.name.lower() == "python.exe" and exe.is_file()
+    require(exe.is_absolute() and exe.name.lower() in ("python.exe", "pythonw.exe")
+            and exe.is_file()
             and "windowsapps" not in str(exe).lower(), "expected standalone cleanup Python")
-    return exe
+    console = exe.with_name("python.exe")
+    require(console.is_file(), "missing console interpreter")
+    return console
+
+
+def scheduled_run(executable, script, action):
+    """Keep the CLI and its children on a private non-visible Windows console."""
+    require(action in ("retry", "prepare", "poll-ready"), "unexpected scheduled action")
+    directory = inbox().parent
+    directory.mkdir(parents=True, exist_ok=True)
+    report = dict(started=datetime.now().astimezone().isoformat(), action=action)
+    try:
+        result = subprocess.run(
+            [str(executable.with_name("python.exe")), "-I", "-B", str(script), action],
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        report["exit"] = result.returncode
+        return result.returncode
+    except OSError as error:
+        report.update(error=type(error).__name__, exit=1)
+        raise
+    finally:
+        report["finished"] = datetime.now().astimezone().isoformat()
+        write(plain(directory / f"last-{action}.json"), report)
+        if report["exit"]:
+            write(plain(directory / f"error-{action}.json"), report)
 
 
 def use_cleanup_python():
@@ -862,6 +888,9 @@ def main():
 
 if __name__ == "__main__":
     try:
+        if os.name == "nt" and Path(sys.executable).name.lower() == "pythonw.exe":
+            require(len(sys.argv) == 2, "expected scheduled action")
+            sys.exit(scheduled_run(Path(sys.executable), Path(__file__).absolute(), sys.argv[1]))
         main()
     except (OSError, ValueError, subprocess.CalledProcessError, KeyError) as error:
         sys.exit(f"blocked: {error}")
