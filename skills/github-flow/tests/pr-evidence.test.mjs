@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { standaloneRefs, evaluateRefs, evaluateHead, inspectPr } from '../scripts/pr-evidence.mjs';
+import { standaloneRefs, evaluateRefs, evaluateHead, inspectPr, parseIdentifier } from '../scripts/pr-evidence.mjs';
 
 const A = 'a'.repeat(40), B = 'b'.repeat(40);
 
@@ -52,4 +52,15 @@ test('failure or inconsistent data never becomes a successful SHA check', () => 
   assert.equal(wrongPr.checks[0].state, 'unverified');
   const invalid = inspectPr({ repository: 'owner/repo/extra', pr: 7 }, () => { throw Error('must not be called'); });
   assert.equal(invalid.checks[0].code, 'invalid-arguments');
+});
+
+test('numeric flags reject invalid identifiers before a GitHub read', () => {
+  assert.equal(parseIdentifier('007'), 7);
+  for (const field of ['pr', 'issue']) {
+    for (const value of ['0', '-1', '1.5', '1e3', ' 7', '7x', '9007199254740992']) {
+      const options = { repository: 'owner/repo', pr: 7, [field]: parseIdentifier(value) };
+      const report = inspectPr(options, () => assert.fail('unexpected GitHub read'));
+      assert.deepEqual(report.checks, [{ id: 'input', state: 'unverified', code: 'invalid-arguments' }]);
+    }
+  }
 });
