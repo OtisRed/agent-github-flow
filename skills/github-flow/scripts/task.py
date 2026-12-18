@@ -791,6 +791,7 @@ def enqueue(task, data, args):
 
 
 BLOCKERS = {
+    "unknown or changed scratch files", "legacy lock",
     "worktree reserved", "waiting for host", "git lock", "unregistered directory", "ambiguous worktree or occupied branch",
     "stale git registration", "detached checkout", "current working directory",
     "worktree branch or SHA changed", "dirty or ignored files", "invalid ownership",
@@ -808,24 +809,38 @@ def retry_reason(error):
     return type(error).__name__
 
 
-def retry_one(ticket_path, details=None):
+def local_state(task, ticket, details):
+    data = task.read()
+    require(identity(data) == ticket["record"], "resource registration changed")
+    require(data["state"] in ("active", "cleaning", "complete"), "unexpected task state")
+    details["key"] = task.key
+    check_release(data)
+    if data["state"] != "complete":
+        path = checkout(task, data, ticket["sha"])
+        clear_files(task, data)
+        details.update(binding(data, path))
+        if path and data["managed"]:
+            details.update(outcome="waiting-host", reason="waiting for host")
+            return None
+    return data
+
+
+@contextlib.contextmanager
+def queued_task(ticket_path):
     ticket = json.loads(plain(ticket_path).read_text(encoding="utf8"))
     root = plain(Path(ticket["root"]))
     with contextlib.chdir(root):
         task = Task(ticket["record"]["key"])
         require(task.root == root, "different primary checkout")
+        yield task, ticket
+
+
+def retry_one(ticket_path, details):
+    with queued_task(ticket_path) as (task, ticket):
         with exclusive(task):
-            data = task.read()
-            require(identity(data) == ticket["record"], "resource registration changed")
-            require(data["state"] in ("active", "cleaning", "complete"), "unexpected task state")
-            if details is not None:
-                details["key"] = task.key
-            if data["state"] != "complete":
-                path = checkout(task, data, ticket["sha"])
-                if details is not None:
-                    details.update(binding(data, path))
-                require(not path or not data["managed"], "waiting for host")
-                clear_files(task, data)
+            data = local_state(task, ticket, details)
+            if data is None:
+                return
             require(int(run("gh", "api", "--hostname", "github.com", "user",
                             "--jq", ".id")) == ticket["owner"], "account changed")
             if data["state"] != "complete":
@@ -835,22 +850,37 @@ def retry_one(ticket_path, details=None):
             ticket_path.unlink()
 
 
+def inspect_local(path, details):
+    # Advisory only. A real retry checks again under the repository mutex.
+    with queued_task(path) as (task, ticket):
+        require(not task.record.with_suffix(".lock").exists(), "legacy lock")
+        if local_state(task, ticket, details) is not None:
+            details["outcome"] = "needs-verification"
+
+
+def queue_results(paths, action):
+    for path in paths:
+        details = dict(ticket=path.stem)
+        try:
+            action(path, details)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+            details.update(outcome="blocked", reason=retry_reason(error))
+        if "outcome" in details:
+            yield details
+
+
 def retry():
     folder = inbox()
     if not folder.exists():
         return
-    failed = []
-    for path in sorted(folder.glob("*.json")):
-        details = dict(ticket=path.stem)
-        try:
-            retry_one(path, details)
-        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
-            details["reason"] = retry_reason(error)
-            failed.append(details)
-            print("pending", json.dumps(details))
+    pending = list(queue_results(sorted(folder.glob("*.json")), retry_one))
+    for details in pending:
+        print("pending", json.dumps(details))
     report = plain(folder.parent / "cleanup-last-retry.json")
-    write(report, dict(observed_at=datetime.now().astimezone().isoformat(), pending=failed))
-    require(not failed, f"{len(failed)} cleanup(s) pending")
+    failures = sum(row["outcome"] != "waiting-host" for row in pending)
+    write(report, dict(observed_at=datetime.now().astimezone().isoformat(), pending=pending,
+                       waiting_host=len(pending) - failures, blocked=failures))
+    require(not failures, f"{failures} cleanup(s) pending due to errors")
 
 
 @contextlib.contextmanager
@@ -952,7 +982,8 @@ def main():
     commands.add_parser("watch-once")
     commands.add_parser("prepare")
     commands.add_parser("retry")
-    commands.add_parser("queue-status")
+    commands.add_parser("queue-status").add_argument(
+        "--inspect-local", action="store_true", help="read-only local checks without GitHub or cleanup")
     project = commands.add_parser("project")
     project.add_argument("repository")
     project.add_argument("--prepare-agf", action="store_true",
@@ -964,9 +995,12 @@ def main():
     if args.action == "queue-status":
         folder = inbox()
         report = plain(folder.parent / "cleanup-last-retry.json")
-        print(json.dumps(dict(queued=sorted(p.stem for p in folder.glob("*.json")),
-                              last_retry=json.loads(report.read_text(encoding="utf8"))
-                              if report.exists() else None)))
+        paths = sorted(folder.glob("*.json"))
+        status = dict(queued=[p.stem for p in paths],
+                      last_retry=json.loads(report.read_text(encoding="utf8")) if report.exists() else None)
+        if args.inspect_local:
+            status["local"] = list(queue_results(paths, inspect_local))
+        print(json.dumps(status))
         return
     if args.action == "check-pilot":
         pilot_root()
