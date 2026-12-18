@@ -84,14 +84,14 @@ To roll back, stop submitting requests, let preparation finish, disable
 AGF prepare, inspect pending requests and finish reservations with this
 version before downgrading. Older scripts do not enforce reservations.
 
-## Windows preparation from confirmed handoffs (AGF pilot)
+## Windows preparation from confirmed handoffs
 
 Use one trusted Windows machine. After promotion, deploy the controller
 with scheduling enabled first. Verify the service account can read the
 workspace_ready table. Check the installed task.py ready_snapshot()
 through the scheduled user's existing mikrus SSH alias (BatchMode,
 pinned host key, no prompts). Only confirmed trusted agent-ready FLOW
-handoffs for AGF are eligible. Pending generations, uncertain writes,
+handoffs for enrolled repositories are eligible. Pending generations, uncertain writes,
 errors and closed issues do not qualify. An existing handoff can qualify
 at the next reconciliation. Never manufacture a transition or use this
 worker to bypass host worktree or attachment rules.
@@ -114,7 +114,30 @@ It checks the owner event and open issue and removes workspace-requested
 after preparation. Retry the same event after an acknowledgement failure.
 Inspect incomplete records and conflicts before retrying.
 
-At most three unclaimed workspaces wait across both routes. A confirmed
+AGF remains the single scheduler root. Optional enrollment lives outside
+all checkouts in the Windows user's ~/.agf-workspaces.json. By default
+only AGF is active. The only supported additional entry in this phase is
+{"1444254170": "C:/path/to/autotranskrypcja"} with the actual absolute
+path of the trusted primary checkout of OtisRed/autotranskrypcja.
+Use task.py project first. Check for older worktrees, local changes,
+and occupied main or smoke needing synchronization. Bring occupied refs
+up to date separately when safe. The worker refuses to update an occupied
+ref in the additional repository. Do not start a transcription queue,
+inspect recordings or change the runtime to prepare a checkout.
+Never source local paths from issue text. Disable new requests at source
+and settle reservations before removing the mapping. A disabled project
+cannot claim or release through this route.
+
+Each repository has its own ignored task records and reservations.
+The snapshot groups by repository ID before looking up issue numbers.
+Use claim and release from the corresponding primary. Manual labels and
+request/prepare remain AGF only. A matching number in a legacy checkout
+name or branch is a reason to inspect before creating another directory.
+Missing roots and origin mismatches are reported in blocked. Fix the
+mapping instead of copying a record to another repository.
+
+Up to three unclaimed workspaces wait per project, with a fleet budget
+of eight for automatic preparation. The two current projects can use six. A confirmed
 handoff uses <issue>-ready-<commentID>. A label uses <issue>-workspace.
 After 24 hours only untouched, unpublished automatic workspaces with
 empty scratch and unchanged base may expire. Keep their completion
