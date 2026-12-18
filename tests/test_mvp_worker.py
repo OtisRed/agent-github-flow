@@ -186,7 +186,7 @@ class WorkerTests(unittest.TestCase):
                                  / "skills/github-flow/scripts/task.py"))["READY_SQL"]
         self.store.enable_scheduling()
         self.github.snapshot["comments"] = [self.handoff()]
-        for repo, expected in ((20, []), (1441717950, [(7, 77)])):
+        for repo, expected in ((20, []), (1441717950, [(1441717950, 7, 77)])):
             self.store.enqueue(repo, 7)
             self.assertEqual(self.run_worker()["kind"], "completed")
             with closing(sqlite3.connect(self.store.path)) as db:
@@ -198,6 +198,11 @@ class WorkerTests(unittest.TestCase):
         self.run_worker()
         with closing(sqlite3.connect(self.store.path)) as db:
             self.assertEqual(db.execute("SELECT * FROM workspace_ready").fetchall(), [])
+        self.github.snapshot.update(state="OPEN", status="needs-design")
+        self.store.enqueue(1444254170, 7)
+        self.assertEqual(self.run_worker()["kind"], "completed")
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute(sql).fetchall(), [(1444254170, 7, 77)])
 
     def test_handoff_updates_status_then_saves_checkpoint(self):
         self.github.snapshot["comments"] = [self.handoff()]
