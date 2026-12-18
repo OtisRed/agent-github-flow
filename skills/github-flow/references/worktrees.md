@@ -124,12 +124,15 @@ primary checkout paths. Example:
   "1444254170": "C:/path/to/autotranskrypcja",
   "1445437304": "C:/path/to/Dydaktyka",
   "1450293166": "C:/path/to/Jedzenie",
-  "1465201818": "C:/path/to/Przewodnik UEP"
+  "1465201818": "C:/path/to/Przewodnik UEP",
+  "1389497586": "C:/path/to/SEcosystem",
+  "1462623765": "C:/path/to/automatyzacje"
 }
 ~~~
 
-For Dydaktyka, Chef (OtisRed/Jedzenie) and Przewodnik UEP
-(OtisRed/przewodnik-uep), the worker reads each project's open PRs once
+For Dydaktyka, Chef (OtisRed/Jedzenie), Przewodnik UEP
+(OtisRed/przewodnik-uep), SEcosystem (OtisRed/SEcosystem) and Automatyzacje
+(OtisRed/automatyzacje), the worker reads each project's open PRs once
 per pass only when a new workspace is eligible. A primary checkout can
 stay on an older branch. Do not switch it for automatic preparation.
 A standalone Refs #N line blocks a duplicate even on an unnumbered branch.
