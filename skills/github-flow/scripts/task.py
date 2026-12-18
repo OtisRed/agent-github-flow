@@ -177,10 +177,15 @@ class Task:
 
 AGF_ID = 1441717950
 DYDAKTYKA_ID = 1445437304
+CHEF_ID = 1450293166
+UEP_ID = 1465201818
+CHECK_OPEN_PRS = frozenset((DYDAKTYKA_ID, CHEF_ID, UEP_ID))
 PROJECTS = {
     AGF_ID: "OtisRed/agent-github-flow",
     1444254170: "OtisRed/autotranskrypcja",
     DYDAKTYKA_ID: "OtisRed/dydaktyka",
+    CHEF_ID: "OtisRed/Jedzenie",
+    UEP_ID: "OtisRed/przewodnik-uep",
 }
 
 
@@ -280,7 +285,7 @@ def verify_request(number, event):
 
 READY_SQL = """SELECT w.repository_id, w.issue_number, w.comment_id
     FROM workspace_ready w JOIN issues i USING(repository_id, issue_number)
-    WHERE w.repository_id IN (1441717950,1444254170,1445437304) AND i.generation=w.generation
+    WHERE w.repository_id IN (1441717950,1444254170,1445437304,1450293166,1465201818) AND i.generation=w.generation
       AND i.completed_generation=w.generation AND i.comment_id=w.comment_id
       AND i.blocked_generation<w.generation AND i.uncertain_since IS NULL
       AND i.error_code IS NULL ORDER BY w.comment_id"""
@@ -368,9 +373,9 @@ def expire_ready(task, now):
     write(task.record, data)
 
 
-def open_dydaktyka_issues():
+def issues_with_open_pr(project):
     # Older branches may have no issue number. Use the same Refs line as admission.
-    pulls = api(PROJECTS[DYDAKTYKA_ID], "pulls?state=open&per_page=100", pages=True)
+    pulls = api(PROJECTS[project], "pulls?state=open&per_page=100", pages=True)
     pattern = re.compile(r"^\s*Refs\s+#([0-9]+)\s*$", re.IGNORECASE | re.MULTILINE)
     return {int(n) for pull in pulls for n in pattern.findall(pull["body"] or "")}
 
@@ -395,9 +400,9 @@ def reconcile_ready(root, snapshot, now, project=AGF_ID, capacity=3):
         with exclusive(task):
             if task.record.exists() or not vacant(root, number):
                 continue
-            if project == DYDAKTYKA_ID:
+            if project in CHECK_OPEN_PRS:
                 if linked is None:
-                    linked = open_dydaktyka_issues()
+                    linked = issues_with_open_pr(project)
                 if number in linked:
                     blocked.append(key)
                     continue
@@ -505,8 +510,8 @@ def claim(task, owner):
     if task.key == f"{data['issue']}-ready-{data['grant']}":
         project = current_project()
         require(ready_snapshot().get(project, {}).get(data["issue"]) == data["grant"], "changed handoff")
-        if project == DYDAKTYKA_ID and data["reservation"]["state"] == "ready":
-            require(data["issue"] not in open_dydaktyka_issues(), "issue has an open PR")
+        if project in CHECK_OPEN_PRS and data["reservation"]["state"] == "ready":
+            require(data["issue"] not in issues_with_open_pr(project), "issue has an open PR")
     sha = sync(protect_occupied=current_project() != AGF_ID)
     if sha != data["base"]:
         require(waiting(data) and git("merge-base", data["base"], sha) == data["base"],

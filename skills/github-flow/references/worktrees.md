@@ -116,11 +116,22 @@ Inspect incomplete records and conflicts before retrying.
 
 AGF remains the single scheduler root. Optional enrollment lives outside
 all checkouts in the Windows user's ~/.agf-workspaces.json. By default
-only AGF is active. Add either or both entries with verified absolute
-primary paths for OtisRed/autotranskrypcja and OtisRed/dydaktyka:
-{"1444254170": "C:/path/to/autotranskrypcja", "1445437304": "C:/path/to/Dydaktyka"}.
-For Dydaktyka, check older checkouts before enrollment. When a new
-workspace is eligible the worker also reads open PRs once per pass.
+only AGF is active. Include only enrolled projects, with verified absolute
+primary checkout paths. Example:
+
+~~~json
+{
+  "1444254170": "C:/path/to/autotranskrypcja",
+  "1445437304": "C:/path/to/Dydaktyka",
+  "1450293166": "C:/path/to/Jedzenie",
+  "1465201818": "C:/path/to/Przewodnik UEP"
+}
+~~~
+
+For Dydaktyka, Chef (OtisRed/Jedzenie) and Przewodnik UEP
+(OtisRed/przewodnik-uep), the worker reads each project's open PRs once
+per pass only when a new workspace is eligible. A primary checkout can
+stay on an older branch. Do not switch it for automatic preparation.
 A standalone Refs #N line blocks a duplicate even on an unnumbered branch.
 The first claim repeats this check in case a PR appeared while waiting.
 Inspect the PR and handoff if the issue appears in blocked. Unlinked
