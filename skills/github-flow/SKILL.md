@@ -19,7 +19,7 @@ Minimize GitHub requests within each work step. Fetch the fields you need for a 
 
 Before creating any task worktree (including quickfix), follow the preflight in [worktree lifecycle](references/worktrees.md): fetch origin main and smoke together, verify or fast-forward both local branches, then create the worktree at the exact fetched smoke commit. At closure, synchronize local smoke and retire the merged task branch as described in the same reference.
 
-For AGF check for a prepared [Windows label request](references/worktrees.md#windows-label-requests-agf-pilot) before starting a new checkout. Claim a ready reservation before use. Respect host requirements.
+For AGF check for a prepared [Windows workspace](references/worktrees.md#windows-preparation-from-confirmed-handoffs-agf-pilot) before starting a new checkout. Claim a ready reservation before use. Respect host requirements.
 
 Use the shared [task command](references/worktrees.md#one-entry-point) to start and register work in each enrolled project. Keep worktrees in ignored .worktrees/ and all disposable output in .tmp/<key>/. Register mandatory host locations without duplicating worktrees. At verified done, plan cleanup, check consumers, execute within authority, verify the receipt or report the blocker. For enrolled Windows projects use [deferred cleanup](references/worktrees.md#windows-retries-after-release) only after explicit release checks. Preserve project-owned adapters until migrated.
 

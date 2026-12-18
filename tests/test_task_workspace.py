@@ -399,6 +399,42 @@ class Workspace(unittest.TestCase):
             r.watch_once()
         self.assertEqual(len(list(r.trees())), 2)
 
+    def test_automatic_capacity_fresh_claim_and_expiry(self):
+        r = self.label_fixture()
+        grants = {41: 141, 42: 142, 43: 143, 44: 144}
+        r.ready_snapshot = lambda: grants
+        r.poll_ready()
+        first, second, third, fourth = [r.Task(f"{n}-ready-{i}") for n, i in grants.items()]
+        self.assertFalse(fourth.record.exists())
+        self.git("commit", "--allow-empty", "-m", "next")
+        self.git("push", "origin", "HEAD:main", "HEAD:smoke")
+        r.claim(first, "alice")
+        self.assertEqual(first.read()["base"], self.git("rev-parse", "HEAD").strip())
+        r.reconcile_ready(self.root, grants, third.read()["prepared_at"] + 86401)
+        self.assertEqual(first.read()["reservation"]["state"], "held")
+        for task in (second, third):
+            self.assertEqual(task.read()["state"], "complete")
+            self.assertFalse(Path(task.read()["path"]).exists())
+        self.assertTrue(fourth.record.exists())
+        self.assertEqual(self.reads, [])
+
+    def test_automatic_protects_work_and_checks_handoff(self):
+        r = self.label_fixture()
+        r.ready_snapshot = lambda: {}
+        r.poll_ready()
+        self.assertEqual(self.reads, [])
+        r.ready_snapshot = lambda: {41: 141}
+        r.poll_ready()
+        task = r.Task("41-ready-141")
+        r.ready_snapshot = lambda: {}
+        with self.assertRaisesRegex(ValueError, "changed handoff"):
+            r.claim(task, "alice")
+        file = Path(task.read()["path"]) / "work.txt"
+        file.write_text("keep")
+        with self.assertRaisesRegex(ValueError, "dirty"):
+            r.expire_ready(task, task.read()["prepared_at"] + 86401)
+        self.assertEqual(file.read_text(), "keep")
+
     def test_independent_worker(self):
         spec = importlib.util.spec_from_file_location("runner", SCRIPT)
         runner = importlib.util.module_from_spec(spec)

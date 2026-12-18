@@ -84,43 +84,54 @@ To roll back, stop submitting requests, let preparation finish, disable
 AGF prepare, inspect pending requests and finish reservations with this
 version before downgrading. Older scripts do not enforce reservations.
 
-## Windows label requests (AGF pilot)
+## Windows preparation from confirmed handoffs (AGF pilot)
 
-Use one trusted Windows machine only. From the prepared AGF primary, run
-the installed install-cleanup.ps1 with -PrepareRoot (Get-Location).Path,
--WatchLabels and -PythonPath pointing to the same standalone Python as
-AGF cleanup. Inspect, then add -Install. AGF workspace requests runs
-once a minute while the user is logged in, with overlapping runs ignored.
-It uses authenticated gh on github.com. An empty poll costs one REST call.
+Use one trusted Windows machine. After promotion, deploy the controller
+with scheduling enabled first. Verify the service account can read the
+workspace_ready table. Check the installed task.py ready_snapshot()
+through the scheduled user's existing mikrus SSH alias (BatchMode,
+pinned host key, no prompts). Only confirmed trusted agent-ready FLOW
+handoffs for AGF are eligible. Pending generations, uncertain writes,
+errors and closed issues do not qualify. An existing handoff can qualify
+at the next reconciliation. Never manufacture a transition or use this
+worker to bypass host worktree or attachment rules.
 
-Only an explicit workspace-requested label from the repository owner on
-an open AGF issue requests preparation. No title, comment or status is
-executed. An authorized client may request it only where host rules permit.
-Never use a label to bypass mandatory worktree creation or attachment.
-When the host requires that route, use it for new worktrees or consume
-an independently prepared directory where allowed. Check existing records
-first, including when a label disappears. Do not start a parallel checkout.
+From the prepared AGF primary, preview the installed install-cleanup.ps1
+with -PrepareRoot (Get-Location).Path, -WatchReady and -PythonPath set
+to the same standalone interpreter as AGF cleanup. If AGF workspace
+requests already exists, confirm the prior action is that interpreter
+running the installed task.py watch-once in this checkout. Export its XML
+to private scratch for rollback, disable it, wait until idle and unregister
+only that task. Register the preview with -Install. Restore the old XML
+on failure. Leave AGF cleanup and AGF prepare unchanged.
 
-The worker reserves <number>-workspace, verifies the grant again and
-removes just that label. Removal is not atomic with the last read.
-Removing a label cannot cancel or remove an existing workspace. Inspect
-failed jobs with the installed task.py watch-once only when authorized
-to process all pending requests. Old cycles, conflicting tasks and
-incomplete records require inspection; never delete a lock to retry.
+Every minute poll-ready reads one SSH snapshot when idle, without a
+GitHub request. Inspect .worktrees/.ready-status and .ready-last-error
+for stage, timestamp and blocked keys. Missing schema or failed SSH
+stops preparation. No polling of labels. For explicit owner requests,
+run task.py watch-once manually when authorized for all pending labels.
+It checks the owner event and open issue and removes workspace-requested
+after preparation. Retry the same event after an acknowledgement failure.
+Inspect incomplete records and conflicts before retrying.
 
-From the primary, after confirming the record is active and ready:
+At most three unclaimed workspaces wait across both routes. A confirmed
+handoff uses <issue>-ready-<commentID>. A label uses <issue>-workspace.
+After 24 hours only untouched, unpublished automatic workspaces with
+empty scratch and unchanged base may expire. Keep their completion
+records to suppress replay. Label reservations do not expire.
+
+Where the host permits using a prepared checkout, claim before editing:
 
 ~~~powershell
 $owner = [guid]::NewGuid().ToString('N')
-python -B $task claim 123-workspace --owner $owner
+python -B $task claim 123-ready-456 --owner $owner
 ~~~
 
-Proceed only after a successful claim. Keep the ID with this task.
-Check the returned base and path against current origin/smoke before
-editing. Use register, release and cleanup as above. A second owner
-cannot claim the same reservation. A ready workspace never expires.
-Disable-ScheduledTask -TaskName 'AGF workspace requests' stops further
-polling. Finish pending reservations before reverting the installed skill.
+Keep this owner ID. Claim rechecks the handoff and fetches main and smoke.
+Only an untouched, waiting checkout can fast-forward. Confirm the printed
+path and origin/smoke SHA. Register, release and clean up as above.
+Disable-ScheduledTask -TaskName 'AGF workspace requests' stops polling.
+Resolve outstanding reservations before reverting the installed skill.
 
 ## Before creating a task worktree
 

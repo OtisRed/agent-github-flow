@@ -1,6 +1,6 @@
 # Run from the trusted, installed github-flow skill. No elevation or stored password.
 [CmdletBinding()]
-param([switch]$Install, [string]$PythonPath, [string]$PrepareRoot, [switch]$WatchLabels)
+param([switch]$Install, [string]$PythonPath, [string]$PrepareRoot, [switch]$WatchReady)
 
 $ErrorActionPreference = 'Stop'
 $name = 'AGF cleanup'
@@ -24,7 +24,7 @@ $triggers = @(
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 $definition = New-ScheduledTask -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description 'Retry approved AGF releases only'
-if ($WatchLabels -and !$PrepareRoot) { throw 'Specify -PrepareRoot for the AGF label watcher' }
+if ($WatchReady -and !$PrepareRoot) { throw 'Specify -PrepareRoot for the AGF ready watcher' }
 if ($PrepareRoot) {
     $root = (Resolve-Path -LiteralPath $PrepareRoot -ErrorAction Stop).ProviderPath
     Push-Location -LiteralPath $root
@@ -36,11 +36,11 @@ if ($PrepareRoot) {
     $action = New-ScheduledTaskAction -Execute $python -Argument ('-I -B "' + $script + '" prepare') -WorkingDirectory $root
     $definition = New-ScheduledTask -Action $action -Principal $principal -Settings $settings -Description 'On demand only: prepare reserved tasks in the trusted AGF primary checkout'
 }
-if ($WatchLabels) {
+if ($WatchReady) {
     $name = 'AGF workspace requests'
-    $action = New-ScheduledTaskAction -Execute $python -Argument ('-I -B "' + $script + '" watch-once') -WorkingDirectory $root
+    $action = New-ScheduledTaskAction -Execute $python -Argument ('-I -B "' + $script + '" poll-ready') -WorkingDirectory $root
     $everyMinute = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
-    $definition = New-ScheduledTask -Action $action -Trigger $everyMinute -Principal $principal -Settings $settings -Description 'Prepare AGF workspaces for owner-labeled issues'
+    $definition = New-ScheduledTask -Action $action -Trigger $everyMinute -Principal $principal -Settings $settings -Description 'Prepare AGF workspaces for confirmed agent-ready handoffs'
 }
 if (!$Install) { return $definition }
 $installed = Join-Path $HOME '.codex\skills\github-flow\scripts\task.py'
