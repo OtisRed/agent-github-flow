@@ -116,9 +116,15 @@ Inspect incomplete records and conflicts before retrying.
 
 AGF remains the single scheduler root. Optional enrollment lives outside
 all checkouts in the Windows user's ~/.agf-workspaces.json. By default
-only AGF is active. The only supported additional entry in this phase is
-{"1444254170": "C:/path/to/autotranskrypcja"} with the actual absolute
-path of the trusted primary checkout of OtisRed/autotranskrypcja.
+only AGF is active. Add either or both entries with verified absolute
+primary paths for OtisRed/autotranskrypcja and OtisRed/dydaktyka:
+{"1444254170": "C:/path/to/autotranskrypcja", "1445437304": "C:/path/to/Dydaktyka"}.
+For Dydaktyka, check older checkouts before enrollment. When a new
+workspace is eligible the worker also reads open PRs once per pass.
+A standalone Refs #N line blocks a duplicate even on an unnumbered branch.
+The first claim repeats this check in case a PR appeared while waiting.
+Inspect the PR and handoff if the issue appears in blocked. Unlinked
+work in an unnumbered checkout still requires a manual check.
 Use task.py project first. Check for older worktrees, local changes,
 and occupied main or smoke needing synchronization. Bring occupied refs
 up to date separately when safe. The worker refuses to update an occupied
@@ -137,7 +143,7 @@ Missing roots and origin mismatches are reported in blocked. Fix the
 mapping instead of copying a record to another repository.
 
 Up to three unclaimed workspaces wait per project, with a fleet budget
-of eight for automatic preparation. The two current projects can use six. A confirmed
+of eight for automatic preparation. A confirmed
 handoff uses <issue>-ready-<commentID>. A label uses <issue>-workspace.
 After 24 hours only untouched, unpublished automatic workspaces with
 empty scratch and unchanged base may expire. Keep their completion
