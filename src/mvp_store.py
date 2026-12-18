@@ -441,7 +441,7 @@ class Store:
                  generation, generation, generation))
             if result.rowcount != 1:
                 raise ValueError("Invalid generation or uncertain write")
-            if self.scheduled and repository_id in (1441717950, 1444254170):
+            if self.scheduled and repository_id in (1441717950, 1444254170, 1445437304):
                 if workspace_ready and comment_id and not recheck:
                     db.execute("INSERT OR REPLACE INTO workspace_ready VALUES (?, ?, ?, ?)",
                                (*key, generation, comment_id))
