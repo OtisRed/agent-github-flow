@@ -178,6 +178,27 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.github.writes, [])
         self.assertEqual(self.store.get(20, 7)['retry_after'], self.now + 60)
 
+    def test_workspace_requires_confirmed_current_agf_handoff(self):
+        import sqlite3
+        from contextlib import closing
+        import runpy
+        sql = runpy.run_path(str(Path(__file__).resolve().parents[1]
+                                 / "skills/github-flow/scripts/task.py"))["READY_SQL"]
+        self.store.enable_scheduling()
+        self.github.snapshot["comments"] = [self.handoff()]
+        for repo, expected in ((20, []), (1441717950, [(7, 77)])):
+            self.store.enqueue(repo, 7)
+            self.assertEqual(self.run_worker()["kind"], "completed")
+            with closing(sqlite3.connect(self.store.path)) as db:
+                self.assertEqual(db.execute(sql).fetchall(), expected)
+        self.store.enqueue(1441717950, 7)
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute(sql).fetchall(), [])
+        self.github.snapshot["state"] = "CLOSED"
+        self.run_worker()
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute("SELECT * FROM workspace_ready").fetchall(), [])
+
     def test_handoff_updates_status_then_saves_checkpoint(self):
         self.github.snapshot["comments"] = [self.handoff()]
         self.store.enqueue(20, 7)

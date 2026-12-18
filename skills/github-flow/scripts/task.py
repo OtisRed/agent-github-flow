@@ -155,7 +155,7 @@ class Task:
                     created_by="git", attachment="unknown" if managed else "not-applicable",
                     issue=int(self.key.split("-")[0]) if self.key[0].isdigit() else None)
         if grant is not None:
-            data.update(grant=grant, reservation=dict(state="ready"))
+            data.update(grant=grant, reservation=dict(state="ready"), prepared_at=datetime.now().timestamp())
         if owner:
             data["reservation"] = dict(owner=owner, state="held")
         write(self.record, data)
@@ -254,18 +254,120 @@ def verify_request(number, event):
             "workspace request changed")
 
 
+READY_SQL = """SELECT w.issue_number, w.comment_id
+    FROM workspace_ready w JOIN issues i USING(repository_id, issue_number)
+    WHERE w.repository_id=1441717950 AND i.generation=w.generation
+      AND i.completed_generation=w.generation AND i.comment_id=w.comment_id
+      AND i.blocked_generation<w.generation AND i.uncertain_since IS NULL
+      AND i.error_code IS NULL ORDER BY w.comment_id"""
+
+
+def ready_snapshot():
+    # Fixed read-only query under the service account. No remote input is code.
+    program = ("import json, sqlite3\n"
+               "db=sqlite3.connect('file:/var/lib/agent-github-flow-mvp/state.sqlite?mode=ro', uri=True)\n"
+               f"print(json.dumps(db.execute({READY_SQL!r}).fetchall()))\n")
+    raw = subprocess.check_output(
+        ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+         "-o", "ConnectTimeout=10", "mikrus", "runuser -u agent-flow -- python3 -I -B -"],
+        input=program, encoding="utf8", timeout=30)
+    rows = json.loads(raw)
+    require(isinstance(rows, list) and all(
+        isinstance(pair, list) and len(pair) == 2 and
+        all(type(n) is int and 0 < n < 2**63 for n in pair) for pair in rows)
+        and len(dict(rows)) == len(rows), "invalid ready snapshot")
+    return dict(rows)
+
+
+def records(root):
+    for path in (root / ".worktrees").glob("*.json"):
+        yield json.loads(plain(path).read_text(encoding="utf8"))
+
+
+def waiting(data):
+    return data.get("reservation", {}).get("state") == "ready" and data["state"] != "complete"
+
+
+def vacant(root, number):
+    rows = list(records(root))
+    return (sum(map(waiting, rows)) < 3
+            and not any(d.get("issue") == number and d["state"] != "complete" for d in rows)
+            and not any((root / ".worktrees").glob(f"{number}-*.request"))
+            and not (root / ".worktrees" / f"{number}.request").exists())
+
+
+def expire_ready(task, now):
+    data = task.read()
+    if not waiting(data) or now - data.get("prepared_at", now) < 86400:
+        return
+    require(data["state"] == "active" and not data["managed"] and not data.get("pr")
+            and not data["files"] and not task.record.with_suffix(".request").exists(),
+            "reserved resources")
+    require(data.get("grant") and data.get("created_by") == "git"
+            and task.key == f"{data['issue']}-ready-{data['grant']}", "not automatic")
+    sha = data["base"]
+    path = checkout(task, data, sha)
+    require(path and plain(task.temp).is_dir() and not any(task.temp.iterdir()), "inspect scratch")
+    require(not git("ls-remote", "--heads", "origin", "refs/heads/" + task.branch),
+            "published workspace")
+    require(checkout(task, data, sha) == path, "checkout changed")
+    git("worktree", "remove", str(path))
+    git("update-ref", "-d", "refs/heads/" + task.branch, sha)
+    task.temp.rmdir()
+    data.update(state="complete", reservation=dict(state="expired"))
+    write(task.record, data)
+
+
+def reconcile_ready(root, snapshot, now):
+    blocked = []
+    for data in list(records(root)):
+        if (waiting(data) and "-ready-" in data["key"]
+                and now - data.get("prepared_at", now) >= 86400):
+            task = Task(data["key"])
+            try:
+                with exclusive(task):
+                    expire_ready(task, now)
+            except (ValueError, OSError, subprocess.SubprocessError):
+                blocked.append(task.key)
+    for number, event in snapshot.items():
+        key = f"{number}-ready-{event}"
+        task = Task(key)
+        with exclusive(task):
+            if task.record.exists() or not vacant(root, number):
+                continue
+            require(ready_snapshot().get(number) == event, "changed handoff")
+            task.start(False, grant=event)
+    return blocked
+
+
+def poll_ready():
+    root = pilot_root()
+    report = plain(root / ".worktrees" / ".ready-status")
+    result = dict(at=datetime.now().astimezone().isoformat(), stage="snapshot")
+    try:
+        snapshot = ready_snapshot()
+        result.update(stage="reconcile", count=len(snapshot))
+        result["blocked"] = reconcile_ready(root, snapshot, datetime.now().timestamp())
+        require(not result["blocked"], "inspect expired workspaces")
+        result["stage"] = "ok"
+    except Exception as error:
+        result["error"] = type(error).__name__
+        if isinstance(error, subprocess.CalledProcessError):
+            result["exit"] = error.returncode
+        raise
+    finally:
+        write(report, result)
+        if "error" in result:
+            write(plain(report.with_name(".ready-last-error")), result)
+
+
 def prepare_label(number):
     task = Task(f"{number}-workspace")
     event = label_event(number)
     with exclusive(task):
         verify_request(number, event)
         if not task.record.exists():
-            for record in task.record.parent.glob("*.json"):
-                other = json.loads(plain(record).read_text(encoding="utf8"))
-                require(other.get("issue") != number or other.get("state") == "complete",
-                        "existing workspace for issue")
-            require(not list(task.record.parent.glob(f"{number}-*.request"))
-                    and not (task.record.parent / f"{number}.request").exists(), "pending request")
+            require(vacant(task.root, number), "capacity or existing workspace")
             task.start(False, grant=event)
         data = task.read()
         require(data.get("grant") == event and data["state"] == "active"
@@ -299,6 +401,15 @@ def claim(task, owner):
             "workspace unavailable")
     path = checkout(task, data, data["base"])
     require(path is not None, "missing workspace")
+    if task.key == f"{data['issue']}-ready-{data['grant']}":
+        require(ready_snapshot().get(data["issue"]) == data["grant"], "changed handoff")
+    sha = sync()
+    if sha != data["base"]:
+        require(waiting(data) and git("merge-base", data["base"], sha) == data["base"],
+                "inspect stale workspace")
+        git("merge", "--ff-only", sha, cwd=path)
+        require(checkout(task, data, sha) == path, "checkout changed")
+        data["base"] = sha
     data["reservation"] = dict(owner=owner, state="held")
     write(task.record, data)
     print(path, data["base"], sep="\n")
@@ -695,6 +806,7 @@ def main():
     for command in commands.choices.values():
         command.add_argument("key")
     commands.add_parser("check-pilot")
+    commands.add_parser("poll-ready")
     commands.add_parser("watch-once")
     commands.add_parser("prepare")
     commands.add_parser("retry")
@@ -718,9 +830,9 @@ def main():
     if args.action == "project":
         print(json.dumps(project_plan(args.repository, args.apply)))
         return
-    if args.action in ("retry", "prepare", "watch-once"):
+    if args.action in ("retry", "prepare", "watch-once", "poll-ready"):
         os.environ.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1", GCM_INTERACTIVE="Never")
-        return {"retry": retry, "prepare": prepare, "watch-once": watch_once}[args.action]()
+        return {"retry": retry, "prepare": prepare, "watch-once": watch_once, "poll-ready": poll_ready}[args.action]()
     if args.action in ("request", "release", "claim"):
         pilot_root()
     task = Task(args.key)
