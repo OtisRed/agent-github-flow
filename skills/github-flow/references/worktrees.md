@@ -41,7 +41,7 @@ python -B $task cleanup 123-fix --apply --released --environment not-created
 
 - Start checks both branches as below and prints checkout, scratch directory and exact base. Use a unique key per task. For quickfix use e.g. `quickfix-unique42`, then register `--issue 123 --pr 456` before review. Immediately register every draft. Use one key per PR. For multiple PRs or machines per issue reconcile all resources manually before one combined receipt.
 - Keep one-off outputs exclusively in the printed primary `.tmp/<key>/`. Register each disposable file by basename once final. Only flat, regular, single-link files matching recorded SHA-256 are eligible. Unknown files, nested directories or changes require inspection. Do not put credentials, user data or persistent environments here.
-- The checkout normally lives at `.worktrees/<key>/`. With a mandatory Codex host use `start 123-fix --codex` and attach the printed path to the chat. Always find it via primary `.worktrees/<key>.json`. Keep this local record for retries. Never commit it, copy it between clones or reuse a completed key. After interrupted creation or a legacy lock, inspect the actual refs, record, directory and running processes before any repair.
+- The checkout normally lives at `.worktrees/<key>/`. In enrolled projects use the Windows handoff below. Only when the host explicitly requires a managed location, record that requirement, check for existing work and use `start 123-fix --codex --host-required` and attach the printed path to the chat. The flag attests a host requirement. Delay, backlog, or a previous chat using Codex is not such a requirement. Never duplicate a prepared checkout. Always find it via primary `.worktrees/<key>.json`. Keep this local record for retries. Never commit it, copy it between clones or reuse a completed key. After interrupted creation or a legacy lock, inspect the actual refs, record, directory and running processes before any repair.
 - Plan is read-only. Fetch beforehand if remote-tracking refs may lag. Only after verifying done, exclusive use, no protected/shared branch, no other PR resources, no unrecorded leftovers and full authority, pass `--released`. This is the operator's attestation, not automatic process detection. Release managed folders through their host first. Never force removal. Choose `--environment not-created`, `removed` after separate verified teardown, or `retained` only for an agreed persistent environment.
 - Apply synchronizes main and smoke, verifies closure and merged PR, removes eligible resources and posts the current cycle receipt as the authenticated trusted user. Read back the issue. If blocked, record the reason per the contract below and retry after resolution. For legacy/unregistered work, no-code, transfers, detached active chats or ambiguous cases use the manual checks below. Never post success for partial work. A completed record prevents reusing the key. See [Windows retries](#windows-retries-after-release) for explicit opt-in.
 
@@ -172,6 +172,19 @@ handoff uses <issue>-ready-<commentID>. A label uses <issue>-workspace.
 After 24 hours only untouched, unpublished automatic workspaces with
 empty scratch and unchanged base may expire. Keep their completion
 records to suppress replay. Label reservations do not expire.
+
+For each issue, including a batch, submit the authorized [FLOW] handoff to
+`agent-ready` before creating a branch. Wait for confirmation and a completed
+Windows poll that started after confirmation. A poll may take several minutes.
+Look in the registered primary for `.worktrees/<issue>-ready-<commentID>.json`.
+Check the grant and ready reservation, claim and verify HEAD against fresh
+origin/smoke. Stop on a held reservation or stale base. Do not start a copy.
+
+If missing, inspect AGF workspace requests, the **AGF primary's**
+`.worktrees/.ready-status` and `.ready-last-error`, the project mapping,
+capacity, existing records, branches and linked PRs. Wait for a running
+poll or resolve the blocker. Never fall back to manual start because of a
+timeout. Issue-less quickfix work keeps its separate procedure.
 
 Where the host permits using a prepared checkout, claim before editing:
 

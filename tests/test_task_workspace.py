@@ -431,6 +431,48 @@ class Workspace(unittest.TestCase):
         runner.api = api
         return runner
 
+    def test_codex_start_requires_host_in_enrolled_projects(self):
+        from unittest.mock import patch
+        r = self.label_fixture()
+        r.github_slug = lambda url: r.repository()
+        args = ["task.py", "start", "42-fix", "--codex"]
+        with patch.object(r.Task, "start") as start, patch.object(r, "ensure_ignored") as prepare:
+            with patch.object(sys, "argv", args), self.assertRaisesRegex(ValueError, "agent-ready"):
+                r.main()
+            prepare.assert_not_called()
+            start.assert_not_called()
+            with patch.object(sys, "argv", args + ["--host-required"]):
+                r.main()
+            start.assert_called_once_with(True)
+            start.reset_mock()
+            r.repository = lambda: r.PROJECTS[r.AUTOMATYZACJE_ID]
+            r.extra_roots = lambda: {r.AUTOMATYZACJE_ID: self.root}
+            with patch.object(sys, "argv", args), self.assertRaisesRegex(ValueError, "agent-ready"):
+                r.main()
+            start.assert_not_called()
+            with patch.object(sys, "argv", args[:-1]):
+                r.main()
+            start.assert_called_once_with(False)
+            with patch.object(sys, "argv", args[:-1] + ["--host-required"]), self.assertRaisesRegex(
+                    ValueError, "requires --codex"):
+                r.main()
+            r.extra_roots = lambda: {}
+            with patch.object(sys, "argv", args):
+                r.main()
+            start.assert_called_with(True)
+
+    def test_host_exception_preserves_existing_issue_workspace(self):
+        from unittest.mock import patch
+        r = self.label_fixture()
+        task = r.Task("42-ready-123")
+        r.write(task.record, dict(issue=42, state="active", reservation=dict(state="ready")))
+        args = ["task.py", "start", "42-fix", "--codex", "--host-required"]
+        with patch.object(sys, "argv", args), patch.object(r.Task, "start") as start:
+            with self.assertRaisesRegex(ValueError, "existing issue workspace"):
+                r.main()
+            start.assert_not_called()
+            self.assertFalse(r.Task("42-fix").record.exists())
+
     def test_idle_and_invalid_labels(self):
         r = self.label_fixture()
         r.watch_once()
