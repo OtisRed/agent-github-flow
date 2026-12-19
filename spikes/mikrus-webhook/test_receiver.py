@@ -157,12 +157,13 @@ class ReceiverTests(unittest.TestCase):
             with self.subTest(extra=extra):
                 # Present an unsafe mode to the real guard without exposing the file.
                 unsafe = os.stat_result((original.st_mode | extra, *original[1:]))
-                with (patch.object(receiver.os, "lstat", return_value=unsafe) as lookup,
-                      patch.object(receiver.sqlite3, "connect") as connect):
+                with (patch.object(receiver, "os", wraps=os) as receiver_os,
+                      patch.object(receiver, "sqlite3") as database):
+                    receiver_os.lstat.return_value = unsafe
                     with self.assertRaisesRegex(ValueError, "Unsafe storage file"):
                         receiver.initialize(self.database)
-                lookup.assert_called_once_with(self.database)
-                connect.assert_not_called()
+                receiver_os.lstat.assert_called_once_with(self.database)
+                database.connect.assert_not_called()
         self.assertEqual(os.lstat(self.database).st_mode, original.st_mode)
 
 
