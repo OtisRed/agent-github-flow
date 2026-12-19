@@ -367,6 +367,69 @@ class GitHubTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.github.set_status(20, 7, "done")
 
+    def test_active_status_requires_exactly_one_live_card(self):
+        with self.assertRaisesRegex(ValueError, "Invalid issue identity"):
+            self.github.active_project_status("")
+        self.assertEqual(self.transport.calls, [])
+        card = self.transport.item
+        for items in ([], [card, card], [dict(card, archived_at="2026-11-02T00:00:00Z")]):
+            with self.subTest(items=items):
+                self.transport.items = items
+                with self.assertRaisesRegex(ValueError, "Project card unavailable"):
+                    self.github.active_project_status("issue1")
+
+    def test_hidden_status_rejects_ambiguous_rest_schema_then_fetches_again(self):
+        self.transport.status = None
+        self.transport.rest_status = "done"
+        original = self.transport
+        for case in ("pagination", "duplicate", "wrong project field"):
+            with self.subTest(case=case):
+                def incomplete(path, token, *, body=None):
+                    data, link = original(path, token, body=body)
+                    if path.endswith("/fields?per_page=100"):
+                        if case == "pagination":
+                            return data, "another page"
+                        if case == "duplicate":
+                            data.append(data[0].copy())
+                        else:
+                            data[0]["node_id"] = "other"
+                    return data, link
+
+                self.github.transport = incomplete
+                with self.assertRaisesRegex(ValueError, "REST Project field"):
+                    self.github.read(20, 7)
+        self.assertFalse(any("fields=23" in path for path, _, _ in original.calls))
+        self.github.transport = original
+        self.assertEqual(self.github.read(20, 7)["status"], "done")
+        self.assertEqual(sum("/fields?" in path for path, _, _ in original.calls), 4)
+
+    def test_batch_rejects_changed_or_duplicate_rest_cards_for_hidden_done(self):
+        self._historical_done()["status"] = None
+        original = self.transport
+        original.rest_status = "done"
+        for case in ("missing id", "archived", "duplicate", "unrelated"):
+            with self.subTest(case=case):
+                observed = []
+
+                def changed(path, token, *, body=None):
+                    data, link = original(path, token, body=body)
+                    if "/items?" in path and "fields=23" in path:
+                        observed.append(path)
+                        if case == "missing id":
+                            data[0].pop("node_id")
+                        elif case == "archived":
+                            data[0]["archived_at"] = "2026-11-03T00:00:00Z"
+                        elif case == "duplicate":
+                            data.append(data[0].copy())
+                        else:
+                            data[0]["node_id"] = "different"
+                    return data, link
+
+                self.github.transport = changed
+                candidates = self.github.reconciliation_candidates("2026-11-01T00:00:00Z", set())
+                self.assertEqual(len(observed), 1)
+                self.assertEqual(candidates, [7, 8, 11])
+
     def test_batch_falls_back_to_rest_for_hidden_done(self):
         node = self._historical_done()
         node["status"] = None
