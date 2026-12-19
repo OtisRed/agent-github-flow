@@ -15,8 +15,9 @@ on `127.0.0.1:19071`. Keep both local hops on loopback. Never publish
 either port directly. The receiver still verifies the signed request body.
 
 Normal startup sets a private umask (077) and requires an owner-only
-directory and database. The permission rejection test deliberately adds
-read access for others to a temporary database after stopping its receiver.
+directory and database. The rejection test simulates group and
+other read permissions in the metadata returned by `lstat`. The real file
+stays private and the guard must reject it before opening SQLite.
 
 The standalone proxy provides per-spike shared rate and concurrency limits; these are not a DDoS guarantee. Test the host and its proxy arrangement before use. `DynamicUser` and `LoadCredential` require a compatible systemd. Service source code makes no outbound calls; address-family restrictions alone do not enforce outbound isolation.
 
