@@ -149,12 +149,21 @@ class ReceiverTests(unittest.TestCase):
     def test_normal_start_keeps_database_private(self):
         self.assertEqual(stat.S_IMODE(os.stat(self.database).st_mode) & 0o077, 0)
 
-    def test_existing_world_readable_database_is_refused(self):
+    def test_existing_database_readable_by_group_or_others_is_refused(self):
         self.stop_receiver()
-        # Deliberately break permissions on this disposable database only.
-        os.chmod(self.database, stat.S_IRUSR | stat.S_IWUSR | stat.S_IROTH)
-        with self.assertRaises(ValueError):
-            load_receiver().initialize(self.database)
+        receiver = load_receiver()
+        original = os.lstat(self.database)
+        for extra in (stat.S_IRGRP, stat.S_IROTH):
+            with self.subTest(extra=extra):
+                # Present an unsafe mode to the real guard without exposing the file.
+                unsafe = os.stat_result((original.st_mode | extra, *original[1:]))
+                with (patch.object(receiver.os, "lstat", return_value=unsafe) as lookup,
+                      patch.object(receiver.sqlite3, "connect") as connect):
+                    with self.assertRaisesRegex(ValueError, "Unsafe storage file"):
+                        receiver.initialize(self.database)
+                lookup.assert_called_once_with(self.database)
+                connect.assert_not_called()
+        self.assertEqual(os.lstat(self.database).st_mode, original.st_mode)
 
 
 def load_receiver():
