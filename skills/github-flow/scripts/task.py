@@ -332,6 +332,29 @@ def current_project():
     return matches[0]
 
 
+def check_start_route(task, codex, host_required):
+    """A missing Windows reservation is not a request for a host checkout."""
+    require(not host_required or codex, "--host-required requires --codex")
+    if not codex:
+        return
+    slug = github_slug(git("remote", "get-url", "origin"))
+    enrolled = slug.lower() == PROJECTS[AGF_ID].lower() or task.root in extra_roots().values()
+    require(not enrolled or host_required,
+            "AGF prepares worktrees here. Check agent-ready, wait for .worktrees/<issue>-ready-<commentID> "
+            "and claim it. If missing, inspect AGF workspace requests and the AGF .ready-status report. "
+            "Use --host-required only for a mandatory host checkout.")
+
+
+def check_host_duplicate(task):
+    """Under the primary's mutex, protect both prepared and legacy work."""
+    prefix = task.key.split("-")[0]
+    if prefix.isdigit():
+        number = int(prefix)
+        require(not any(row.get("issue") == number and row["state"] != "complete"
+                        for row in records(task.root)) and not legacy_checkout(number),
+                "existing issue workspace: inspect it before requesting a host checkout")
+
+
 def legacy_checkout(number):
     pattern = re.compile(rf"(?<![0-9]){number}(?![0-9])")
     for tree in list(trees())[1:]:
@@ -574,9 +597,14 @@ def register(task, data, args):
 def repository():
     url = git("remote", "get-url", "origin")
     require(url == git("remote", "get-url", "--push", "--all", "origin"), "different push target")
+    slug = github_slug(url)
+    require(slug, "expected GitHub origin")
+    return slug
+
+
+def github_slug(url):
     match = re.fullmatch(r"(?:https://github.com/|git@github.com:)([\w.-]+/[\w.-]+?)(?:\.git)?", url)
-    require(match, "expected GitHub origin")
-    return match[1]
+    return match[1] if match else ""
 
 
 def api(repo, endpoint, pages=False):
@@ -995,6 +1023,8 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     start = commands.add_parser("start")
     start.add_argument("--codex", action="store_true")
+    start.add_argument("--host-required", action="store_true",
+                       help="attest that the host explicitly requires its own worktree location")
     add = commands.add_parser("register")
     add.add_argument("--issue", type=int)
     add.add_argument("--pr", type=int)
@@ -1052,12 +1082,15 @@ def main():
         pilot_root(AGF_ID if args.action == "request" else current_project())
     task = Task(args.key)
     if args.action == "start":
+        check_start_route(task, args.codex, args.host_required)
         ensure_ignored(task.root)
     if args.action == "cleanup" and not (args.apply or args.queue):
         cleanup(task, task.read(), args)
         return
     with exclusive(task):
         if args.action == "start":
+            if args.host_required:
+                check_host_duplicate(task)
             task.start(args.codex)
         elif args.action == "docker-overlay":
             data = task.read()
