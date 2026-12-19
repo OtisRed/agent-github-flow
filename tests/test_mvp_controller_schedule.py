@@ -1,4 +1,6 @@
 import importlib.util
+import io
+from contextlib import redirect_stdout, redirect_stderr
 import os
 import queue
 import sys
@@ -75,11 +77,46 @@ class ControllerScheduleTests(unittest.TestCase):
                      "POSIX and cryptography required")
 class NightlyControllerTests(unittest.TestCase):
     def test_backup_retry_and_nightly_scan_complete_before_archive(self):
+        actions = self.run_night()
+        self.assertEqual(actions, [
+            (0, "backup"), (0, "collect"), (1, "backup"), (1, "queue 17"),
+            (2, "backup"), (3, "collect"), (3, "queue 21"), (4, "queue 18"), (4, "plan archive"),
+            (4, "archive lock busy"), (5, "archive"), (5, "requeue 19"),
+        ])
+
+    def test_queue_report_runs_once_when_minute_elapses_during_cooldown(self):
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+            self.run_night(report_due=True)
+        reports = [line for line in out.getvalue().splitlines() if line.startswith("FLOW queue:")]
+        self.assertEqual(len(reports), 1)
+        self.assertIn("size=0 oldest_known_seconds=0 unknown_age=0", reports[0])
+
+    def test_archive_retries_only_before_write_after_cooldown(self):
+        for stage in ("plan", "read", "verify", "evidence", "mutation", "confirm"):
+            with self.subTest(stage=stage), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                actions = self.run_night(stage)
+                archived = [tick for tick, action in actions if action == "archive"]
+                if stage in ("mutation", "confirm"):
+                    self.assertEqual(archived, [5])
+                    self.assertIn("archive-unconfirmed", err.getvalue())
+                    self.assertIn("nightly failed", out.getvalue())
+                    self.assertNotIn("requeue 19", [action for _, action in actions])
+                else:
+                    self.assertEqual(archived, [6] if stage == "plan" else [5, 7])
+                    self.assertEqual([a for _, a in actions].count("requeue 19"), 1)
+                    self.assertIn("archive-deferred stage=" + stage, out.getvalue())
+                    self.assertIn("nightly complete", out.getvalue())
+                    self.assertNotIn("FLOW attention: archive", err.getvalue())
+
+    def run_night(self, interruption=None, *, report_due=False):
+        import mvp_archive
+        from mvp_errors import GitHubRequestError
         import mvp_service
 
         startup_results = queue.SimpleQueue()
         actions = []
         tick = -1
+        paused_until = -1
         stop = Mock()
         signal = Mock()
         server = Mock()
@@ -94,7 +131,7 @@ class NightlyControllerTests(unittest.TestCase):
             if tick == 1:  # Startup results arrive just after the night changes.
                 startup_results.put((20, [17, 21], 0))
                 startup_results.put(None)
-            return tick == 6
+            return tick == (9 if interruption else 6)
 
         def now(_zone):
             return datetime(2026, 12, 16, 1, 59, 59) if tick < 1 else datetime(2026, 12, 16, 2, 0, tick)
@@ -116,12 +153,23 @@ class NightlyControllerTests(unittest.TestCase):
             return nightly_results
 
         def archive_candidates(_client, _now):
+            nonlocal paused_until
             actions.append((tick, "plan archive"))
+            if interruption == "plan" and tick == 4:
+                paused_until = tick + 1
+                raise GitHubRequestError("http-429", retry_seconds=1)
             return [(19,)]
 
         def archive_one(_client, candidate, _now, *, evidence, progress):
+            nonlocal paused_until
             self.assertEqual(candidate, (19,))
             actions.append((tick, "archive"))
+            if tick == 5 and interruption and interruption != "plan":
+                paused_until = tick + 1
+                progress.stage = interruption
+                if interruption == "evidence":
+                    return "evidence-unavailable"
+                raise GitHubRequestError("http-429", retry_seconds=1)
             return "changed"
 
         real_lock = mvp_service._lock
@@ -145,10 +193,10 @@ class NightlyControllerTests(unittest.TestCase):
                                          project_owner="Owner", project_number=3, trusted_author_ids=[10],
                                          enrolled_at="2026-11-01T00:00:00Z", promotion_mode="paused")])
             # At tick 2 the backlog must not advance during the API cooldown.
-            limits = SimpleNamespace(issue_reads_paused=lambda: tick == 2)
-            clock = SimpleNamespace(monotonic=lambda: max(0, tick))
+            limits = SimpleNamespace(issue_reads_paused=lambda: tick == 2 or tick <= paused_until)
+            clock = SimpleNamespace(monotonic=lambda: 60 if report_due and tick >= 2 else max(0, tick))
             threads = SimpleNamespace(Event=Mock(side_effect=[stop, Mock()]), Thread=Mock(return_value=thread))
-            with patch.multiple(mvp_service, time=clock, rate_limits=limits, datetime=SimpleNamespace(now=now), threading=threads,
+            with patch.object(mvp_archive, "rate_limits", limits), patch.multiple(mvp_service, time=clock, rate_limits=limits, datetime=SimpleNamespace(now=now), threading=threads,
                                 signal=signal, Store=Mock(return_value=store), AppToken=Mock(),
                                 GitHub=Mock(), build_readers=Mock(return_value={}),
                                 read_private_file=Mock(return_value=b"synthetic-token"), load_app_private_key=Mock(),
@@ -156,14 +204,10 @@ class NightlyControllerTests(unittest.TestCase):
                                 archive_candidates=archive_candidates, archive_one=archive_one, _lock=lock):
                 mvp_service.run(config)
 
-        self.assertEqual(actions, [
-            (0, "backup"), (0, "collect"), (1, "backup"), (1, "queue 17"),
-            (2, "backup"), (3, "collect"), (3, "queue 21"), (4, "queue 18"), (4, "plan archive"),
-            (4, "archive lock busy"), (5, "archive"), (5, "requeue 19"),
-        ])
         server.shutdown.assert_called_once()
         server.server_close.assert_called_once()
         thread.join.assert_called_once_with(timeout=10)
+        return actions
 
 
 if __name__ == "__main__":

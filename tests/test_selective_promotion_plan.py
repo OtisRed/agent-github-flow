@@ -102,5 +102,8 @@ class SelectivePlanTests(unittest.TestCase):
 
     def test_planning_preserves_input_and_is_repeatable(self):
         before = copy.deepcopy(self.observation)
-        self.assertEqual(plan_selective(self.observation), plan_selective(self.observation))
+        first = plan_selective(self.observation)
+        self.assertEqual(self.observation, before)
+        second = plan_selective(self.observation)
+        self.assertEqual(first, second)
         self.assertEqual(self.observation, before)

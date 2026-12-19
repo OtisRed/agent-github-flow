@@ -4,6 +4,21 @@ This is an isolated feasibility test, not the production controller. It receives
 
 The service listens on loopback; a separately configured HTTPS proxy is required. Configure one fixed, restricted installation and repository ID through the service environment. Install the webhook secret separately via the owner-run helper; the helper assumes the configured SSH account is root. Never copy secrets into source, issue bodies, Actions logs, or chat. The state directory is private and must be backed up and access controlled like other private operational state. Request bodies and issue contents are not retained.
 
+### Trust boundary for the domain trial
+
+GitHub connects over HTTPS. In the Cloudflare Tunnel variant, public TLS
+terminates at the Cloudflare edge. The tunnel carries the request to the
+configured origin. Check that origin separately before use. The domain
+location does not configure TLS itself. It forwards the webhook to
+`127.0.0.1:19072` (standalone nginx), then to the Python HTTP receiver
+on `127.0.0.1:19071`. Keep both local hops on loopback. Never publish
+either port directly. The receiver still verifies the signed request body.
+
+Normal startup sets a private umask (077) and requires an owner-only
+directory and database. The rejection test simulates group and
+other read permissions in the metadata returned by `lstat`. The real file
+stays private and the guard must reject it before opening SQLite.
+
 The standalone proxy provides per-spike shared rate and concurrency limits; these are not a DDoS guarantee. Test the host and its proxy arrangement before use. `DynamicUser` and `LoadCredential` require a compatible systemd. Service source code makes no outbound calls; address-family restrictions alone do not enforce outbound isolation.
 
 A repeated delivery ID with matching metadata and body signature is acknowledged without inserting again. Since GitHub signs the body but not the delivery ID, a previously recorded signature presented with a new ID is rejected. Two legitimate byte-identical bodies can have the same signature, so this conservative rule may also reject valid deliveries. Live dispatches must include a unique nonsecret nonce. This is not a production deduplication design: replay before the first receipt or after loss/rollback of the database remains possible. A production worker must verify current GitHub state independently and have an explicit recovery strategy. Monitor and investigate non-2xx responses; GitHub webhook delivery retries and recovery must be designed separately.
