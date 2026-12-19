@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 SECRET = b"synthetic-secret-for-tests-only-123456789"
@@ -144,14 +146,38 @@ class ReceiverTests(unittest.TestCase):
         finally:
             slow.close()
 
-    @unittest.skipUnless(os.name == "posix", "POSIX permission check")
+    def test_normal_start_keeps_database_private(self):
+        self.assertEqual(stat.S_IMODE(os.stat(self.database).st_mode) & 0o077, 0)
+
     def test_existing_world_readable_database_is_refused(self):
         self.stop_receiver()
-        os.chmod(self.database, 0o644)
-        spec = importlib.util.spec_from_file_location("spike_receiver", HERE / "receiver.py")
-        receiver = importlib.util.module_from_spec(spec); spec.loader.exec_module(receiver)
+        # Deliberately break permissions on this disposable database only.
+        os.chmod(self.database, stat.S_IRUSR | stat.S_IWUSR | stat.S_IROTH)
         with self.assertRaises(ValueError):
-            receiver.initialize(self.database)
+            load_receiver().initialize(self.database)
+
+
+def load_receiver():
+    spec = importlib.util.spec_from_file_location("spike_receiver", HERE / "receiver.py")
+    receiver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(receiver)
+    return receiver
+
+
+class ListenerTests(unittest.TestCase):
+    def test_startup_binds_http_only_to_ipv4_loopback(self):
+        receiver = load_receiver()
+        with tempfile.TemporaryDirectory() as directory:
+            secret = Path(directory) / "secret"
+            secret.write_bytes(SECRET)
+            argv = ["receiver.py", "--database", str(Path(directory) / "queue.sqlite"),
+                    "--secret-file", str(secret), "--repository-id", "12",
+                    "--installation-id", "34", "--port", "19071"]
+            with (patch.object(sys, "argv", argv), patch.object(os, "umask"),
+                  patch.object(receiver, "initialize"), patch.object(receiver, "BoundedHTTPServer") as server):
+                receiver.main()
+            server.assert_called_once()
+            self.assertEqual(server.call_args.args[0], ("127.0.0.1", 19071))
 
 
 if __name__ == "__main__":
