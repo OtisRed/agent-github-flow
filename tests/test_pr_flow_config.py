@@ -88,6 +88,13 @@ class ConfigurationTests(unittest.TestCase):
             validate_config(self.config)
 
 
+    def test_automatic_retry_requires_explicit_smoke_only(self):
+        for flag in (True, "false"):
+            with self.subTest(flag=flag):
+                self.project["deployment_auto_retry_unstarted"] = flag
+                with self.assertRaisesRegex(ValueError, "Automatic retry requires a smoke-only deployment"):
+                    validate_config(self.config)
+
     def test_smoke_only_allows_nightly_promotion_and_rejects_production_guard(self):
         self.project.update(deployment_enabled=True, deployment_smoke_only=True,
                             deployment_executor=os.path.abspath('synthetic-executor'),
