@@ -42,7 +42,7 @@ python -B $task cleanup 123-fix --apply --released --environment not-created
 - Start checks both branches as below and prints checkout, scratch directory and exact base. Use a unique key per task. For quickfix use e.g. `quickfix-unique42`, then register `--issue 123 --pr 456` before review. Immediately register every draft. Use one key per PR. For multiple PRs or machines per issue reconcile all resources manually before one combined receipt.
 - Keep one-off outputs exclusively in the printed primary `.tmp/<key>/`. Register each disposable file by basename once final. Only flat, regular, single-link files matching recorded SHA-256 are eligible. Unknown files, nested directories or changes require inspection. Do not put credentials, user data or persistent environments here.
 - The checkout normally lives at `.worktrees/<key>/`. In enrolled projects use the Windows handoff below. Only when the host explicitly requires a managed location, record that requirement, check for existing work and use `start 123-fix --codex --host-required` and attach the printed path to the chat. The flag attests a host requirement. Delay, backlog, or a previous chat using Codex is not such a requirement. Never duplicate a prepared checkout. Always find it via primary `.worktrees/<key>.json`. Keep this local record for retries. Never commit it, copy it between clones or reuse a completed key. After interrupted creation or a legacy lock, inspect the actual refs, record, directory and running processes before any repair.
-- Plan is read-only. Fetch beforehand if remote-tracking refs may lag. Only after verifying done, exclusive use, no protected/shared branch, no other PR resources, no unrecorded leftovers and full authority, pass `--released`. This is the operator's attestation, not automatic process detection. Release managed folders through their host first. Never force removal. Choose `--environment not-created`, `removed` after separate verified teardown, or `retained` only for an agreed persistent environment.
+- Plan is read-only. Fetch beforehand if remote-tracking refs may lag. Only after verifying done, exclusive use, no protected/shared branch, no other PR resources, no unrecorded leftovers and full authority, pass `--released`. This is the operator's attestation, not automatic process detection. Release managed folders through their host first, subject only to the [legacy exception](#one-time-release-of-an-unadopted-legacy-git-worktree). Never force removal. Choose `--environment not-created`, `removed` after separate verified teardown, or `retained` only for an agreed persistent environment.
 - Apply synchronizes main and smoke, verifies closure and merged PR, removes eligible resources and posts the current cycle receipt as the authenticated trusted user. Read back the issue. If blocked, record the reason per the contract below and retry after resolution. For legacy/unregistered work, no-code, transfers, detached active chats or ambiguous cases use the manual checks below. Never post success for partial work. A completed record prevents reusing the key. See [Windows retries](#windows-retries-after-release) for explicit opt-in.
 
 ## Independent Windows preparation (AGF pilot only)
@@ -270,8 +270,33 @@ python -B $task register 123-fix --attachment attached
   proceeds. Detached, locked, dirty, reused and ambiguous paths stay blocked.
 - Never interrupt, switch, archive or unlink a chat to unblock a retry. Do
   not infer release from elapsed time, process lists or missing attachments.
-  Let the host release its checkout. Leave the approval in place only while
+  Use host release except for the narrow manual exception below. Leave the approval in place only while
   it remains valid. Do not edit records or tickets to bypass these checks.
+
+### One-time release of an unadopted legacy Git worktree
+
+This exception is a manual operator decision for one named legacy checkout.
+It never changes what the scheduled worker may remove. Never apply it to a
+host-created, attached, reserved, or currently used checkout.
+
+1. Require the owner's explicit end-of-work confirmation and separate
+   permission for this exact path. Verify Git creation in the original
+   record, the host's managed list (including the correct repository),
+   available chat directories and attachments, processes, and reservations.
+   Missing metadata alone is insufficient. Stop on any conflicting evidence,
+   unresolved consumer, or host restriction. Do not manipulate chats.
+2. Run the normal cleanup plan. Only host release may be pending. Match
+   the existing ticket, closure cycle, merged PR head, local and remote
+   branch, and unique Git registration. Verify integration, no dependent PR,
+   no lock, nested tree, redirect, or changes including ignored files.
+3. With exclusive use, recheck immediately and only if the host permits,
+   run ordinary `git worktree remove` from the primary checkout on the exact
+   verified path. Never force, prune, unlock, edit records or tickets, or
+   retry a denial via another mechanism. Stop on error or partial removal.
+4. Verify absence on disk and in Git before allowing the standard queued
+   retry to handle branches and receipt. Confirm both refs are gone, the
+   ticket is retired and exactly one receipt exists for this closure.
+   Do not extend an individual approval to other paths.
 
 ## Windows retries after release
 
@@ -312,7 +337,7 @@ After the owner accepts and closes an issue, verify done, fetch the refs, run th
 python -B $task cleanup 123-fix --queue --released --environment not-created
 ```
 
-- Confirm permanent end of work and no live consumers before queuing. A Git lock or a remaining managed checkout postpones deletion. Git unlock by the owner or host archival allows the next retry. A chat attachment by itself is not a Git lock. Never reassign a queued checkout or unlock another user's work.
+- Confirm permanent end of work and no live consumers before queuing. A Git lock or a remaining managed checkout postpones deletion. After authorized release (including the legacy exception), the next retry repeats all checks. A chat attachment by itself is not a Git lock. Never reassign a queued checkout or unlock another user's work.
 - The private ticket under `%LOCALAPPDATA%\AGF\cleanup` binds the checkout, registered resources, PR head, closure cycle, account and environment. Do not edit tickets. The retry verifies current Git and GitHub state and leaves blocked entries pending. A branch protection change, new closure cycle or changed files require investigation. A sleeping or logged-out computer may delay processing.
 - Use `python -I -B $task queue-status` to read current ticket IDs and the
   last retry snapshot (timestamp, ticket ID, task key when verified, reason
