@@ -373,3 +373,7 @@ and removes unused single-tag project smoke images older than seven days
 only with a matching commit and Dockerfile in an enrolled checkout.
 Build cache is eligible after seven days with a 2 GB target, not a hard cap.
 Legacy containers, volumes and networks require manual ownership checks.
+
+### Cleanup contention and read-only files
+
+Cleanup retries only repository lock acquisition after 0.2, 0.5, 1 and 2 seconds. A busy repository remains queued with its task key. Access and deletion failures remain blocking. On Windows a registered read-only scratch file requires exclusive access, one link, matching file identity and SHA-256. Delete through the verified handle without changing permissions. Never force cleanup of a protected checkout.

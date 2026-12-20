@@ -1,5 +1,8 @@
 """Shared GitHub Flow task workspace CLI. Use from any checkout of the repo."""
 import argparse
+import errno
+import stat
+import time
 import runpy
 import contextlib
 from datetime import datetime
@@ -691,6 +694,51 @@ def checkout(task, data, sha):
     return path
 
 
+def remove_scratch(path, digest):
+    plain(path)
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "unsafe scratch file")
+    if os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+        delete_readonly(path, digest, info)
+    else:
+        path.unlink()
+
+
+def delete_readonly(path, digest, expected):
+    # Work on one exclusive handle. Never chmod a path or change an ACL.
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    dispose = kernel.SetFileInformationByHandle
+    dispose.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    dispose.restype = wintypes.BOOL
+    # GENERIC_READ | DELETE, no sharing, OPEN_EXISTING, OPEN_REPARSE_POINT
+    handle = create(str(path), 0x80010000, 0, None, 3, 0x00200000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+        raise
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        require(os.path.samestat(expected, info) and info.st_nlink == 1
+                and stat.S_ISREG(info.st_mode), "unsafe scratch file")
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == digest,
+                "unknown or changed scratch files")
+        # FileDispositionInfoEx: DELETE | IGNORE_READONLY_ATTRIBUTE
+        flags = wintypes.DWORD(0x11)
+        if not dispose(handle, 21, ctypes.byref(flags), ctypes.sizeof(flags)):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
 def clear_files(task, data):
     files = inventory(task.temp)
     require(files.items() <= data["files"].items(), "unknown or changed scratch files")
@@ -784,8 +832,8 @@ def cleanup(task, data, args, *, approval=None):
         require(checkout(task, data, sha) is None, "branch occupied")
         git("update-ref", "-d", name, sha)
     require(not any(branches(task, sha)[1:]), "branch remains")
-    for filename in clear_files(task, data):
-        (task.temp / filename).unlink()
+    for filename, digest in clear_files(task, data).items():
+        remove_scratch(task.temp / filename, digest)
     if task.temp.exists():
         task.temp.rmdir()
     publish(repo, data, event, args.environment)
@@ -833,6 +881,7 @@ def enqueue(task, data, args):
 
 
 BLOCKERS = {
+    "repository busy", "unsafe scratch file",
     "unknown or changed scratch files", "legacy lock",
     "worktree reserved", "waiting for host", "git lock", "unregistered directory", "ambiguous worktree or occupied branch",
     "stale git registration", "detached checkout", "current working directory",
@@ -879,7 +928,8 @@ def queued_task(ticket_path):
 
 def retry_one(ticket_path, details):
     with queued_task(ticket_path) as (task, ticket):
-        with exclusive(task):
+        details["key"] = task.key
+        with exclusive(task, delays=(0.2, 0.5, 1, 2)):
             data = local_state(task, ticket, details)
             if data is None:
                 return
@@ -943,18 +993,35 @@ def retry():
     require(not failures, f"{failures} cleanup(s) pending due to errors")
 
 
+def lock_once(handle):
+    handle.seek(0)
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def acquire(handle, delays):
+    for delay in (*delays, None):
+        try:
+            lock_once(handle)
+            return
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            if delay is None:
+                raise ValueError("repository busy") from error
+            time.sleep(delay)
+
+
 @contextlib.contextmanager
-def exclusive(task):
-    # The OS releases this lock even when Task Scheduler terminates the worker.
+def exclusive(task, *, delays=()):
+    # Retry only acquisition. Never replay a partially executed cleanup.
     require(not task.record.with_suffix(".lock").exists(), "legacy lock")
     with plain(task.record.parent / ".task-mutex").open("a+b") as handle:
-        handle.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquire(handle, delays)
         yield
 
 

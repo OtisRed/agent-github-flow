@@ -13,6 +13,56 @@ import unittest
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/github-flow/scripts/task.py"
 
 
+class CleanupGuards(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("guards", SCRIPT)
+        self.m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.m)
+        root = SCRIPT.parents[3] / ".tmp"
+        root.mkdir(exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=root)
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name).resolve() / "scratch"
+        self.path.write_bytes(b"synthetic")
+        self.digest = self.m.inventory(self.path.parent)[self.path.name]
+
+    def test_contention(self):
+        from unittest.mock import patch
+        m = self.m
+        task = SimpleNamespace(record=self.path)
+        with m.exclusive(task), patch.object(m.time, "sleep") as pause:
+            with self.assertRaisesRegex(ValueError, "repository busy"):
+                with m.exclusive(task, delays=(1, 2)):
+                    self.fail("overlap")
+            self.assertEqual(pause.call_count, 2)
+        with patch.object(m, "lock_once", side_effect=[BlockingIOError(11, "busy"), None]) as lock:
+            with self.assertRaises(PermissionError):
+                with m.exclusive(task, delays=(0,)):
+                    raise PermissionError("operation")
+            self.assertEqual(lock.call_count, 2)
+
+    def test_hardlink(self):
+        self.path.with_suffix(".alias").hardlink_to(self.path)
+        with self.assertRaises(ValueError):
+            self.m.remove_scratch(self.path, self.digest)
+        self.assertTrue(self.path.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows disposition")
+    def test_readonly(self):
+        self.path.chmod(0o444)
+        try:
+            with self.assertRaisesRegex(ValueError, "changed scratch"):
+                self.m.remove_scratch(self.path, "0" * 64)
+            with self.path.open("rb"), self.assertRaises(PermissionError):
+                self.m.remove_scratch(self.path, self.digest)
+            self.assertFalse(self.path.stat().st_mode & 0o200)
+            self.m.remove_scratch(self.path, self.digest)
+            self.assertFalse(self.path.exists())
+        finally:
+            if self.path.exists():
+                self.path.chmod(0o600)
+
+
 class Workspace(unittest.TestCase):
     def setUp(self):
         scratch = SCRIPT.parents[3] / ".tmp"
@@ -737,6 +787,30 @@ class Workspace(unittest.TestCase):
         self.assertEqual(len(self.receipts), 1)
         self.assertFalse(self.git("branch", "--list", "codex/42"))
         self.assertFalse(self.git("ls-remote", "origin", "refs/heads/codex/42"))
+
+    def test_queue_busy_then_readonly_cleanup(self):
+        from unittest.mock import patch
+        self.fixture()
+        m = self.mod
+        path = self.task.temp / "out"
+        path.write_text("test")
+        self.cli("register", "42", "--disposable", "out")
+        m.enqueue(self.task, self.task.read(), SimpleNamespace(released=True, environment="not-created"))
+        path.chmod(0o444)
+        try:
+            with m.exclusive(self.task), patch.object(m.time, "sleep"), self.assertRaises(ValueError):
+                m.retry()
+            report = json.loads((m.inbox().parent / "cleanup-last-retry.json").read_text())
+            row, = report["pending"]
+            self.assertEqual((row["key"], row["reason"]), ("42", "repository busy"))
+            self.assertFalse(self.receipts)
+            m.retry()
+            m.retry()
+            self.assertFalse(path.exists())
+            self.assertEqual(len(self.receipts), 1)
+        finally:
+            if path.exists():
+                path.chmod(0o600)
 
     def test_release_and_retry(self):
         work = self.queue()
