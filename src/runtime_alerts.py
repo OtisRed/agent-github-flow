@@ -12,6 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
+from alert_notes import annotate, validate
 from mvp_credentials import AppToken, read_private_file
 from mvp_errors import GitHubRequestError
 from mvp_github import request
@@ -55,14 +56,20 @@ def receive_kind(connection):
         if remaining <= 0:
             raise TimeoutError("Alert read timed out")
         connection.settimeout(remaining)
-        part = connection.recv(257 - len(raw))
+        part = connection.recv(513 - len(raw))
         raw += part
-        if not part or len(raw) > 256:
+        if not part or len(raw) > 512:
             raise ValueError("Invalid alert request")
     if not raw.endswith(b"\n") or raw.count(b"\n") != 1:
         raise ValueError("Invalid alert request")
     pairs = json.loads(raw, object_pairs_hook=lambda items: items)
-    if (not raw.lstrip().startswith(b"{") or len(pairs) != 1 or pairs[0][0] != "kind"
+    if raw.lstrip().startswith(b"{") and len(pairs) > 1:
+        data = dict(pairs)
+        if len(data) != len(pairs):
+            raise ValueError("Duplicate diagnostic field")
+        validate(data)
+        return data
+    if (len(raw) > 256 or not raw.lstrip().startswith(b"{") or len(pairs) != 1 or pairs[0][0] != "kind"
             or not isinstance(pairs[0][1], str) or not KIND.fullmatch(pairs[0][1])):
         raise ValueError("Invalid alert request")
     return pairs[0][1]
@@ -156,7 +163,7 @@ def handle(connection, uid, peers, publish):
     if route is None:
         return {"status": "denied"}
     kind = receive_kind(connection)
-    if kind not in route[2]:
+    if (kind["kind"] if isinstance(kind, dict) else kind) not in route[2]:
         return {"status": "denied"}
     return publish(route, kind)
 
@@ -181,6 +188,8 @@ def main():
             except BlockingIOError:
                 return {"status": "busy"}
             with closing(sqlite3.connect(args.state / "alerts.sqlite3")) as db:
+                if isinstance(kind, dict):
+                    return annotate(db, route, kind, token(), request)
                 return report_alert(db, route, kind, token())
 
     with socket.fromfd(sys.stdin.fileno(), socket.AF_UNIX, socket.SOCK_STREAM) as connection:
