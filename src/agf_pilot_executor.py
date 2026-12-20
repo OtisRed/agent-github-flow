@@ -182,6 +182,24 @@ def execute(action, request, permit, *, port):
     return completed
 
 
+def send_reply(action, result):
+    # stdout is the activation socket. Buffered print can flush a second time
+    # at interpreter shutdown, turning a handled EPIPE into exit status 120.
+    remaining = memoryview((json.dumps(result) + '\n').encode('utf-8'))
+    fd = sys.stdout.fileno()
+    while remaining:
+        try:
+            count = os.write(fd, remaining)
+        except (BrokenPipeError, ConnectionResetError):
+            if action != 'deploy' or result['status'] != 'succeeded':
+                raise
+            print('AGF executor: deployment succeeded, client disconnected', file=sys.stderr, flush=True)
+            return
+        if not count:
+            raise OSError('Incomplete executor response')
+        remaining = remaining[count:]
+
+
 def serve_request(state, handle):
     os.umask(0o077)
     raw = sys.stdin.buffer.readline(MAX_INPUT + 1)
@@ -202,7 +220,8 @@ def serve_request(state, handle):
             port = json.load(stream)['port']
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError('Invalid controller port')
-        print(json.dumps(handle(envelope['action'], request, port=port)), flush=True)
+        result_data = handle(envelope['action'], request, port=port)
+        send_reply(envelope['action'], result_data)
     finally:
         os.close(fd)
 
