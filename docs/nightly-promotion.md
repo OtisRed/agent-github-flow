@@ -44,7 +44,7 @@ Starsze wydanie ignoruje pole trybu. Przed uruchomieniem takiego wydania potwier
 
 ## Historia wdrażania promocji wybiórczej
 
-Poniższe etapy opisują próby i ograniczenia kolejnych wersji. Bieżące uruchomienie i sprawdzenie wydania opisuje [profil kontrolera](controller-deployment-profile.md).
+Poniższe etapy opisują próby i ograniczenia kolejnych wersji. Dla bieżącej obsługi AGF użyj [procedury operatora](controller-deployment-profile.md#prepared-selective-promotion). Opisów poniżej nie używaj jako instrukcji uruchomienia produkcji.
 
 ### Odczytowy pilot wybiórczej promocji (#197)
 
@@ -57,7 +57,7 @@ Uruchom ręcznie `python src/selective_promotion_plan.py observation.json`. Prog
 
 Przykład wejścia stanowi funkcja `sample()` w [testach planera](../tests/test_selective_promotion_plan.py).
 
-## Składanie kandydata bez promocji (#195)
+### Składanie kandydata bez promocji (#195)
 
 Uruchom `python src/selective_promotion_candidate.py REPO INPUT.json --check POLECENIE ARGUMENTY`. `INPUT.json` zawiera `plan` z #197 oraz `methods`, czyli mapę numerów PR na potwierdzoną metodę scalenia (`merge` albo `squash`). Liczba rodziców służy sprawdzeniu deklarowanej metody. Pojedynczy rodzic sam nie rozróżnia squasha od rebase. Rebase i niepewne metadane blokują przygotowanie.
 
@@ -65,19 +65,19 @@ Przed próbą odśwież referencje `origin/main` i `origin/smoke` w podanym repo
 
 Program uruchamia jawnie podane polecenie testowe w tymczasowym checkoucie dokładnego kandydata. Polecenie musi być zaufane i działać na izolowanych danych. Kandydat powstaje na `main` przez nałożenie delt zatwierdzonych PR. Konflikt, błąd testu, zmiana refów albo modyfikacja śledzonych plików przez test powoduje brak manifestu. Wynik zawiera pełne SHA bazy, drzewa i kandydata oraz numery issue, cykli, PR i commity źródłowe do opisu przyszłego PR promocyjnego. Tymczasowa kopia jest usuwana; identyczny wynik można odtworzyć przy tych samych wejściach. Ten etap sam nie kontaktuje się z GitHubem.
 
-## Zabezpieczenia scalenia wybiórczego (#196)
+### Zabezpieczenia scalenia wybiórczego (#196)
 
 `selective_merge_step` jest przygotowany do prób z izolowanym rejestrem SQLite i podstawionymi odczytami GitHuba. Przed wysłaniem squasha wymaga jawnego włączenia, aktualnego stanu źródeł, aktualnej bazy i kandydata, ochrony gałęzi oraz zgodności pełnego CI z testowanym drzewem. Do wysyłki żądania przewidziano GraphQL `SQUASH` z `expectedHeadOid`. Baza i stan issue nie są częścią atomowego warunku GitHuba, więc po operacji kontroler musi zweryfikować wynikowy commit, jego jednego rodzica oraz drzewo i osiągalność z `main`.
 
 Rejestr zapisuje zamiar przed wysłaniem i blokuje drugi PR w tym repozytorium do potwierdzenia wyniku. Po niepewnej odpowiedzi ponowny przebieg weryfikuje wynik, a brak jednoznacznego dowodu zostawia rejestr w oczekiwaniu. Po zatrzymaniu procesu między zapisem zamiaru a żądaniem również potrzebne jest uzgodnienie. Przy włączaniu automatu musi istnieć jeden wspólny rejestr i jeden właściciel promocji na repozytorium.
 
-Pilot #241 pokazał, że check GitHuba wskazuje SHA head PR, podczas gdy workflow pobiera commit testowego scalenia. Odczyt produkcyjny musi powiązać te dwa dowody: zaufany przebieg i jego faktycznie testowany commit z aktualną bazą, kandydatem oraz oczekiwanym drzewem. Sama lista zielonych checków head nie potwierdza testów na właściwej bazie. Przed aktywacją trzeba przygotować zaufany odczyt, ustalić forward-sync po squashu i sprawdzić przełączenie jednego repozytorium z możliwością powrotu. Obecny scheduler nie wywołuje tej ścieżki.
+Pilot #241 pokazał, że check GitHuba wskazuje SHA head PR, podczas gdy workflow pobiera commit testowego scalenia. Odczyt produkcyjny musi powiązać te dwa dowody: zaufany przebieg i jego faktycznie testowany commit z aktualną bazą, kandydatem oraz oczekiwanym drzewem. Sama lista zielonych checków head nie potwierdza testów na właściwej bazie. Przed aktywacją trzeba przygotować zaufany odczyt, ustalić forward-sync po squashu i sprawdzić przełączenie jednego repozytorium z możliwością powrotu. Harmonogram w opisywanej wersji pilota nie wywoływał tej ścieżki.
 
 ### Odczytowe sprawdzenie CI kandydata
 
 Próbę AGF uruchom poleceniem `python src/selective_promotion_ci.py INPUT.json`, z istniejącą odczytową sesją `gh`. Wejście zawiera `repository` (OWNER/REPO), `expected` (repository_id, pr, main, candidate, tree), `policy` (workflow_id, app_id, workflow_path, workflow_blob, checkout_sha), `run_id` i `job_id`. Politykę ustala operator na podstawie przejrzanej wersji workflow. Nie pobieraj jej z opisu PR.
 
-Kontrola jest ograniczona do workflow AGF `.github/workflows/ci.yml`, joba verify i jego pierwszego przypiętego checkoutu. Wiąże ostatni check z jobem i próbą workflow. Pełny SHA checkoutu porównuje z rodzicami i drzewem testowanego commita. Kończy ponownym odczytem checka, PR i main. Brak logu, inny checkout, inna definicja workflow lub zmiana bazy blokują wynik. Raport jest odczytowy i nie jest wywoływany przez scheduler.
+Kontrola jest ograniczona do workflow AGF `.github/workflows/ci.yml`, joba verify i jego pierwszego przypiętego checkoutu. Wiąże ostatni check z jobem i próbą workflow. Pełny SHA checkoutu porównuje z rodzicami i drzewem testowanego commita. Kończy ponownym odczytem checka, PR i main. Brak logu, inny checkout, inna definicja workflow lub zmiana bazy blokują wynik. To polecenie diagnostyczne jest odczytowe. Bieżący kontroler używa weryfikatora wewnątrz wykonawcy promocji.
 
 ### Próba kompletnej ścieżki i forward-sync
 
