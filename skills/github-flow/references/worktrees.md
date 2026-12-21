@@ -355,6 +355,14 @@ python -B $task cleanup 123-fix --queue --released --environment not-created
   retry can proceed to its remaining checks. It is never permission to delete.
   The host must release protected worktrees. Never infer abandonment from a
   quiet chat, a clean diff or a missing attachment. After checking **all** pending releases, `python -I -B $task retry` runs the same queue once. After a successful receipt the ticket disappears. The local completed record remains for idempotent verification.
+- To retry one approved entry, get its full ticket ID from `queue-status` and
+  run `python -I -B $task retry --ticket <ID>`. It uses the same approval,
+  locks, account and cleanup checks as a scheduled retry. It does not process
+  other entries or run Docker retention. A blocked entry stays queued. The
+  report's `scope` identifies the last attempt and other entries retain their
+  prior diagnostics until they are retried. The `stage` on a blocked row
+  identifies where it stopped without recording command arguments or output.
+
 - To withdraw approval, disable the task, wait until no retry is running, verify the exact ticket identity and remove only that ticket. Inspect any partial cleanup before resuming. To uninstall, use `Unregister-ScheduledTask -TaskName 'AGF cleanup'`. This does not undo completed cleanup.
 
 ## Local Docker Desktop
