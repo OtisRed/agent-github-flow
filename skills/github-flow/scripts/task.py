@@ -772,7 +772,9 @@ def publish(repo, data, event, environment):
     require(row and row["body"].replace("\r\n", "\n") == body, "receipt unverified")
 
 
-def cleanup(task, data, args, *, approval=None):
+def cleanup(task, data, args, *, approval=None, details=None):
+    details = {} if details is None else details
+    details['stage'] = 'verify'
     check_release(data)
     require(data.get("pr") and data.get("issue"), "register PR and issue first")
     if args.environment:
@@ -787,7 +789,9 @@ def cleanup(task, data, args, *, approval=None):
         require(event == approval["cycle"], "new cycle requires fresh release")
         require(data.get("environment", args.environment) == args.environment, "environment changed")
     if args.apply:
+        details["stage"] = "sync-branches"
         sync()
+    details["stage"] = "verify"
     sha = source(repo, data)
     if approval:
         require(sha == approval["sha"], "PR head changed")
@@ -814,29 +818,37 @@ def cleanup(task, data, args, *, approval=None):
     if data["state"] == "complete":
         require(not (local or remote or path or files or task.temp.exists()), "resources reused")
         require(data.get("environment") == args.environment, "environment changed")
+        details["stage"] = "publish-receipt"
         publish(repo, data, event, args.environment)
         return
     if data.get("docker"):
         require(args.environment == "docker", "environment changed")
+        details["stage"] = "teardown-environment"
         docker_call("teardown", data["docker"], True)
+    details["stage"] = "persist-progress"
     data.update(state="cleaning", cycle=event, environment=args.environment,
                 host_release=binding(data, path)["host_release"])
     write(task.record, data)
+    details["stage"] = "remove-worktree"
     if path:
         require(checkout(task, data, sha) == path, "checkout changed")
         git("worktree", "remove", str(path), cwd=task.root)
     require(checkout(task, data, sha) is None, "worktree remains")
+    details["stage"] = "remove-branches"
     if remote:
         git("push", "--no-follow-tags", "--force-with-lease=" + name + ":" + sha, "origin", ":" + name)
     if local:
         require(checkout(task, data, sha) is None, "branch occupied")
         git("update-ref", "-d", name, sha)
     require(not any(branches(task, sha)[1:]), "branch remains")
+    details["stage"] = "remove-temporary-files"
     for filename, digest in clear_files(task, data).items():
         remove_scratch(task.temp / filename, digest)
     if task.temp.exists():
         task.temp.rmdir()
+    details["stage"] = "publish-receipt"
     publish(repo, data, event, args.environment)
+    details["stage"] = "persist-completion"
     data.update(state="complete")
     write(task.record, data)
     print("verified")
@@ -927,18 +939,23 @@ def queued_task(ticket_path):
 
 
 def retry_one(ticket_path, details):
+    details["stage"] = "validate-ticket"
     with queued_task(ticket_path) as (task, ticket):
         details["key"] = task.key
+        details["stage"] = "acquire-repository"
         with exclusive(task, delays=(0.2, 0.5, 1, 2)):
+            details["stage"] = "verify-local"
             data = local_state(task, ticket, details)
             if data is None:
                 return
+            details["stage"] = "verify-account"
             require(int(run("gh", "api", "--hostname", "github.com", "user",
                             "--jq", ".id")) == ticket["owner"], "account changed")
             if data["state"] != "complete":
                 opts = argparse.Namespace(apply=True, released=True, environment=ticket["environment"])
-                cleanup(task, data, opts, approval=ticket)
+                cleanup(task, data, opts, approval=ticket, details=details)
             require(task.read()["state"] == "complete", "cleanup incomplete")
+            details["stage"] = "retire-ticket"
             ticket_path.unlink()
 
 
@@ -973,24 +990,47 @@ def docker_report(apply):
     return report
 
 
-def retry():
+def retry(ticket_id=None):
     folder = inbox()
-    enabled = plain(folder.parent / "docker.enabled").is_file()
-    if not folder.exists() and not enabled:
+    enabled = ticket_id is None and plain(folder.parent / "docker.enabled").is_file()
+    if ticket_id is not None:
+        require(re.fullmatch(r"[a-f0-9]{64}", ticket_id), "invalid cleanup ticket ID")
+        ticket = plain(folder / (ticket_id + ".json"))
+        require(ticket.is_file(), "cleanup ticket missing")
+    elif not folder.exists() and not enabled:
         return
-    pending = list(queue_results(sorted(folder.glob("*.json")), retry_one))
-    for details in pending:
-        print("pending", json.dumps(details))
-    if enabled:
-        try:
-            write(plain(folder.parent / "docker-last.json"), docker_report(True))
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            pending.append(dict(key="docker", outcome="blocked", reason=retry_reason(error)))
+
+    # Serialize both modes so a scoped retry cannot overwrite a concurrent report.
     report = plain(folder.parent / "cleanup-last-retry.json")
-    failures = sum(row["outcome"] != "waiting-host" for row in pending)
-    write(report, dict(observed_at=datetime.now().astimezone().isoformat(), pending=pending,
-                       waiting_host=len(pending) - failures, blocked=failures))
-    require(not failures, f"{failures} cleanup(s) pending due to errors")
+    with plain(folder.parent / ".cleanup-retry-mutex").open("a+b") as lock:
+        acquire(lock, (0.2, 0.5, 1, 2))
+        if ticket_id is None:
+            paths = sorted(folder.glob("*.json"))
+            previous = []
+        else:
+            require(ticket.is_file(), "cleanup ticket missing")
+            paths = [ticket]
+            snapshot = json.loads(report.read_text(encoding="utf8")) if report.exists() else {}
+            previous = [row for row in snapshot.get("pending", []) if row.get("ticket") != ticket_id]
+
+        pending = list(queue_results(paths, retry_one))
+        if enabled:
+            try:
+                write(plain(folder.parent / "docker-last.json"), docker_report(True))
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                pending.append(dict(key="docker", outcome="blocked", reason=retry_reason(error)))
+        for details in pending:
+            print("pending", json.dumps(details))
+        write_retry_report(report, previous + pending, ticket_id)
+        failures = sum(row["outcome"] != "waiting-host" for row in pending)
+        require(not failures, f"{failures} cleanup(s) pending due to errors")
+
+
+def write_retry_report(report, pending, ticket_id):
+    waiting = sum(row["outcome"] == "waiting-host" for row in pending)
+    write(report, dict(observed_at=datetime.now().astimezone().isoformat(),
+                       scope="all" if ticket_id is None else ticket_id, pending=pending,
+                       waiting_host=waiting, blocked=len(pending) - waiting))
 
 
 def lock_once(handle):
@@ -1112,7 +1152,7 @@ def main():
     commands.add_parser("poll-ready")
     commands.add_parser("watch-once")
     commands.add_parser("prepare")
-    commands.add_parser("retry")
+    commands.add_parser("retry").add_argument("--ticket", help="retry only this queued ticket ID")
     commands.add_parser("queue-status").add_argument(
         "--inspect-local", action="store_true", help="read-only local checks without GitHub or cleanup")
     project = commands.add_parser("project")
@@ -1144,7 +1184,9 @@ def main():
         return
     if args.action in ("retry", "prepare", "watch-once", "poll-ready"):
         os.environ.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1", GCM_INTERACTIVE="Never")
-        return {"retry": retry, "prepare": prepare, "watch-once": watch_once, "poll-ready": poll_ready}[args.action]()
+        if args.action == "retry":
+            return retry(args.ticket)
+        return {"prepare": prepare, "watch-once": watch_once, "poll-ready": poll_ready}[args.action]()
     if args.action in ("request", "release", "claim"):
         pilot_root(AGF_ID if args.action == "request" else current_project())
     task = Task(args.key)
