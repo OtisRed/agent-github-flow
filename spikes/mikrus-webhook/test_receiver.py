@@ -38,10 +38,14 @@ class ReceiverTests(unittest.TestCase):
         self.temp.cleanup()
 
     def start_receiver(self):
-        self.process = subprocess.Popen([sys.executable, str(HERE / "receiver.py"), "--database", self.database,
+        command = [sys.executable]
+        measure = os.environ.get("AGF_MEASURE_RECEIVER") == "1"
+        if measure:
+            command.extend(["-m", "coverage", "run", "--parallel-mode"])
+        self.process = subprocess.Popen([*command, str(HERE / "receiver.py"), "--database", self.database,
             "--secret-file", self.secret_path, "--repository-id", "12", "--installation-id", "34", "--port", str(self.port)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + (20 if measure else 5)
         while time.monotonic() < deadline:
             try:
                 connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=0.5)
@@ -51,6 +55,7 @@ class ReceiverTests(unittest.TestCase):
                     return
             except OSError:
                 time.sleep(0.05)
+        self.stop_receiver()
         self.fail("receiver did not become ready")
 
     def stop_receiver(self):
