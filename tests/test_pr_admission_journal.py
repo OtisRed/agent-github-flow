@@ -54,6 +54,53 @@ class JournalTests(unittest.TestCase):
         restarted.confirm_merged(4)
         restarted.begin(4, "b" * 40)
 
+    def test_lost_merge_response_is_reconciled_after_restart_without_second_write(self):
+        from mvp_errors import GitHubRequestError
+        from pr_admission_github import AdmissionReader
+
+        sha, base = "a" * 40, "b" * 40
+        pr = {"number": 4, "state": "open", "draft": False, "auto_merge": None, "node_id": "PR_fixture",
+              "head": {"sha": sha, "repo": {"id": 20}},
+              "base": {"ref": "smoke", "sha": base, "repo": {"id": 20}}}
+        mutations = []
+        interrupted_readback = False
+
+        def transport(path, token, *, body=None):
+            if path == "/graphql":
+                mutations.append(body["variables"])
+                raise GitHubRequestError("timeout")
+            self.assertEqual(path, "/repos/owner/repo/pulls/4")
+            self.assertIsNone(body)
+            if interrupted_readback:
+                raise GitHubRequestError("network")
+            return pr, None
+
+        def reader(journal):
+            return AdmissionReader(owner="owner", repository="repo", repository_id=20,
+                                   token=lambda: "fixture", transport=transport, journal=journal)
+
+        with self.assertRaises(GitHubRequestError):
+            reader(self.journal).merge(4, sha, base)
+        restarted = MergeJournal(self.directory.name, 20)
+        gateway = reader(restarted)
+        self.assertEqual(restarted.pending(), [(4, sha)])
+        with self.assertRaises(FileExistsError):
+            gateway.merge(4, sha, base)
+        interrupted_readback = True
+        with self.assertRaises(GitHubRequestError):
+            gateway.reconcile_merges()
+        self.assertEqual(restarted.pending(), [(4, sha)])
+        interrupted_readback = False
+        pr.update(state="closed", merged=True)
+        pr["head"]["sha"] = "c" * 40
+        self.assertEqual(gateway.reconcile_merges(), 1)
+        self.assertEqual(restarted.pending(), [(4, sha)])
+        pr["head"]["sha"] = sha
+        self.assertEqual(gateway.reconcile_merges(), 0)
+        self.assertEqual(gateway.reconcile_merges(), 0)
+        self.assertEqual(restarted.pending(), [])
+        self.assertEqual(mutations, [{"id": "PR_fixture", "sha": sha}])
+
     def test_world_accessible_state_directory_is_rejected(self):
         os.chmod(self.directory.name, 0o755)
         with self.assertRaises(ValueError):

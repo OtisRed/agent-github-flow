@@ -43,6 +43,30 @@ class ServiceTests(unittest.TestCase):
             migrate_v1(config)
             self.assertEqual(Store(state).next_pending()['issue_number'], 7)
 
+    def test_incompatible_state_stops_before_credentials_and_releases_startup_lock(self):
+        from unittest.mock import patch
+        from mvp_service import _lock, initialize, run
+        from mvp_store import Store
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.sqlite"
+            config = {"state_path": str(state), "webhook_secret_path": "unused-fixture-secret"}
+            initialize(config)
+            Store(state).enqueue(20, 7)
+            with sqlite3.connect(state) as db:
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                db.execute("PRAGMA user_version=0")
+            with patch("mvp_service.read_private_file") as credentials:
+                with self.assertRaisesRegex(ValueError, "Unknown or incomplete MVP database"):
+                    run(config)
+                credentials.assert_not_called()
+            fd = _lock(str(state) + ".lock")
+            os.close(fd)
+            with sqlite3.connect(state) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
+                db.execute(f"PRAGMA user_version={version}")
+            self.assertEqual(Store(state).next_pending()["issue_number"], 7)
+
     def test_private_service_single_owner_restart_and_signed_ping(self):
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
