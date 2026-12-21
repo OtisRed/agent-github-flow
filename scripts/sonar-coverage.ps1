@@ -23,6 +23,7 @@ source =
     skills
     spikes
 relative_files = True
+branch = True
 omit =
     */test_*.py
 CONFIG
@@ -31,7 +32,11 @@ python3 -c "import cryptography"
 run_coverage() {
     python3 -m coverage "$@"
 }
-run_coverage run --parallel-mode -m unittest discover -s spikes/mikrus-webhook -p 'test_*.py'
+# The webhook tests start the receiver in a child Python process.
+receiver_config="$AGF_SONAR_REPORTS/.receiver-coveragerc"
+cp "$COVERAGE_RCFILE" "$receiver_config"
+printf '\npatch = subprocess\n' >> "$receiver_config"
+COVERAGE_RCFILE="$receiver_config" run_coverage run --parallel-mode -m unittest discover -s spikes/mikrus-webhook -p 'test_*.py'
 run_coverage run --parallel-mode -m unittest discover -s tests -p 'test_*.py'
 run_coverage combine
 run_coverage xml -o "$AGF_SONAR_REPORTS/coverage.xml"
@@ -48,6 +53,19 @@ try {
     $env:WSLENV = (@($previousWslEnv, 'AGF_SONAR_REPORTS/p') | Where-Object { $_ }) -join ':'
     ($coverageScript.Replace([string][char]13, '')) | & wsl.exe -d $Distribution -- bash -l -s
     if ($LASTEXITCODE -ne 0) { throw "Python coverage exited with $LASTEXITCODE." }
+
+    [xml]$pythonCoverage = Get-Content -LiteralPath $pythonReport -Raw
+    $totals = $pythonCoverage.DocumentElement
+    if ([int]$totals.GetAttribute('branches-valid') -le 0) {
+        throw 'Python coverage report contains no measured branches.'
+    }
+    $pythonTotals = [ordered]@{
+        PythonLinesCovered = $totals.GetAttribute('lines-covered')
+        PythonLinesTotal = $totals.GetAttribute('lines-valid')
+        PythonBranchesCovered = $totals.GetAttribute('branches-covered')
+        PythonBranchesTotal = $totals.GetAttribute('branches-valid')
+    }
+    Write-Output ("Python coverage: " + ($pythonTotals | ConvertTo-Json -Compress))
 
     $nodeArguments = @(
         '--test', '--experimental-test-coverage', '--test-coverage-exclude=**/*.test.mjs'
