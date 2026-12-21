@@ -27,7 +27,12 @@ branch = True
 omit =
     */test_*.py
 CONFIG
-export PYTHONPATH="$AGF_SONAR_REPORTS/coverage-7.13.4-py3-none-any.whl"
+# Load the wheel from the Linux filesystem to avoid slow child startup on DrvFS.
+coverage_home=$(mktemp -d)
+wheel=coverage-7.13.4-py3-none-any.whl
+trap 'rm -f -- "$coverage_home/$wheel"; rmdir -- "$coverage_home"' EXIT
+cp "$AGF_SONAR_REPORTS/$wheel" "$coverage_home/$wheel"
+export PYTHONPATH="$coverage_home/$wheel"
 python3 -c "import cryptography"
 run_coverage() {
     python3 -m coverage "$@"
@@ -35,8 +40,8 @@ run_coverage() {
 # The webhook tests start the receiver in a child Python process.
 receiver_config="$AGF_SONAR_REPORTS/.receiver-coveragerc"
 cp "$COVERAGE_RCFILE" "$receiver_config"
-printf '\npatch = subprocess\n' >> "$receiver_config"
-COVERAGE_RCFILE="$receiver_config" run_coverage run --parallel-mode -m unittest discover -s spikes/mikrus-webhook -p 'test_*.py'
+printf '\nsigterm = True\n' >> "$receiver_config"
+AGF_MEASURE_RECEIVER=1 COVERAGE_RCFILE="$receiver_config" run_coverage run --parallel-mode -m unittest discover -s spikes/mikrus-webhook -p 'test_*.py'
 run_coverage run --parallel-mode -m unittest discover -s tests -p 'test_*.py'
 run_coverage combine
 run_coverage xml -o "$AGF_SONAR_REPORTS/coverage.xml"
