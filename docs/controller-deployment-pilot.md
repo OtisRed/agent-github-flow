@@ -1,6 +1,11 @@
-# Pilot automatycznego wdrożenia AGF
+# Historyczny pilot automatycznego wdrożenia AGF
 
-### Próba restartu i plan pierwszego wdrożenia AGF
+Jednorazowy pilot #300 został zastąpiony przez [wersjonowanego wykonawcę](controller-deployment-executor.md).
+Wycofanie pilota potwierdzono w #636. Ten dokument zachowuje opis próby
+odtworzeniowej i przebieg pierwszego wdrożenia. Konfigurację i rollback
+działającego wykonawcy opisuje jego instrukcja.
+
+## Izolowana próba restartu i rollbacku
 
 Na Mikrusie uruchom z przejrzanego archiwum `python3 -B scripts/rehearse-agf-deployment.py`
 jako operator systemd. Skrypt uruchamia dwie jednostki przejściowe o losowym
@@ -11,8 +16,10 @@ powrót poprzedniej wersji po argumentach bieżącego procesu. Usługi próby i 
 SQLite są usuwane po wykonaniu. Do protokołu dodaj odczyty PID i `InvocationID`
 produkcyjnego kontrolera przed próbą i po niej.
 
+## Przebieg pierwszego wdrożenia
+
 Pierwszy rzeczywisty pilot (#300, epik #193) obejmuje jeden squash w AGF i jedno
-zlecenie `main`. Przeprowadź go w następującej kolejności.
+zlecenie `main`. Poniżej historyczny plan tej próby.
 
 1. Dostarcz #298 na `main` i aktywuj to wydanie jako punkt odniesienia.
    Potwierdź zgodność pełnego SHA bieżącego procesu z `main`. Zachowaj kopie
@@ -38,34 +45,3 @@ zlecenie `main`. Przeprowadź go w następującej kolejności.
    nie przechodzi kontroli gotowości. Potwierdź powrót po pełnym SHA nowo
    uruchomionego procesu. Kopia SQLite służy do odzyskiwania danych po
    weryfikacji, a cofnięcie kodu samo jej nie nadpisuje.
-
-### Wykonawca jednego wydania
-
-Jednostki `agf-pilot-executor.socket` i `agf-pilot-executor@.service` są
-niezależne od grupy procesów kontrolera i od gniazda używanego przez inne
-projekty. Operator instaluje przejrzany katalog `src/` w
-`/opt/agf-controller-pilot` pod kontrolą roota, a plik
-`deploy/agf-pilot-executor-client` w `/usr/local/libexec/agf-pilot-executor-client`
-jako wykonywalny. Tę drugą ścieżkę należy wpisać w polu `deployment_executor`.
-Stan wykonawcy wymaga osobnego katalogu `/var/lib/agf-controller-pilot` z
-uprawnieniami `0700` i właścicielem root. Gniazdo może otworzyć grupa
-`agent-flow`. Usługa wykonawcza otrzymuje żądanie w JSON i nigdy nie buduje
-poleceń ani ścieżek do innych usług z tego żądania.
-
-Plik `/etc/agf-controller-pilot.json` należy do roota i zawiera dwa pola,
-`baseline` oraz `request`. `baseline` to pełny SHA początkowego wydania.
-Najpierw ustaw `request` na `null` i odczytaj działający punkt odniesienia
-przez `status`. Przed pierwszym realnym wykonaniem przygotuj niezmienny katalog
-`releases/main-<SHA>` z dopuszczonego squasha, weryfikując wszystkie pliki
-względem tego commita. Wpisz w `request` dokładne zlecenie kolejki dla AGF,
-pełny SHA oraz zakres `issue-N` powiązany z potwierdzeniem promocji.
-Kontroler po wykryciu aktualnego `main` sam zleci zmianę procesu. Przygotowanie
-pliku i katalogu dla tego jednorazowego pilota wykonuje operator.
-
-Dopiero po pozytywnej atestacji istniejącej próby (wykonanej jako
-`agent-flow`) wykonawca zapisuje zamiar i aktualizuje tylko przypięcie
-`60-release.conf` jednostki AGF. Koniec ustala przez pełny SHA z argumentów
-procesu i gotowość portu nasłuchowego. Po utracie odpowiedzi kontroler uzgadnia
-ten sam wpis. Niejasny wynik lub trwały błąd zostaje do rozliczenia przed
-kolejną promocją. Pilot jest jednorazowy. Kolejna zmiana wymaga osobnego
-przygotowania i decyzji, co zrobić z rejestrem pierwszej próby.

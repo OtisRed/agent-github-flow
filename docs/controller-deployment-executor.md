@@ -21,10 +21,10 @@ z nowym `agf_pilot_executor.py`.
 
 ## Jednorazowa aktywacja po odbiorze
 
-1. Wybierz zrecenzowaną wersję zawierającą ten wykonawca, jego pliki z pilota
-   #300 i zależności. Przy selektywnej promocji uwzględnij te zależności
-   lub potwierdź, że są już na `main`. Zapisz kopię SQLite i aktualnego
-   przypięcia. Sprawdź stan promocji i wdrożeń pod istniejącą blokadą AGF.
+1. Wybierz zrecenzowaną wersję zawierającą wersjonowanego wykonawcę i wspólny
+   moduł `src/agf_pilot_executor.py`. Przy promocji wybiórczej potwierdź, że
+   oba są w promowanej wersji. Zapisz kopię SQLite i aktualnego przypięcia.
+   Sprawdź stan promocji i wdrożeń pod istniejącą blokadą AGF.
 2. Po weryfikacji pełnego SHA zainstaluj cały katalog `src/` w osobnym,
    niezmiennym wydaniu pod `/opt/agf-controller-executor/releases/<SHA>/src`.
    Katalogi i zawartość mają należeć do roota bez zapisu dla grupy i innych.
@@ -43,9 +43,8 @@ z nowym `agf_pilot_executor.py`.
    bez tego pliku. W ten sposób pierwszy cykliczny odczyt nie zmieni
    bieżącego udanego wdrożenia na stan nieuzgodniony.
 5. Przy rozliczonych wcześniejszych próbach ustaw nowego klienta
-   wyłącznie dla AGF w `deployment_executor`. Zachowaj stan
-   poprzedniego wykonawcy do powrotu. Ustawienia innych projektów
-   oraz pozostałe ustawienia AGF nie wymagają zmian.
+   wyłącznie dla AGF w `deployment_executor`. Do powrotu zachowaj poprzednie
+   sprawne wydanie i sprawdzoną kopię stanu wersjonowanego wykonawcy.
 6. Po aktywacji potwierdź dwie kolejne rzeczywiste promocje, pełny SHA
    działającej usługi i kontrolowany powrót po błędzie. Dowody promocji,
    wydania i faktycznego procesu odczytaj osobno.
