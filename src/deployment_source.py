@@ -48,10 +48,12 @@ def deployment_checks(project, target):
 
 def deployment_targets(project):
     if project.get('deployment_smoke_only') is True:
-        return ('smoke',)
-    if project.get('deployment_main_only') is True:
-        return ('main',)
-    return ('main', 'smoke')
+        only = 'smoke'
+    elif project.get('deployment_main_only') is True:
+        only = 'main'
+    else:
+        only = None
+    return tuple(target for target in ('main', 'smoke') if only in (None, target))
 
 
 def branch_head(transport, token, owner, repository, target):
