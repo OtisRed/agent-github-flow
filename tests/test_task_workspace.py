@@ -826,6 +826,55 @@ class Workspace(unittest.TestCase):
         self.assertEqual(len(self.receipts), 1)
         self.assertFalse(list(self.mod.inbox().iterdir()))
 
+    def test_retry_one_ticket_after_receipt_failure(self):
+        from unittest.mock import patch
+
+        work = self.queue()
+        m = self.mod
+        ticket, = m.inbox().glob("*.json")
+        other = ticket.with_name("a" * 64 + ".json")
+        other.write_text("unreadable sibling")
+        report = m.inbox().parent / "cleanup-last-retry.json"
+        previous = dict(ticket=other.stem, outcome="waiting-host", reason="waiting for host")
+        m.write_retry_report(report, [previous], None)
+        (m.inbox().parent / "docker.enabled").touch()
+        secret = "PRIVATE RECEIPT ERROR"
+        error = subprocess.CalledProcessError(1, ["gh", secret], stderr=secret)
+
+        def retry(ticket_id):
+            with patch.object(sys, "argv", ["task.py", "retry", "--ticket", ticket_id]), \
+                    patch.object(m, "use_cleanup_python"):
+                m.main()
+
+        with patch.object(m, "docker_report", side_effect=AssertionError("bulk Docker retention")):
+            with patch.object(m, "publish", side_effect=error):
+                with self.assertRaisesRegex(ValueError, "1 cleanup"):
+                    retry(ticket.stem)
+            self.assertFalse(work.exists())
+            self.assertFalse(self.git("branch", "--list", "codex/42"))
+            self.assertFalse(self.git("ls-remote", "origin", "refs/heads/codex/42"))
+            self.assertTrue(ticket.exists())
+            self.assertEqual(self.task.read()["state"], "cleaning")
+            self.assertNotIn(secret, report.read_text())
+            snapshot = json.loads(report.read_text())
+            self.assertEqual(snapshot["pending"][0], previous)
+            self.assertEqual(snapshot["pending"][1]["stage"], "publish-receipt")
+            self.assertEqual(snapshot["pending"][1]["reason"], "CalledProcessError")
+            retry(ticket.stem)
+            with self.assertRaisesRegex(ValueError, "ticket missing"):
+                retry(ticket.stem)
+            with self.assertRaisesRegex(ValueError, "invalid cleanup ticket ID"):
+                retry("../cleanup")
+
+        self.assertEqual(other.read_text(), "unreadable sibling")
+        self.assertFalse(ticket.exists())
+        self.assertEqual(self.task.read()["state"], "complete")
+        self.assertEqual(len(self.receipts), 1)
+        snapshot = json.loads(report.read_text())
+        self.assertEqual(snapshot["scope"], ticket.stem)
+        self.assertEqual(snapshot["pending"], [previous])
+        self.assertEqual((snapshot["waiting_host"], snapshot["blocked"]), (1, 0))
+
     def test_interrupted_after_post(self):
         self.queue()
         real = self.mod.publish
