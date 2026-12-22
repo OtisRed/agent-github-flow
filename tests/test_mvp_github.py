@@ -1,11 +1,17 @@
 import copy
+import io
+import threading
 import unittest
+from contextlib import redirect_stderr
+from unittest.mock import Mock, patch
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_decision import STATUSES
 from mvp_errors import GitHubRequestError, read_failure, format_read_failure
+from mvp_rate_limits import Credential, RateLimits
+from mvp_scan import collect_in_background
 from mvp_github import (PROJECT_BATCH_QUERY, PROJECT_ID_QUERY, PROJECT_QUERY, STATUS_MUTATION,
                         ARCHIVED_QUERY, UNARCHIVE_MUTATION, GitHub)
 
@@ -657,6 +663,74 @@ class GitHubTests(unittest.TestCase):
         self.assertIn(7, self.github.reconciliation_candidates("2026-11-01T00:00:00Z", set()))
         self.transport.batch = None
         self.assertIn(7, self.github.reconciliation_candidates("2026-11-01T00:00:00Z", set()))
+
+    def test_done_batch_defers_only_confirmed_limits_before_publishing_candidates(self):
+        self._historical_done()
+        self.github.scan_locators = {99: "previous scan"}
+        for error in (GitHubRequestError("http-429", retry_seconds=30),
+                      GitHubRequestError("graphql-rate-limit", retry_seconds=30),
+                      GitHubRequestError("rate-deferred", retry_seconds=30),
+                      GitHubRequestError("http-403", retry_seconds=30)):
+            with self.subTest(category=error.category), patch.object(
+                self.github, "_batch_done_items", side_effect=error
+            ), redirect_stderr(io.StringIO()) as log:
+                with self.assertRaises(GitHubRequestError) as actual:
+                    self.github.reconciliation_candidates("2026-11-01T00:00:00Z", set())
+                self.assertIs(actual.exception, error)
+                self.assertEqual(self.github.scan_locators, {99: "previous scan"})
+                self.assertEqual(log.getvalue(), "")
+        for error, cause in ((GitHubRequestError("http-403"), "http-403"),
+                             (GitHubRequestError("http-5xx", retry_seconds=30), "http-5xx"),
+                             (ValueError("private response"), "invalid-data")):
+            with self.subTest(cause=cause), patch.object(
+                self.github, "_batch_done_items", side_effect=error
+            ), redirect_stderr(io.StringIO()) as log:
+                candidates = self.github.reconciliation_candidates("2026-11-01T00:00:00Z", set())
+                self.assertEqual(candidates, [7, 8, 11])
+                self.assertEqual(log.getvalue(), f"FLOW scan: full-read-fallback stage=done-batch cause={cause}\n")
+
+    def test_background_scan_keeps_candidates_unpublished_until_retry_after_expires(self):
+        self._historical_done()
+        now = 100
+        limits = RateLimits(clock=lambda: now, monotonic=lambda: now)
+        credential = Credential("fixture", "project-pat")
+        original = self.github._batch_done_items
+        first = True
+
+        def batch():
+            nonlocal first
+            if first:
+                first = False
+                delay = limits.response(credential, "graphql", 429, {"Retry-After": "30"})
+                raise GitHubRequestError("http-429", retry_seconds=delay)
+            return original()
+
+        store = Mock()
+        store.known_issue_numbers.return_value = set()
+        other = Mock(scan_locators={}, closed_scan_nodes=set())
+        other.reconciliation_candidates.return_value = [12]
+        clients = {1: (self.github, "2026-11-01T00:00:00Z"), 2: (other, "unused")}
+        stop = threading.Event()
+
+        def scan():
+            return collect_in_background(store, clients, [1, 2], stop)
+
+        with patch("mvp_scan.rate_limits", limits), patch.object(
+            self.github, "_batch_done_items", side_effect=batch
+        ) as read, redirect_stderr(io.StringIO()) as log:
+            self.assertIsNone(scan().get(timeout=2))
+            self.assertIn("FLOW scan: reconciliation-deferred cause=http-429", log.getvalue())
+            other.reconciliation_candidates.assert_not_called()
+            now = 130
+            self.assertIsNone(scan().get(timeout=2))
+            read.assert_called_once()
+            now = 131
+            resumed = scan()
+            self.assertEqual(resumed.get(timeout=2)[:2], (1, [8, 11]))
+            self.assertEqual(resumed.get(timeout=2)[:2], (2, [12]))
+            self.assertIsNone(resumed.get(timeout=2))
+            self.assertEqual(read.call_count, 2)
+            store.enqueue.assert_not_called()
 
     def test_batch_consumes_every_page(self):
         node = self._historical_done()

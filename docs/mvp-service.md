@@ -72,6 +72,12 @@ Istniejący projekt można rozszerzyć o zaufanego autora wyłącznie jawnym try
 
 ## Limity GitHub API
 
+Potwierdzony limit przy zbiorczym odczycie kart `done` odracza skan tego projektu.
+Kontroler zapisuje `FLOW scan: reconciliation-deferred`, nie dodaje listy kandydatów
+z przerwanego odczytu i wraca do oczekującego skanu po zakończeniu odroczenia API.
+Niepełna odpowiedź i zwykły błąd uprawnień zachowują pełną weryfikację kandydatów
+i zapisują `FLOW scan: full-read-fallback` z kategorią przyczyny.
+
 Kontroler zapisuje status 403 lub 429, typ poświadczenia oraz dostępne liczniki i czas resetu. Log nie zawiera tokenów, adresów żądań ani treści odpowiedzi. Zwykłe 403 pozostaje błędem odczytu. Odpowiedź potwierdzająca limit odkłada dalsze żądania w odpowiedniej puli do wskazanego terminu. Bez terminu odczekanie rośnie od minuty do 15 minut. Po odroczeniu tylko jedna równoczesna próba sprawdza dostępność puli. Wygenerowanie kolejnego tokenu instalacji nie zeruje odroczenia. Odroczenie transportu jest w pamięci procesu, a termin ponowienia danego odczytu trafia do istniejącej kolejki SQLite. Transport sam nie ponawia zapisów.
 
 ### Status karty w osobistym Projekcie
