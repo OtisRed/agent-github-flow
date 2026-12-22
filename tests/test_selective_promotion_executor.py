@@ -137,6 +137,8 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
             ("diverged", [server_error, diverged], [2], False, "forward-sync-required"),
             ("wrong merge base", [wrong_base], [], False, "forward-sync-required"),
             ("rate limit", [rate_limit, ahead], [17], False, "waiting-checks"),
+            ("server cooldown", [GitHubRequestError("http-5xx", retry_seconds=27), ahead],
+             [27], False, "waiting-checks"),
             ("long cooldown", [long_limit], [], False, "failed"),
             ("cumulative cooldown", [server_error, GitHubRequestError("http-429", retry_seconds=60)],
              [2], False, "failed"),
