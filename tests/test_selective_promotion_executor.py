@@ -180,7 +180,8 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
                                "sources": [{"pr": 2, "issue": 1, "cycle": 7, "sha": "e"*40, "method": "merge"}]},
                   "pr": 3, "policy": {"app_id": 4}, "run_id": 11, "job_id": 12}
         main = "f"*40
-        for outcome in ("waiting-checks", "forward-sync-blocked", "forward-sync-exhausted"):
+        terminal_outcomes = ("forward-sync-blocked", "forward-sync-exhausted")
+        for outcome in ("merged", "waiting-checks", *terminal_outcomes):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp, patch(
                 "selective_promotion_executor.read_private_file", return_value=json.dumps(staged).encode()
             ), patch("selective_promotion_executor.time") as clock, patch(
@@ -194,9 +195,19 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
                 def run(**kwargs):
                     return run_prepared_promotion(transport, "fixture", project,
                                                   project_token="fixture", journal_path=path, **kwargs)
+                clock.return_value = 100
+                if outcome == "merged":
+                    publish.return_value = "merged"
+                    self.assertEqual(run(), "merged")
+                    publish.assert_called_once()
+                    self.assertEqual(publish.call_args.args[-3:], (3, main, 4))
+                    self.assertIsNone(journal.forward_sync_retry(2, 3))
+                    self.assertFalse(forward_sync_retry_due(project, journal))
+                    transport.assert_not_called()
+                    continue
+
                 error = GitHubRequestError("http-5xx", retry_seconds=90)
                 publish.side_effect = [error, error, error, error] if outcome == "forward-sync-exhausted" else [error, outcome]
-                clock.return_value = 100
                 self.assertEqual(run(), "forward-sync-retry")
                 self.assertEqual(run(), "forward-sync-retry")
                 self.assertEqual(publish.call_count, 1)
@@ -213,6 +224,14 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
                     self.assertEqual(run(retry_only=True), expected)
                 self.assertFalse(forward_sync_retry_due(project, journal))
                 self.assertEqual(run(retry_only=True), outcome)
+                if outcome in terminal_outcomes:
+                    clock.return_value = 1000
+                    journal = SelectiveMergeJournal(path, require_existing=True)
+                    self.assertEqual(journal.forward_sync_retry(2, 3), (None, outcome))
+                    publish.side_effect = None
+                    publish.return_value = "merged"
+                    self.assertEqual(run(), outcome)
+                    self.assertEqual(journal.forward_sync_retry(2, 3), (None, outcome))
                 self.assertEqual(publish.call_count, 4 if outcome == "forward-sync-exhausted" else 2)
                 self.assertTrue(all(call.args[-3:] == (3, main, 4) for call in publish.call_args_list))
                 transport.assert_not_called()
