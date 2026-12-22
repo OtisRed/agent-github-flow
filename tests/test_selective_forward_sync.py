@@ -1,4 +1,7 @@
 import io
+import json
+import subprocess
+import tempfile
 import sys
 from contextlib import redirect_stderr
 import unittest
@@ -7,7 +10,9 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_errors import GitHubRequestError
-from selective_forward_sync import publish_forward_sync
+from selective_forward_sync import fetch_refs, publish_forward_sync
+from selective_promotion_executor import forward_sync_retry_due, run_prepared_promotion
+from selective_promotion_merge import SelectiveMergeJournal
 
 
 class ForwardSyncTests(unittest.TestCase):
@@ -45,7 +50,7 @@ class ForwardSyncTests(unittest.TestCase):
         self.assertTrue(all(not call.kwargs for call in transport.call_args_list))
 
     def publication(self, *, move_smoke=False, lose_pr_response=False, existing_tree=None,
-                    lose_auto_merge_response=False, refuse_auto_merge=False):
+                    lose_auto_merge_response=False, refuse_auto_merge=False, fetcher=None):
         root = "/repos/Owner/repo"
         branch = f"sync-main/{self.main}"
         head, tree = "c" * 40, "d" * 40
@@ -106,18 +111,94 @@ class ForwardSyncTests(unittest.TestCase):
                 return pull, None
             self.fail(f"unexpected request: {path}")
 
-        def publish():
-            journal = Mock()
-            fetch = Mock()
+        def publish(journal=None):
+            journal = Mock() if journal is None else journal
+            fetch = Mock(wraps=fetcher)
             prepared = {"kind": "sync-ready", "main": self.main, "tree": tree}
             with patch("selective_forward_sync.prepare_forward_sync", return_value=prepared) as prepare:
                 result = publish_forward_sync(request, "fixture", self.project, journal, 3, self.main, 4,
                                               fetch=fetch)
                 folder = fetch.call_args.args[0]
                 fetch.assert_called_once_with(folder, "Owner/repo", "fixture")
-                prepare.assert_called_once_with(folder, journal, 1, 3, self.smoke)
+                if fetcher is None:
+                    prepare.assert_called_once_with(folder, journal, 1, 3, self.smoke)
             return result
         return publish, writes, root, branch, head, tree
+
+    def test_git_fetch_timeout_uses_the_durable_retry_budget(self):
+        for exhausted in (False, True):
+            with self.subTest(exhausted=exhausted), tempfile.TemporaryDirectory() as tmp:
+                publish, writes, *_ = self.publication(fetcher=fetch_refs)
+                project = dict(self.project, project_owner="Owner", project_number=1,
+                               selective_request_path="fixture", selective_sync_enabled=True)
+                manifest = {"repository_id": 1, "main": "e" * 40, "smoke": self.smoke,
+                            "candidate": "c" * 40, "tree": "d" * 40,
+                            "sources": [{"issue": 1, "cycle": 7, "pr": 2, "sha": "f" * 40, "method": "merge"}]}
+                staged = {"manifest": manifest, "pr": 3, "policy": {"app_id": 4}, "run_id": 12, "job_id": 11}
+                path = Path(tmp) / "selective.sqlite"
+                journal = SelectiveMergeJournal(path)
+                self.assertTrue(journal.reserve(1, 3, manifest))
+                self.assertTrue(journal.confirm(1, 3, self.main))
+                now, fetches = 100, 0
+
+                def git(args, **_kwargs):
+                    nonlocal fetches
+                    if "fetch" in args:
+                        fetches += 1
+                        if exhausted or fetches == 1:
+                            raise subprocess.TimeoutExpired(args, 120, stderr=b"private git output")
+
+                def sync(_transport, _token, _project, journal, _pr, _main, _app_id):
+                    return publish(journal)
+
+                def run(retry_only=False):
+                    return run_prepared_promotion(Mock(), "fixture", project, project_token="fixture",
+                                                  journal_path=path, retry_only=retry_only)
+
+                with patch("selective_promotion_executor.read_private_file",
+                           return_value=json.dumps(staged).encode()), patch(
+                    "selective_promotion_executor.publish_forward_sync", side_effect=sync
+                ), patch("selective_forward_sync.subprocess.run", side_effect=git), patch(
+                    "selective_promotion_merge.time", side_effect=lambda: now
+                ), patch("selective_promotion_executor.time", side_effect=lambda: now), redirect_stderr(io.StringIO()) as log:
+                    self.assertEqual(run(), "forward-sync-retry")
+                    self.assertEqual(writes, [])
+                    self.assertIn("stage=candidate cause=git-fetch-timeout", log.getvalue())
+                    self.assertNotIn("private git output", log.getvalue())
+                    now = 159
+                    journal = SelectiveMergeJournal(path)
+                    self.assertFalse(forward_sync_retry_due(project, journal))
+                    self.assertEqual(run(retry_only=True), "forward-sync-retry")
+                    self.assertEqual(fetches, 1)
+                    if exhausted:
+                        for now, expected in ((160, "forward-sync-retry"), (220, "forward-sync-retry"),
+                                              (280, "forward-sync-exhausted")):
+                            self.assertTrue(forward_sync_retry_due(project, journal))
+                            self.assertEqual(run(retry_only=True), expected)
+                        self.assertEqual(fetches, 4)
+                        self.assertEqual(writes, [])
+                    else:
+                        now = 160
+                        self.assertTrue(forward_sync_retry_due(project, journal))
+                        self.assertEqual(run(retry_only=True), "waiting-checks")
+                        self.assertEqual(fetches, 2)
+                        self.assertEqual(len(writes), 4)
+                    self.assertFalse(forward_sync_retry_due(project, journal))
+
+    def test_git_init_timeout_and_nonzero_fetch_still_block(self):
+        for operation, error in (("init", subprocess.TimeoutExpired(["git", "init"], 20)),
+                                 ("fetch", subprocess.CalledProcessError(128, ["git", "fetch"]))):
+            with self.subTest(operation=operation):
+                publish, writes, *_ = self.publication(fetcher=fetch_refs)
+
+                def git(args, **_kwargs):
+                    if operation in args:
+                        raise error
+
+                with patch("selective_forward_sync.subprocess.run", side_effect=git), redirect_stderr(io.StringIO()) as log:
+                    self.assertEqual(publish(), "forward-sync-blocked")
+                self.assertEqual(writes, [])
+                self.assertIn("stage=candidate cause=local-operation-failed", log.getvalue())
 
     def test_publishes_expected_commit_ref_pr_and_auto_merge_once(self):
         publish, writes, root, branch, head, tree = self.publication()
