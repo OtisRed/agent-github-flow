@@ -134,5 +134,10 @@ def publish_forward_sync(transport, token, project, journal, pr, main, verify_ap
         if result.get("errors") or result["data"]["enablePullRequestAutoMerge"]["pullRequest"]["id"] != pull["node_id"]:
             return "forward-sync-blocked"
         return "waiting-checks"
-    except (GitHubRequestError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+    except GitHubRequestError as error:
+        if (error.category in {"http-5xx", "http-429", "timeout", "network", "rate-deferred", "graphql-rate-limit"}
+                or (error.category == "http-403" and error.retry_seconds is not None)):
+            raise
+        return "forward-sync-blocked"
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         return "forward-sync-blocked"

@@ -3,6 +3,7 @@ import json
 import re
 from contextlib import nullcontext
 from pathlib import Path
+from time import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, build_opener
@@ -48,26 +49,62 @@ def read_job_log(path, token, *, opener=None):
         raise GitHubRequestError("invalid-data") from None
 
 
+def _read_staged(project):
+    staged = json.loads(read_private_file(project["selective_request_path"]))
+    manifest, number, policy = staged["manifest"], staged["pr"], staged["policy"]
+    if (set(staged) != {"manifest", "pr", "policy", "run_id", "job_id"}
+            or not _validated_manifest(manifest, number)
+            or manifest["repository_id"] != project["repository_id"] or not isinstance(policy, dict)):
+        raise ValueError("Invalid staged promotion")
+    return staged
+
+
+def forward_sync_retry_due(project, journal):
+    try:
+        staged = _read_staged(project)
+    except (KeyError, TypeError, OSError, ValueError):
+        return False
+    retry = journal.forward_sync_retry(project["repository_id"], staged["pr"])
+    return retry is not None and retry[0] is not None and retry[0] <= time()
+
+
+def _sync(transport, token, project, journal, number, main, app_id, *, reattempt=False):
+    repository_id = project["repository_id"]
+    try:
+        result = publish_forward_sync(transport, token, project, journal, number, main, app_id)
+    except GitHubRequestError as error:
+        return journal.defer_forward_sync(repository_id, number, error.retry_seconds, reattempt=reattempt)
+    if reattempt:
+        journal.finish_forward_sync_retry(repository_id, number, result)
+    return result
+
+
 def run_prepared_promotion(transport, token, project, *, project_token, journal_path, journal_in_state=False,
-                           notice_token=None, deployment_guard=None):
+                           notice_token=None, deployment_guard=None, retry_only=False):
     """Read the private request and bind every API operation to its configured repository."""
     path = project.get("selective_request_path")
     if not path:
         return "selective-unavailable"
     try:
-        staged = json.loads(read_private_file(path))
+        staged = _read_staged(project)
     except FileNotFoundError:
         return "idle"
-    except (OSError, ValueError):
-        return "blocked"
-    fields = {"manifest", "pr", "policy", "run_id", "job_id"}
-    if not isinstance(staged, dict) or set(staged) != fields:
+    except (KeyError, TypeError, OSError, ValueError):
         return "blocked"
     manifest, number, policy = staged["manifest"], staged["pr"], staged["policy"]
     repository_id = project["repository_id"]
-    if (not _validated_manifest(manifest, number) or manifest["repository_id"] != repository_id
-            or not isinstance(policy, dict)):
-        return "blocked"
+    journal = SelectiveMergeJournal(Path(journal_path), require_existing=journal_in_state)
+    attempt = journal.read(repository_id, number)
+    if retry_only:
+        if not journal.claim_forward_sync_retry(repository_id, number):
+            retry = journal.forward_sync_retry(repository_id, number)
+            return (retry[1] or "forward-sync-retry") if retry else "idle"
+        if (project.get("selective_sync_enabled") is not True or not attempt or not attempt[1]
+                or json.loads(attempt[0]) != manifest or journal.latest_confirmed(repository_id) != attempt[1]):
+            journal.finish_forward_sync_retry(repository_id, number, "forward-sync-blocked")
+            return "forward-sync-blocked"
+        return _sync(transport, token, project, journal, number, attempt[1], policy.get("app_id"),
+                     reattempt=True)
 
     owner, name = project["owner"], project["repository"]
     repository = f"{owner}/{name}"
@@ -105,8 +142,7 @@ def run_prepared_promotion(transport, token, project, *, project_token, journal_
             raise ValueError("Promotion PR changed")
         request_github_squash(transport, token, row["node_id"], head)
 
-    journal = SelectiveMergeJournal(Path(journal_path), require_existing=journal_in_state)
-    new_attempt = journal.read(repository_id, number) is None
+    new_attempt = attempt is None
     if new_attempt:
         previous = journal.latest_confirmed(repository_id)
         if previous:
@@ -135,7 +171,12 @@ def run_prepared_promotion(transport, token, project, *, project_token, journal_
             except (GitHubRequestError, OSError, ValueError):
                 notice_done = False
         if project.get("selective_sync_enabled") is True:
-            result = publish_forward_sync(transport, token, project, journal, number, confirmed, policy.get("app_id"))
+            retry = journal.forward_sync_retry(repository_id, number)
+            if retry and retry[0] is not None:
+                return "forward-sync-retry"
+            if retry and retry[1] in ("forward-sync-exhausted", "forward-sync-blocked"):
+                return retry[1]
+            result = _sync(transport, token, project, journal, number, confirmed, policy.get("app_id"))
         if not notice_done and result in ("merged", "waiting-checks"):
             return "notice-pending"
     return {"waiting-or-stale": "waiting-checks", "already-reserved": "blocked",
