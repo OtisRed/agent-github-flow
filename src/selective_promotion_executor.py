@@ -18,7 +18,9 @@ from selective_promotion_flow import verify_and_squash
 from selective_promotion_github import observe_candidate
 from selective_forward_sync import publish_forward_sync
 from promotion_notice import publish_promotion_notices
-from selective_promotion_merge import SelectiveMergeJournal, _validated_manifest, request_github_squash
+from selective_promotion_merge import (
+    SelectiveMergeJournal, SquashNotSent, _validated_manifest, request_github_squash,
+)
 
 
 def read_job_log(path, token, *, opener=None):
@@ -159,12 +161,16 @@ def run_prepared_promotion(transport, token, project, *, project_token, journal_
                                  resolve_merge_oid=lambda n: pull_request_merge_oid(transport, token, owner, name, n))
 
     def squash(_repository_id, pr, head):
-        row, _ = transport(f"{root}/pulls/{pr}", token)
-        if (row["number"] != pr or row["base"]["ref"] != "main" or row["base"]["sha"] != manifest["main"]
-                or row["base"]["repo"]["id"] != repository_id or row["head"]["repo"]["id"] != repository_id
-                or row["head"]["sha"] != head or row["state"] != "open" or row["draft"] is not False):
-            raise ValueError("Promotion PR changed")
-        request_github_squash(transport, token, row["node_id"], head)
+        try:
+            row, _ = transport(f"{root}/pulls/{pr}", token)
+            if (row["number"] != pr or row["base"]["ref"] != "main" or row["base"]["sha"] != manifest["main"]
+                    or row["base"]["repo"]["id"] != repository_id or row["head"]["repo"]["id"] != repository_id
+                    or row["head"]["sha"] != head or row["state"] != "open" or row["draft"] is not False):
+                raise ValueError("Promotion PR changed")
+            node_id = row["node_id"]
+        except (GitHubRequestError, ValueError, KeyError, TypeError) as error:
+            raise SquashNotSent("Promotion PR could not be verified before sending squash") from error
+        request_github_squash(transport, token, node_id, head)
 
     new_attempt = attempt is None
     if new_attempt:
