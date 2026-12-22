@@ -88,7 +88,7 @@ class MultiWorkflowRetryTests(unittest.TestCase):
         self.assertNotEqual(self.reader.rerun_blocked_ci(4), 'rerun-requested')
         self.assertEqual(self.writes, [])
 
-    def test_admission_wait_retry_survives_lost_response_and_restart(self):
+    def prepare_admission_wait_failure(self):
         query = f'/actions/workflows/ci.yml/runs?event=pull_request&head_sha={self.fixture.sha}&per_page=100'
         run = self.fixture.rows[query]['workflow_runs'][0]
         run['conclusion'] = 'failure'
@@ -101,6 +101,43 @@ class MultiWorkflowRetryTests(unittest.TestCase):
         self.fixture.rows['/actions/runs/19/attempts/1/jobs?per_page=100'] = {
             'total_count': 1, 'jobs': [{'id': 100, 'name': 'verify', 'status': 'completed', 'conclusion': 'failure',
                 'steps': [{'name': 'Wait for flow admission', 'conclusion': 'failure'}]}]}
+        return checks
+
+    def test_admission_wait_retry_blocks_when_required_check_changes_before_request(self):
+        self.prepare_admission_wait_failure()
+        previous = self.reader.transport
+        pr_reads = 0
+        preflight_results = []
+        writes = []
+
+        def transport(path, token, *, body=None):
+            nonlocal pr_reads
+            if body is not None:
+                writes.append((path, body))
+            result, link = previous(path, token, body=body)
+            if path.endswith('/pulls/4'):
+                pr_reads += 1
+            if path.endswith(self.path):
+                result = copy.deepcopy(result)
+                preflight = next(check for check in result['check_runs'] if check['name'] == 'preflight')
+                if pr_reads == 2:
+                    preflight['conclusion'] = 'failure'
+                preflight_results.append(preflight['conclusion'])
+            return result, link
+
+        self.reader.transport = transport
+        journal = self.reader.ci_retry_journal
+        with patch.object(journal, 'reserve', wraps=journal.reserve) as reserve:
+            self.assertEqual(self.reader.rerun_blocked_ci(4), 'checks-changed')
+            reserve.assert_not_called()
+        self.assertEqual(pr_reads, 2)
+        self.assertEqual(preflight_results[0], 'success')
+        self.assertEqual(preflight_results[-1], 'failure')
+        self.assertEqual(writes, [])
+        self.assertFalse(journal.keys)
+
+    def test_admission_wait_retry_survives_lost_response_and_restart(self):
+        checks = self.prepare_admission_wait_failure()
         previous = self.reader.transport
         attempts = []
         def lost(path, token, *, body=None):
