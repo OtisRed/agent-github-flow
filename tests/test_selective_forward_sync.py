@@ -42,12 +42,14 @@ class ForwardSyncTests(unittest.TestCase):
         fetch.assert_not_called()
         self.assertTrue(all(not call.kwargs for call in transport.call_args_list))
 
-    def publication(self, *, move_smoke=False, lose_pr_response=False):
+    def publication(self, *, move_smoke=False, lose_pr_response=False, existing_tree=None):
         root = "/repos/Owner/repo"
         branch = f"sync-main/{self.main}"
         head, tree = "c" * 40, "d" * 40
         writes = []
         refs = {"main": self.main, "smoke": self.smoke}
+        if existing_tree is not None:
+            refs[branch] = head
         pull = None
         protection = {"required_status_checks": {"strict": True, "checks": [{"context": "verify", "app_id": 4}]},
                       "enforce_admins": {"enabled": True}}
@@ -89,7 +91,7 @@ class ForwardSyncTests(unittest.TestCase):
             if path == root + "/rules/branches/smoke":
                 return [], None
             if path == root + "/git/commits/" + head:
-                return {"sha": head, "tree": {"sha": tree},
+                return {"sha": head, "tree": {"sha": tree if existing_tree is None else existing_tree},
                         "parents": [{"sha": self.smoke}, {"sha": self.main}]}, None
             if path.startswith(root + "/pulls?"):
                 return ([pull] if pull else []), None
@@ -123,6 +125,11 @@ class ForwardSyncTests(unittest.TestCase):
                          {"base": "smoke", "head": branch, "draft": False})
         self.assertEqual(writes[3][1]["variables"], {"id": "sync-pr"})
         self.assertIn("mergeMethod:MERGE", writes[3][1]["query"])
+
+    def test_existing_sync_branch_with_wrong_tree_blocks_publication(self):
+        publish, writes, *_ = self.publication(existing_tree="f" * 40)
+        self.assertEqual(publish(), "forward-sync-blocked")
+        self.assertEqual(writes, [])
 
     def test_smoke_change_prevents_publishing_ref(self):
         publish, writes, root, *_ = self.publication(move_smoke=True)
