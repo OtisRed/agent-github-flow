@@ -1,6 +1,6 @@
 # Wyszukiwanie i odczyt
 
-W Windows wynik CLI przekazywany potokiem może używać lokalnej strony kodowej zamiast UTF-8. Przy odbiorze JSON w Pythonie ustaw `PYTHONUTF8=1` w środowisku procesu potomnego i dekoduj jego wyjście jako UTF-8; nie zmieniaj trwale ustawień systemu. Sprawdź, czy polskie znaki są poprawne przed dalszym użyciem danych.
+W Windows wynik CLI przekazywany potokiem może używać lokalnej strony kodowej zamiast UTF-8. Przy odbiorze JSON w Pythonie ustaw `PYTHONUTF8=1` i `PYTHONIOENCODING=utf-8` w środowisku procesu potomnego i dekoduj jego wyjście jako UTF-8; nie zmieniaj trwale ustawień systemu. Sprawdź, czy polskie znaki są poprawne przed dalszym użyciem danych.
 
 - `zotero-cli --json get libraries` oraz `get collections` pomagają ustalić bibliotekę, hierarchię i klucze. `search --help` opisuje tryby, zakresy i szczegółowość wyniku.
 - `zotero-cli --json search "tytuł lub autor"` wyszukuje pozycje. Przy dopasowaniu po tytule porównaj autora, rok, wydanie i DOI, jeśli są dostępne.
