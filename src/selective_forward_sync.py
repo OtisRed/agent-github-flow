@@ -30,9 +30,14 @@ def fetch_refs(path, repository, token):
     env.update(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0=f"http.{url}.extraHeader",
                GIT_CONFIG_VALUE_0="Authorization: Basic " + authorization,
                GIT_CONFIG_KEY_1="http.followRedirects", GIT_CONFIG_VALUE_1="false")
-    subprocess.run([*options, "fetch", "--quiet", "--no-tags", url,
-                    "refs/heads/main:refs/remotes/origin/main", "refs/heads/smoke:refs/remotes/origin/smoke"],
-                   env=env, check=True, capture_output=True, timeout=120)
+    try:
+        subprocess.run([*options, "fetch", "--quiet", "--no-tags", url,
+                        "refs/heads/main:refs/remotes/origin/main", "refs/heads/smoke:refs/remotes/origin/smoke"],
+                       env=env, check=True, capture_output=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        print("FLOW retry: forward-sync stage=candidate cause=git-fetch-timeout",
+              file=sys.stderr, flush=True)
+        raise GitHubRequestError("timeout") from None
 
 
 def _blocked(stage, cause):
