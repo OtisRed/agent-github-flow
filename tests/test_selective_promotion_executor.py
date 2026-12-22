@@ -216,3 +216,66 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
                 self.assertEqual(publish.call_count, 4 if outcome == "forward-sync-exhausted" else 2)
                 self.assertTrue(all(call.args[-3:] == (3, main, 4) for call in publish.call_args_list))
                 transport.assert_not_called()
+
+    def test_outdated_forward_sync_retry_stays_blocked_after_restart(self):
+        repository_id = 2
+        pr = 3
+        confirmed = "f"*40
+        newer = "1"*40
+        project = {
+            "repository_id": repository_id, "selective_request_path": "fixture",
+            "selective_sync_enabled": True,
+        }
+        manifest = {
+            "repository_id": repository_id, "main": "a"*40, "smoke": "b"*40,
+            "candidate": "c"*40, "tree": "d"*40,
+            "sources": [{"pr": 2, "issue": 1, "cycle": 7, "sha": "e"*40, "method": "merge"}],
+        }
+        staged = {"manifest": manifest, "pr": pr, "policy": {"app_id": 4}, "run_id": 11, "job_id": 12}
+
+        for changed in ("manifest", "confirmed SHA"):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp, patch(
+                "selective_promotion_executor.read_private_file"
+            ) as staged_file, patch("selective_promotion_merge.time") as clock, patch("selective_promotion_executor.time", clock), patch(
+                "selective_promotion_executor.publish_forward_sync"
+            ) as publish, patch("selective_promotion_executor.verify_and_squash") as squash:
+                publish.return_value = "waiting-checks"
+                path = Path(tmp) / "selective.sqlite"
+                clock.return_value = 100
+                journal = SelectiveMergeJournal(path)
+                self.assertTrue(journal.reserve(repository_id, pr, manifest))
+                self.assertTrue(journal.confirm(repository_id, pr, confirmed))
+                journal.defer_forward_sync(repository_id, pr, 60, reattempt=False)
+
+                if changed == "manifest":
+                    current = {**staged, "manifest": {**manifest, "smoke": "2"*40}}
+                else:
+                    current = staged
+                    later_manifest = {**manifest, "main": confirmed,
+                                      "sources": [{"pr": 5, "issue": 4, "cycle": 8, "sha": "3"*40,
+                                                   "method": "merge"}]}
+                    self.assertTrue(journal.reserve(repository_id, pr + 1, later_manifest))
+                    self.assertTrue(journal.confirm(repository_id, pr + 1, newer))
+                staged_file.return_value = json.dumps(current).encode()
+                transport = Mock()
+
+                def retry():
+                    return run_prepared_promotion(transport, "fixture", project, project_token="fixture",
+                                                  journal_path=path, retry_only=True)
+
+                clock.return_value = 159
+                self.assertFalse(forward_sync_retry_due(project, journal))
+                clock.return_value = 160
+                self.assertTrue(forward_sync_retry_due(project, journal))
+                self.assertEqual(retry(), "forward-sync-blocked")
+
+                clock.return_value = 1000
+                reopened = SelectiveMergeJournal(path, require_existing=True)
+                self.assertEqual(reopened.forward_sync_retry(repository_id, pr), (None, "forward-sync-blocked"))
+                self.assertFalse(forward_sync_retry_due(project, reopened))
+                self.assertEqual(reopened.read(repository_id, pr)[1], confirmed)
+                staged_file.return_value = json.dumps(staged).encode()
+                self.assertEqual(retry(), "forward-sync-blocked")
+                transport.assert_not_called()
+                publish.assert_not_called()
+                squash.assert_not_called()
