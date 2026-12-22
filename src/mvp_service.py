@@ -303,7 +303,7 @@ def run(config):
                 return run_prepared_promotion(transport, token, project, project_token=project_token,
                                               journal_path=state, journal_in_state=True,
                                               notice_token=notice_tokens.get(project["repository_id"]),
-                                              deployment_guard=deployment_guard, retry_only=retry_only)
+                                              deployment_guard=deployment_guard, retry_only=retry_only, wait=stop.wait)
 
             promotion_thread = threading.Thread(target=run_promotions, args=(stop, config, private_key),
                                                 kwargs={"quickfix_queue": quickfix_queue, "selective_step": selective_step,
