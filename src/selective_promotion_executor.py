@@ -140,44 +140,49 @@ def _compare_previous_promotion(transport, token, endpoint, wait):
             remaining_wait -= delay
 
 
-def run_prepared_promotion(transport, token, project, *, project_token, journal_path, journal_in_state=False,
-                           notice_token=None, deployment_guard=None, retry_only=False, wait=sleep):
-    """Read the private request and bind every API operation to its configured repository."""
-    path = project.get("selective_request_path")
-    if not path:
-        return "selective-unavailable"
-    journal = None
-    if retry_only and project.get("promotion_notice_since") is not None and notice_token is not None:
-        journal = SelectiveMergeJournal(Path(journal_path), require_existing=journal_in_state)
-        due_notice = journal.due_notice_retry(project["repository_id"])
-        if due_notice is not None:
-            project_status = _project_status_reader(transport, token, project, project_token)
-            return _attempt_notice(transport, project, journal, due_notice, notice_token, project_status)
-    try:
-        staged = _read_staged(project)
-    except FileNotFoundError:
-        return "idle"
-    except (KeyError, TypeError, OSError, ValueError):
-        return "blocked"
+def _retry_forward_sync(transport, token, project, journal, staged):
     manifest, number, policy = staged["manifest"], staged["pr"], staged["policy"]
     repository_id = project["repository_id"]
-    if journal is None:
-        journal = SelectiveMergeJournal(
-            Path(journal_path), require_existing=journal_in_state,
-            queue_notices=project.get("promotion_notice_since") is not None and notice_token is not None,
-        )
     attempt = journal.read(repository_id, number)
-    if retry_only:
-        if not journal.claim_forward_sync_retry(repository_id, number):
-            retry = journal.forward_sync_retry(repository_id, number)
-            return (retry[1] or "forward-sync-retry") if retry else "idle"
-        if (project.get("selective_sync_enabled") is not True or not attempt or not attempt[1]
-                or json.loads(attempt[0]) != manifest or journal.latest_confirmed(repository_id) != attempt[1]):
-            journal.finish_forward_sync_retry(repository_id, number, "forward-sync-blocked")
-            return "forward-sync-blocked"
-        return _sync(transport, token, project, journal, number, attempt[1], policy.get("app_id"),
-                     reattempt=True)
+    if not journal.claim_forward_sync_retry(repository_id, number):
+        retry = journal.forward_sync_retry(repository_id, number)
+        return (retry[1] or "forward-sync-retry") if retry else "idle"
+    if (project.get("selective_sync_enabled") is not True or not attempt or not attempt[1]
+            or json.loads(attempt[0]) != manifest or journal.latest_confirmed(repository_id) != attempt[1]):
+        journal.finish_forward_sync_retry(repository_id, number, "forward-sync-blocked")
+        return "forward-sync-blocked"
+    return _sync(transport, token, project, journal, number, attempt[1], policy.get("app_id"),
+                 reattempt=True)
 
+
+def _finish_confirmed_promotion(transport, token, project, journal, staged, notice_token, project_status):
+    number, policy = staged["pr"], staged["policy"]
+    repository_id = project["repository_id"]
+    result = "merged"
+    confirmed = journal.read(repository_id, number)[1]
+    notice_result = "notice-complete"
+    if project.get("promotion_notice_since") is not None:
+        notice_result = "notice-pending"
+        if notice_token is not None:
+            journal.queue_notice_retry(repository_id, number)
+            notice_result = _attempt_notice(transport, project, journal, number, notice_token, project_status)
+    if project.get("selective_sync_enabled") is True:
+        retry = journal.forward_sync_retry(repository_id, number)
+        if retry and retry[0] is not None:
+            return "forward-sync-retry"
+        if retry and retry[1] in ("forward-sync-exhausted", "forward-sync-blocked"):
+            return retry[1]
+        result = _sync(transport, token, project, journal, number, confirmed, policy.get("app_id"))
+    if notice_result != "notice-complete" and result in ("merged", "waiting-checks"):
+        return notice_result
+    return result
+
+
+def _execute_promotion(transport, token, project, journal, staged, *, project_token, notice_token,
+                       deployment_guard, wait):
+    manifest, number, policy = staged["manifest"], staged["pr"], staged["policy"]
+    repository_id = project["repository_id"]
+    attempt = journal.read(repository_id, number)
     owner, name = project["owner"], project["repository"]
     repository = f"{owner}/{name}"
     root = f"/repos/{repository}"
@@ -211,18 +216,17 @@ def run_prepared_promotion(transport, token, project, *, project_token, journal_
         request_github_squash(transport, token, node_id, head)
 
     new_attempt = attempt is None
-    if new_attempt:
-        previous = journal.latest_confirmed(repository_id)
-        if previous:
-            try:
-                comparison = _compare_previous_promotion(
-                    transport, token, f"{root}/compare/{previous}...{manifest['smoke']}", wait
-                )
-            except GitHubRequestError:
-                return "failed"
-            if (comparison.get("status") not in ("ahead", "identical")
-                    or (comparison.get("merge_base_commit") or {}).get("sha") != previous):
-                return "forward-sync-required"
+    previous = journal.latest_confirmed(repository_id) if new_attempt else None
+    if previous:
+        try:
+            comparison = _compare_previous_promotion(
+                transport, token, f"{root}/compare/{previous}...{manifest['smoke']}", wait
+            )
+        except GitHubRequestError:
+            return "failed"
+        if (comparison.get("status") not in ("ahead", "identical")
+                or (comparison.get("merge_base_commit") or {}).get("sha") != previous):
+            return "forward-sync-required"
     try:
         guard = deployment_guard() if deployment_guard is not None and new_attempt else nullcontext()
         with guard as ready:
@@ -235,22 +239,38 @@ def run_prepared_promotion(transport, token, project, *, project_token, journal_
         attempt = journal.read(repository_id, number)
         return "unknown" if attempt and attempt[1] is None else "failed"
     if result == "merged":
-        confirmed = journal.read(repository_id, number)[1]
-        notice_result = "notice-complete"
-        if project.get("promotion_notice_since") is not None:
-            notice_result = "notice-pending"
-            if notice_token is not None:
-                journal.queue_notice_retry(repository_id, number)
-                notice_result = _attempt_notice(transport, project, journal, number, notice_token, project_status)
-        if project.get("selective_sync_enabled") is True:
-            retry = journal.forward_sync_retry(repository_id, number)
-            if retry and retry[0] is not None:
-                return "forward-sync-retry"
-            if retry and retry[1] in ("forward-sync-exhausted", "forward-sync-blocked"):
-                return retry[1]
-            result = _sync(transport, token, project, journal, number, confirmed, policy.get("app_id"))
-        if notice_result != "notice-complete" and result in ("merged", "waiting-checks"):
-            return notice_result
+        result = _finish_confirmed_promotion(transport, token, project, journal, staged, notice_token,
+                                             project_status)
     return {"waiting-or-stale": "waiting-checks", "already-reserved": "blocked",
             "invalid-manifest": "blocked", "manifest-mismatch": "blocked",
             "invalid-checks": "blocked"}.get(result, result)
+
+
+def run_prepared_promotion(transport, token, project, *, project_token, journal_path, journal_in_state=False,
+                           notice_token=None, deployment_guard=None, retry_only=False, wait=sleep):
+    """Dispatch scheduled retries separately from executing a prepared promotion."""
+    if not project.get("selective_request_path"):
+        return "selective-unavailable"
+    journal = None
+    notice_enabled = project.get("promotion_notice_since") is not None and notice_token is not None
+    if retry_only and notice_enabled:
+        journal = SelectiveMergeJournal(Path(journal_path), require_existing=journal_in_state)
+        due_notice = journal.due_notice_retry(project["repository_id"])
+        if due_notice is not None:
+            project_status = _project_status_reader(transport, token, project, project_token)
+            return _attempt_notice(transport, project, journal, due_notice, notice_token, project_status)
+    try:
+        staged = _read_staged(project)
+    except FileNotFoundError:
+        return "idle"
+    except (KeyError, TypeError, OSError, ValueError):
+        return "blocked"
+    if journal is None:
+        journal = SelectiveMergeJournal(
+            Path(journal_path), require_existing=journal_in_state,
+            queue_notices=notice_enabled,
+        )
+    if retry_only:
+        return _retry_forward_sync(transport, token, project, journal, staged)
+    return _execute_promotion(transport, token, project, journal, staged, project_token=project_token,
+                              notice_token=notice_token, deployment_guard=deployment_guard, wait=wait)
