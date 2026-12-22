@@ -42,7 +42,8 @@ class ForwardSyncTests(unittest.TestCase):
         fetch.assert_not_called()
         self.assertTrue(all(not call.kwargs for call in transport.call_args_list))
 
-    def publication(self, *, move_smoke=False, lose_pr_response=False, existing_tree=None):
+    def publication(self, *, move_smoke=False, lose_pr_response=False, existing_tree=None,
+                    lose_auto_merge_response=False):
         root = "/repos/Owner/repo"
         branch = f"sync-main/{self.main}"
         head, tree = "c" * 40, "d" * 40
@@ -76,6 +77,8 @@ class ForwardSyncTests(unittest.TestCase):
                     return {"number": 7}, None
                 if path == "/graphql":
                     pull["auto_merge"] = {"enabled_by": {"id": 2}, "merge_method": "merge"}
+                    if lose_auto_merge_response:
+                        raise GitHubRequestError("http-5xx")
                     return {"data": {"enablePullRequestAutoMerge": {"pullRequest": {"id": "sync-pr"}}}}, None
             if path == root:
                 return {"id": 1, "allow_merge_commit": True, "allow_auto_merge": True}, None
@@ -138,7 +141,18 @@ class ForwardSyncTests(unittest.TestCase):
 
     def test_recovers_pr_after_lost_create_response(self):
         publish, writes, root, *_ = self.publication(lose_pr_response=True)
-        self.assertEqual(publish(), "forward-sync-blocked")
+        with self.assertRaises(GitHubRequestError) as error:
+            publish()
+        self.assertEqual(error.exception.category, "timeout")
+        self.assertEqual(publish(), "waiting-checks")
+        self.assertEqual([path for path, _ in writes],
+                         [root + "/git/commits", root + "/git/refs", root + "/pulls", "/graphql"])
+
+    def test_recovers_auto_merge_after_transient_api_failure(self):
+        publish, writes, root, *_ = self.publication(lose_auto_merge_response=True)
+        with self.assertRaises(GitHubRequestError) as error:
+            publish()
+        self.assertEqual(error.exception.category, "http-5xx")
         self.assertEqual(publish(), "waiting-checks")
         self.assertEqual([path for path, _ in writes],
                          [root + "/git/commits", root + "/git/refs", root + "/pulls", "/graphql"])

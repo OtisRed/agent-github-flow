@@ -3,6 +3,7 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from time import time
 
 from mvp_decision import _id
 from pr_admission_checks import tests_state
@@ -36,6 +37,11 @@ class SelectiveMergeJournal:
                     repo INTEGER NOT NULL, pr INTEGER NOT NULL,
                     PRIMARY KEY (repo, pr)
                 );
+                CREATE TABLE IF NOT EXISTS forward_sync_retry (
+                    repo INTEGER NOT NULL, pr INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL, due REAL, result TEXT,
+                    PRIMARY KEY (repo, pr)
+                );
                 CREATE TABLE IF NOT EXISTS promotion_notice (
                     repo INTEGER NOT NULL, issue INTEGER NOT NULL, cycle INTEGER NOT NULL,
                     PRIMARY KEY (repo, issue, cycle)
@@ -64,6 +70,37 @@ class SelectiveMergeJournal:
             rows = db.execute("SELECT manifest,result FROM attempt WHERE repo=? AND result IS NOT NULL",
                               (repo,)).fetchall()
         return [(json.loads(manifest)["sources"], result) for manifest, result in rows]
+
+    def forward_sync_retry(self, repo, pr):
+        with closing(self._connect()) as db:
+            return db.execute("SELECT due,result FROM forward_sync_retry WHERE repo=? AND pr=?",
+                              (repo, pr)).fetchone()
+
+    def defer_forward_sync(self, repo, pr, delay, *, reattempt):
+        due = time() + max(60, delay or 0)
+        with closing(self._connect()) as db, db:
+            db.execute("""INSERT INTO forward_sync_retry VALUES (?, ?, 0, ?, NULL)
+                          ON CONFLICT(repo, pr) DO UPDATE SET
+                              due=CASE WHEN attempts < 3 THEN excluded.due ELSE NULL END,
+                              result=CASE WHEN attempts >= 3 THEN 'forward-sync-exhausted' ELSE NULL END
+                          WHERE result IS NULL AND ?""", (repo, pr, due, reattempt))
+            return db.execute("SELECT result FROM forward_sync_retry WHERE repo=? AND pr=?",
+                              (repo, pr)).fetchone()[0] or "forward-sync-retry"
+
+    def claim_forward_sync_retry(self, repo, pr):
+        now = time()
+        with closing(self._connect()) as db, db:
+            # Leave a lease so a controller restart does not free this attempt.
+            db.execute("""UPDATE forward_sync_retry SET due=NULL,result='forward-sync-exhausted'
+                          WHERE repo=? AND pr=? AND due<=? AND attempts>=3""", (repo, pr, now))
+            return db.execute("""UPDATE forward_sync_retry SET attempts=attempts+1,due=?
+                                 WHERE repo=? AND pr=? AND due<=? AND attempts<3""",
+                              (now + 600, repo, pr, now)).rowcount == 1
+
+    def finish_forward_sync_retry(self, repo, pr, result):
+        with closing(self._connect()) as db, db:
+            db.execute("""UPDATE forward_sync_retry SET due=NULL,result=?
+                          WHERE repo=? AND pr=? AND result IS NULL""", (result, repo, pr))
 
     def claim_notice(self, repo, issue, cycle):
         with closing(self._connect()) as db, db:
