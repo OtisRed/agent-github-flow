@@ -6,8 +6,13 @@ from pathlib import Path
 from time import time
 
 from mvp_decision import _id
+from mvp_errors import GitHubRequestError
 from pr_admission_checks import tests_state
 from promotion_plan import SHA
+
+
+class SquashNotSent(ValueError):
+    """The squash adapter stopped before attempting the write."""
 
 
 def _sha(value):
@@ -184,9 +189,9 @@ def _reconcile(read, journal, repo, pr, manifest):
 def selective_merge_step(journal, manifest, pr, *, enabled, read, squash, required):
     """Check a trusted snapshot, reserve before sending, and validate GitHub's outcome.
 
-    The squash adapter must use expectedHeadOid. Errors from adapters propagate
-    to the caller; a durable reservation already exists for any attempted write.
-    A later call can validate a successful merge, but cannot send it again.
+    The squash adapter must use expectedHeadOid and may raise SquashNotSent
+    only before invoking the mutation. Once the write is attempted, keep the
+    reservation so a later call can reconcile by reading GitHub.
     """
     if not _validated_manifest(manifest, pr):
         return "invalid-manifest"
@@ -213,10 +218,19 @@ def selective_merge_step(journal, manifest, pr, *, enabled, read, squash, requir
     if not journal.reserve(repo, pr, manifest):
         return "already-reserved"
     # A final fresh read narrows the gap between the persisted intent and write.
-    if not _ready(read(repo, pr), repo, pr, manifest, required):
+    try:
+        ready = _ready(read(repo, pr), repo, pr, manifest, required)
+    except (GitHubRequestError, ValueError, KeyError, TypeError):
+        journal.cancel_before_send(repo, pr, manifest)
+        raise
+    if not ready:
         journal.cancel_before_send(repo, pr, manifest)
         return "waiting-or-stale"
-    squash(repo, pr, manifest["candidate"])
+    try:
+        squash(repo, pr, manifest["candidate"])
+    except SquashNotSent:
+        journal.cancel_before_send(repo, pr, manifest)
+        raise
     return _reconcile(read, journal, repo, pr, manifest)
 
 
@@ -232,7 +246,7 @@ mutation($pr: ID!, $head: GitObjectID!) {
 def request_github_squash(transport, token, node_id, head):
     """Send one GraphQL mutation; the caller reconciles using a fresh read."""
     if not isinstance(node_id, str) or not node_id.strip() or not _sha(head):
-        raise ValueError("Invalid squash identity")
+        raise SquashNotSent("Invalid squash identity")
     result, _ = transport("/graphql", token, body={
         "query": _SQUASH, "variables": {"pr": node_id, "head": head},
     })
