@@ -115,7 +115,8 @@ class SelectiveMergeTests(unittest.TestCase):
         self.assertEqual(self.step(), "merged")
 
     def test_executor_distinguishes_errors_before_send_from_lost_write_response(self):
-        for failure in ("final-evidence", "pr-read", "squash-response"):
+        changed_sides = {"candidate-sha": "head", "base-sha": "base"}
+        for failure in ("final-evidence", "pr-read", *changed_sides, "squash-response"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "selective.sqlite"
                 journal = SelectiveMergeJournal(path)
@@ -130,6 +131,7 @@ class SelectiveMergeTests(unittest.TestCase):
                       "head": {"sha": self.manifest["candidate"], "repo": {"id": 7}}}
                 active_failure = failure
                 observations = []
+                changed_pr_reads = []
 
                 def observe(*_args, **_kwargs):
                     observations.append(journal.read(7, 5) is not None)
@@ -145,6 +147,13 @@ class SelectiveMergeTests(unittest.TestCase):
                         self.assertIsNone(body)
                         if active_failure == "pr-read":
                             raise GitHubRequestError("http-5xx")
+                        if active_failure in changed_sides:
+                            reservation = journal.read(7, 5)
+                            self.assertIsNotNone(reservation)
+                            self.assertIsNone(reservation[1])
+                            side = changed_sides[active_failure]
+                            changed_pr_reads.append(side)
+                            return {**pr, side: {**pr[side], "sha": "9" * 40}}, None
                         return pr, None
                     self.assertEqual(endpoint, "/graphql")
                     self.assertEqual(body["variables"], {"pr": "fixture-node", "head": self.manifest["candidate"]})
@@ -167,6 +176,7 @@ class SelectiveMergeTests(unittest.TestCase):
                     sent = failure == "squash-response"
                     self.assertEqual(run(), "unknown" if sent else "failed")
                     self.assertEqual(len(self.writes), int(sent))
+                    self.assertEqual(changed_pr_reads, [changed_sides[failure]] if failure in changed_sides else [])
                     if sent:
                         self.assertIsNone(journal.read(7, 5)[1])
                     else:
