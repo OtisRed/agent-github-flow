@@ -86,6 +86,23 @@ class PromotionScheduleTests(unittest.TestCase):
         prefix.assert_not_called()
         self.assertEqual([call.args[0]['repository_id'] for call in due.call_args_list], [3, 3])
 
+    def test_daytime_notice_retry_preserves_pending_quickfix_without_sync_enabled(self):
+        project = {'repository_id': 3, 'owner': 'example', 'repository': 'target',
+                   'promotion_enabled': True, 'promotion_mode': 'selective',
+                   'promotion_notice_since': '2026-12-01T00:00:00Z'}
+        config = {'app_id': 1, 'installation_id': 2, 'projects': [project]}
+        work = queue.SimpleQueue()
+        work.put(3)
+        due = Mock(side_effect=[True, False])
+        selective = Mock(side_effect=['notice-complete', 'merged'])
+        with patch('promotion_schedule.AppToken', return_value=lambda: 'fixture'), patch(
+            'promotion_schedule.datetime'
+        ) as clock:
+            clock.now.return_value = SimpleNamespace(hour=12)
+            run_promotions(StopAfterTwoWaits(), config, b'fixture', quickfix_queue=work,
+                           selective_step=selective, selective_retry_due=due)
+        self.assertEqual([call.kwargs for call in selective.call_args_list], [{'retry_only': True}, {}])
+
     def test_missing_selective_executor_does_not_fall_back_or_request_token(self):
         config = {'app_id': 1, 'installation_id': 2, 'projects': [
             {'repository_id': 3, 'owner': 'example', 'repository': 'target',

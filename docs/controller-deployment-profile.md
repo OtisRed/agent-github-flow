@@ -138,7 +138,7 @@ closure cycle and source PRs. An unreachable receipt blocks planning.
 
 W konfiguracji AGF ustaw `promotion_notice_since` na datę i godzinę aktywacji ze strefą czasową. Dla PR-ów promocyjnych scalonych od tego momentu App publikuje `[FLOW-PROMOTION]` na issue po potwierdzeniu squasha. Wpis wskazuje cykl zamknięcia, URL PR-u i pełny SHA. `admission_sync_bot_id` wskazuje tożsamość App używaną do rozpoznania wpisu.
 
-Przed zapisem kontroler odczytuje komentarze i rezerwuje próbę w produkcyjnym SQLite. Po utracie odpowiedzi ponawia jedynie odczyt. Jeśli wpisu nadal brakuje, `notice-pending` wymaga uzgodnienia przez operatora. Zachowaj przygotowane żądanie promocji do potwierdzenia wpisów i synchronizacji. Sam wpis nie tworzy przekazania statusu.
+Przed zapisem kontroler odczytuje komentarze i rezerwuje próbę w produkcyjnym SQLite. Po utracie odpowiedzi ponawia jedynie odczyt. Po niepełnym wyniku kontroler zapisuje do trzech ponowień w SQLite i sprawdza wpis także poza oknem nocnym, niezależnie od synchronizacji. Oczekujący wpis jest powiązany z potwierdzonym squashem i może zostać rozliczony po wymianie przygotowanego żądania. `notice-exhausted` wymaga uzgodnienia przez operatora. Przygotowane żądanie jest nadal wymagane do wznowienia synchronizacji. Sam wpis nie tworzy przekazania statusu.
 
 ### Odczyt potwierdzenia po numerze issue
 

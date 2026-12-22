@@ -71,6 +71,41 @@ def forward_sync_retry_due(project, journal):
     return retry is not None and retry[0] is not None and retry[0] <= time()
 
 
+def notice_retry_due(project, journal):
+    return (project.get("promotion_notice_since") is not None
+            and journal.due_notice_retry(project["repository_id"]) is not None)
+
+
+def _project_status_reader(transport, token, project, project_token):
+    owner, name = project["owner"], project["repository"]
+    board = GitHub(repository_id=project["repository_id"], owner=owner, repository=name,
+                   project_owner=project["project_owner"], project_number=project["project_number"],
+                   app_token=lambda: token, project_token=project_token, transport=transport)
+
+    def project_status(issue):
+        row, _ = transport(f"/repos/{owner}/{name}/issues/{issue}", token)
+        if row.get("number") != issue or "pull_request" in row:
+            raise ValueError("Invalid source issue")
+        return board.active_project_status(row["node_id"])
+
+    return project_status
+
+
+def _attempt_notice(transport, project, journal, number, notice_token, project_status):
+    repository_id = project["repository_id"]
+    if journal.claim_notice_retry(repository_id, number):
+        recorded = journal.read(repository_id, number)
+        complete = False
+        if recorded and recorded[1]:
+            try:
+                complete = publish_promotion_notices(transport, notice_token(), project, journal,
+                                                     json.loads(recorded[0]), number, recorded[1], project_status)
+            except (GitHubRequestError, OSError, ValueError):
+                pass
+        journal.finish_notice_retry(repository_id, number, complete)
+    return journal.notice_retry_status(repository_id, number)
+
+
 def _sync(transport, token, project, journal, number, main, app_id, *, reattempt=False):
     repository_id = project["repository_id"]
     try:
@@ -111,6 +146,13 @@ def run_prepared_promotion(transport, token, project, *, project_token, journal_
     path = project.get("selective_request_path")
     if not path:
         return "selective-unavailable"
+    journal = None
+    if retry_only and project.get("promotion_notice_since") is not None and notice_token is not None:
+        journal = SelectiveMergeJournal(Path(journal_path), require_existing=journal_in_state)
+        due_notice = journal.due_notice_retry(project["repository_id"])
+        if due_notice is not None:
+            project_status = _project_status_reader(transport, token, project, project_token)
+            return _attempt_notice(transport, project, journal, due_notice, notice_token, project_status)
     try:
         staged = _read_staged(project)
     except FileNotFoundError:
@@ -119,7 +161,11 @@ def run_prepared_promotion(transport, token, project, *, project_token, journal_
         return "blocked"
     manifest, number, policy = staged["manifest"], staged["pr"], staged["policy"]
     repository_id = project["repository_id"]
-    journal = SelectiveMergeJournal(Path(journal_path), require_existing=journal_in_state)
+    if journal is None:
+        journal = SelectiveMergeJournal(
+            Path(journal_path), require_existing=journal_in_state,
+            queue_notices=project.get("promotion_notice_since") is not None and notice_token is not None,
+        )
     attempt = journal.read(repository_id, number)
     if retry_only:
         if not journal.claim_forward_sync_retry(repository_id, number):
@@ -146,15 +192,7 @@ def run_prepared_promotion(transport, token, project, *, project_token, journal_
             return read_job_log(api_path, token)
         return transport(api_path, token)[0]
 
-    board = GitHub(repository_id=repository_id, owner=owner, repository=name,
-                   project_owner=project["project_owner"], project_number=project["project_number"],
-                   app_token=lambda: token, project_token=project_token, transport=transport)
-
-    def project_status(issue):
-        row = read(f"{root[1:]}/issues/{issue}")
-        if row.get("number") != issue or "pull_request" in row:
-            raise ValueError("Invalid source issue")
-        return board.active_project_status(row["node_id"])
+    project_status = _project_status_reader(transport, token, project, project_token)
 
     def observe(_repository_id, pr):
         return observe_candidate(read, project_status, repository, manifest, pr, policy.get("app_id"),
@@ -198,13 +236,12 @@ def run_prepared_promotion(transport, token, project, *, project_token, journal_
         return "unknown" if attempt and attempt[1] is None else "failed"
     if result == "merged":
         confirmed = journal.read(repository_id, number)[1]
-        notice_done = project.get("promotion_notice_since") is None
-        if not notice_done and notice_token is not None:
-            try:
-                notice_done = publish_promotion_notices(transport, notice_token(), project, journal, manifest,
-                                                        number, confirmed, project_status)
-            except (GitHubRequestError, OSError, ValueError):
-                notice_done = False
+        notice_result = "notice-complete"
+        if project.get("promotion_notice_since") is not None:
+            notice_result = "notice-pending"
+            if notice_token is not None:
+                journal.queue_notice_retry(repository_id, number)
+                notice_result = _attempt_notice(transport, project, journal, number, notice_token, project_status)
         if project.get("selective_sync_enabled") is True:
             retry = journal.forward_sync_retry(repository_id, number)
             if retry and retry[0] is not None:
@@ -212,8 +249,8 @@ def run_prepared_promotion(transport, token, project, *, project_token, journal_
             if retry and retry[1] in ("forward-sync-exhausted", "forward-sync-blocked"):
                 return retry[1]
             result = _sync(transport, token, project, journal, number, confirmed, policy.get("app_id"))
-        if not notice_done and result in ("merged", "waiting-checks"):
-            return "notice-pending"
+        if notice_result != "notice-complete" and result in ("merged", "waiting-checks"):
+            return notice_result
     return {"waiting-or-stale": "waiting-checks", "already-reserved": "blocked",
             "invalid-manifest": "blocked", "manifest-mismatch": "blocked",
             "invalid-checks": "blocked"}.get(result, result)

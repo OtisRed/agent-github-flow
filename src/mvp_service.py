@@ -29,7 +29,7 @@ from mvp_store import Store
 from mvp_worker import process_one
 from promotion_plan import SHA
 from promotion_schedule import promotion_mode, run_promotions
-from selective_promotion_executor import forward_sync_retry_due, run_prepared_promotion
+from selective_promotion_executor import forward_sync_retry_due, notice_retry_due, run_prepared_promotion
 from selective_promotion_merge import SelectiveMergeJournal
 from deployment_schedule import run_deployments
 from deployment_source import deployment_checks, deployment_targets
@@ -294,7 +294,9 @@ def run(config):
                     return False
                 if sync_journal is None:
                     sync_journal = SelectiveMergeJournal(state, require_existing=True)
-                return forward_sync_retry_due(project, sync_journal)
+                return (notice_retry_due(project, sync_journal)
+                        or (project.get("selective_sync_enabled") is True
+                            and forward_sync_retry_due(project, sync_journal)))
 
             def selective_step(transport, token, project, *, deployment_guard=None, retry_only=False):
                 if os.path.lexists(state.with_name('selective-promotions.sqlite')):
