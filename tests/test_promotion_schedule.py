@@ -1,6 +1,7 @@
 import contextlib
 import io
 import queue
+import sqlite3
 import sys
 import unittest
 import tempfile
@@ -85,6 +86,35 @@ class PromotionScheduleTests(unittest.TestCase):
         self.assertEqual(selective.call_args.kwargs, {'retry_only': True})
         prefix.assert_not_called()
         self.assertEqual([call.args[0]['repository_id'] for call in due.call_args_list], [3, 3])
+
+    def test_retry_queue_read_failure_does_not_stop_other_repositories(self):
+        projects = [
+            {'repository_id': n, 'owner': 'example', 'repository': name, 'promotion_enabled': True,
+             'promotion_mode': 'selective', 'selective_sync_enabled': True}
+            for n, name in ((3, 'unavailable'), (4, 'ready'))
+        ]
+        config = {'app_id': 1, 'installation_id': 2, 'projects': projects}
+        stop = StopAfterTwoWaits()
+        stop.waits = 1  # Run exactly one daytime iteration.
+        due = Mock(side_effect=[sqlite3.OperationalError('database is locked'), True])
+        selective = Mock(return_value='waiting-checks')
+        transport = Mock()
+        errors = io.StringIO()
+
+        with patch('promotion_schedule.AppToken', return_value=lambda: 'fixture'), \
+                patch('promotion_schedule.datetime') as clock, \
+                patch('promotion_schedule.rate_limits.app_delay', return_value=0), \
+                patch('promotion_schedule.promotion_step') as prefix, \
+                contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
+            clock.now.return_value = SimpleNamespace(hour=12)
+            run_promotions(stop, config, b'fixture', transport=transport,
+                           selective_step=selective, selective_retry_due=due)
+
+        self.assertEqual([call.args[0]['repository_id'] for call in due.call_args_list], [3, 4])
+        self.assertEqual(errors.getvalue(), 'FLOW attention: promotion-retry-read-failed repo=3\n')
+        selective.assert_called_once_with(transport, 'fixture', projects[1], retry_only=True)
+        prefix.assert_not_called()
+        transport.assert_not_called()
 
     def test_daytime_notice_retry_preserves_pending_quickfix_without_sync_enabled(self):
         project = {'repository_id': 3, 'owner': 'example', 'repository': 'target',
