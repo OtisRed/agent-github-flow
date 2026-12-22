@@ -1,4 +1,6 @@
+import io
 import sys
+from contextlib import redirect_stderr
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -43,7 +45,7 @@ class ForwardSyncTests(unittest.TestCase):
         self.assertTrue(all(not call.kwargs for call in transport.call_args_list))
 
     def publication(self, *, move_smoke=False, lose_pr_response=False, existing_tree=None,
-                    lose_auto_merge_response=False):
+                    lose_auto_merge_response=False, refuse_auto_merge=False):
         root = "/repos/Owner/repo"
         branch = f"sync-main/{self.main}"
         head, tree = "c" * 40, "d" * 40
@@ -76,6 +78,8 @@ class ForwardSyncTests(unittest.TestCase):
                         raise GitHubRequestError("timeout")
                     return {"number": 7}, None
                 if path == "/graphql":
+                    if refuse_auto_merge:
+                        return {"errors": [{"message": "fixture API error details"}]}, None
                     pull["auto_merge"] = {"enabled_by": {"id": 2}, "merge_method": "merge"}
                     if lose_auto_merge_response:
                         raise GitHubRequestError("http-5xx")
@@ -131,13 +135,28 @@ class ForwardSyncTests(unittest.TestCase):
 
     def test_existing_sync_branch_with_wrong_tree_blocks_publication(self):
         publish, writes, *_ = self.publication(existing_tree="f" * 40)
-        self.assertEqual(publish(), "forward-sync-blocked")
+        with redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(publish(), "forward-sync-blocked")
+        self.assertEqual(log.getvalue().strip(),
+                         "FLOW attention: forward-sync-blocked stage=sync-branch cause=tree-mismatch")
         self.assertEqual(writes, [])
 
     def test_smoke_change_prevents_publishing_ref(self):
         publish, writes, root, *_ = self.publication(move_smoke=True)
-        self.assertEqual(publish(), "forward-sync-blocked")
+        with redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(publish(), "forward-sync-blocked")
+        self.assertEqual(log.getvalue().strip(),
+                         "FLOW attention: forward-sync-blocked stage=sync-branch cause=smoke-sha-changed")
         self.assertEqual([path for path, _ in writes], [root + "/git/commits"])
+
+    def test_auto_merge_refusal_logs_cause_without_api_details(self):
+        publish, writes, root, *_ = self.publication(refuse_auto_merge=True)
+        with redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(publish(), "forward-sync-blocked")
+        self.assertEqual(log.getvalue().strip(),
+                         "FLOW attention: forward-sync-blocked stage=auto-merge cause=api-refused")
+        self.assertEqual([path for path, _ in writes],
+                         [root + "/git/commits", root + "/git/refs", root + "/pulls", "/graphql"])
 
     def test_recovers_pr_after_lost_create_response(self):
         publish, writes, root, *_ = self.publication(lose_pr_response=True)
