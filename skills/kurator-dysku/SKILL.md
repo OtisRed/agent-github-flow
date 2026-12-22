@@ -1,13 +1,13 @@
 ---
 name: kurator-dysku
-description: "Porządkuj i migruj lokalne pliki użytkownika: wybieraj foldery tematyczne, rozdzielaj OneDrive i Offline, oceniaj duplikaty oraz zachowuj wartościową treść przed usuwaniem artefaktów. Używaj przy porządkowaniu dysku, Pobranych, folderów projektowych i migracjach; nie do samej edycji treści dokumentu."
+description: "Porządkuj i migruj pliki na laptopie, w OneDrive, na NAS-ie i w folderach projektowych: rozpoznawaj zawartość, wybieraj miejsce, porównuj kopie i weryfikuj zachowanie danych. Używaj przy porządkowaniu i migracjach; nie do samej edycji treści dokumentu."
 ---
 
 # Kurator dysku
 
 Porządkuj według tematu i przyszłego zastosowania pliku. Celem jest mniej zbędnych kopii i łatwe odnalezienie materiału. Nie przenoś bałaganu w całości do nowego archiwum.
 
-Przy wyborze miejsca przeczytaj [mapę OneDrive i Offline](references/miejsca-i-wzory.md). Odśwież rzeczywiste nazwy i zawartość interesujących folderów. Mapa jest wskazówką z dotychczasowej organizacji, nie dowodem aktualnego stanu ani zgodą na migrację całego obszaru.
+Przy wyborze miejsca na Windows sprawdź prywatną mapę `C:\Offline\Umiejętności\Kurator dysku\miejsca-i-wzory.md`, jeśli jest dostępna. Mapa jest wskazówką, nie dowodem aktualnego stanu ani zgodą na migrację. Sprawdź rzeczywiste nazwy i zawartość interesujących folderów. Dla materiałów roboczych bez wskazanego celu wybierz najbliższy istniejący Notes w znanym kontekście lub w jego folderach nadrzędnych; uwzględnij też nazwy numerowane. Bez określonego kontekstu użyj Pobranych. Gdy kontekst jest znany, ale nie ma właściwego Notes, dobierz miejsce na podstawie kontekstu. Wskazane miejsce oraz wymagania techniczne i prywatności mają pierwszeństwo.
 
 ## Praca z użytkownikiem
 
@@ -24,10 +24,10 @@ Gdy tworzymy lub aktualizujemy uzgodniony opis sposobu korzystania z folderu, na
 
 ## Rozpoznanie i wybór miejsca
 
-1. Sprawdź obowiązujące AGENTS.md, CLAUDE.md i docs.md oraz stan źródła i celu. Uwzględnij pliki ukryte. Dla konkretnego pliku szukaj najpierw po nazwie, krótkich frazach i prawdopodobnym temacie; unikaj skanowania całego dysku bez potrzeby.
+1. Sprawdź obowiązujące AGENTS.md, CLAUDE.md i docs.md, istniejące `Schemat folderu.md` w źródle, celu i istotnych folderach nadrzędnych oraz stan źródła i celu. Uwzględnij pliki ukryte. Dla konkretnego pliku szukaj najpierw po nazwie, krótkich frazach i prawdopodobnym temacie; unikaj skanowania całego dysku bez potrzeby.
 2. Odczytaj treść, nie klasyfikuj wyłącznie po nazwie. Obrazy obejrzyj. PDF odczytaj i obejrzyj właściwe strony; użyj dostępnego skilla PDF, gdy układ lub porównanie wizualne tego wymaga. Nie wyświetlaj w raporcie zbędnych danych osobowych z polis i umów.
 3. Rozróżnij dokument źródłowy, produkt finalny, edytowalny materiał, wzór wielokrotnego użytku, notatkę, historyczny wariant i roboczy artefakt. PNG wyrenderowany z PDF zwykle nie jest osobnym dokumentem; może jednak mieć unikatowe adnotacje.
-4. Sprawdź istniejący folder tematyczny i jego konwencję. Preferuj właściwy projekt lub sprawę zamiast zbiorczego „Organizacja”, „Różne” albo nowego archiwum. Nowy podfolder ma sens, gdy zbiera rozpoznawalny temat; nie twórz pustej hierarchii na zapas.
+4. Sprawdź istniejący folder tematyczny i jego konwencję. Preferuj właściwy projekt lub sprawę zamiast zbiorczego „Organizacja”, „Różne” albo nowego archiwum. Nowy podfolder ma sens, gdy zbiera rozpoznawalny temat; nie twórz pustej hierarchii na zapas. Nazwy i daty dobieraj do konwencji folderu i rzeczywistej daty sprawy.
 5. Kierunek OneDrive/Offline wynika z przeznaczenia i decyzji użytkownika. Nie zakładaj, że każda rzecz używana przez agenta należy do Offline ani że migracja jednego folderu zezwala przenosić inne projekty.
 
 ## Zachowanie wartości zamiast artefaktów
@@ -46,7 +46,7 @@ Gdy tworzymy lub aktualizujemy uzgodniony opis sposobu korzystania z folderu, na
 ## Migracja i duplikaty
 
 - Ustal konkretne źródła i cele. Przy kolizji nie nadpisuj pliku; porównaj wersje. Nazwy typu „podpisana”, „projekt” i „final” są wskazówkami, nie dowodami statusu dokumentu.
-- Dla zwykłego przeniesienia najpierw zapisz kopię w celu i porównaj SHA256. Dopiero po zgodności i w granicach zlecenia usuń źródło. Przy zmianie treści lub nazwy sprawdź odpowiednio treść, strukturę i działanie referencji; hash zmodyfikowanego pliku naturalnie będzie inny.
+- Przed dużym transferem sprawdź dostępne miejsce, lokalność pliku i koszt odczytu lub pobrania. Dla zwykłego przeniesienia najpierw zapisz kopię w celu i porównaj SHA256. Dopiero po zgodności i w granicach zlecenia usuń źródło. Przy zmianie treści lub nazwy sprawdź odpowiednio treść, strukturę i działanie referencji; hash zmodyfikowanego pliku naturalnie będzie inny.
 - Identyczne hashe dowodzą zgodności bajtowej. Różne hashe nie dowodzą różnej wartości. Przy porównaniu PDF uwzględnij wszystkie strony, podpisy cyfrowe, adnotacje, załączniki i inne istotne elementy. Identyczne renderowanie i tekst nie wystarczają, jeśli pozostają niesprawdzone elementy mogące odróżniać wersje. Przy niepewności zachowaj obie, nazwij różnicę i poproś o decyzję przed skasowaniem.
 - Oryginalny PDF w Pobranych nie jest jeszcze uporządkowanym dokumentem docelowym. Rozdziel usunięcie odtwarzalnych podglądów od migracji źródła; nie rozszerzaj zgody na usuwanie PNG na kasowanie PDF.
 - Po migracji odczytaj cel, sprawdź usunięte źródła i pozostałą zawartość. Gdy wcześniej wracały pliki z OneDrive, zrób późniejszą kontrolę wskazanych ścieżek. Nie obiecuj trwałego rozwiązania synchronizacji na podstawie jednego sprawdzenia; nie zmieniaj konfiguracji OneDrive bez zlecenia.
@@ -58,6 +58,10 @@ Gdy tworzymy lub aktualizujemy uzgodniony opis sposobu korzystania z folderu, na
 - Dla node_modules sprawdź pakiet projektu, lockfile, metadane menedżera i typ katalogu. Zestaw narzędzi dostarczony przez runtime może być odtwarzalny; nazwa node_modules sama nie jest zgodą na usunięcie ani dowodem jego pochodzenia. Nie uruchamiaj instalatora lub usługi, aby tylko uporządkować pliki.
 - Przy przenoszeniu projektu sprawdź `.code-workspace`, skróty, konfiguracje i skrypty odnoszące się do starego katalogu. Relatywne ścieżki przelicz względem nowego miejsca; stabilne cele poza projektem mogą mieć ścieżki absolutne. W walidacji rozróżnij ścieżki absolutne od relatywnych — nie doklejaj absolutnego celu do katalogu projektu. Zachowaj istniejące settings i potwierdź, że referencje wskazują właściwe istniejące foldery.
 - Poprawienie workspace nie zmienia automatycznie zapisanego katalogu zadania w Codexie, terminalu czy edytorze. Po migracji używaj jawnie nowego workdir. Jeśli pusty stary katalog blokuje proces, nazwij to pozostałością do usunięcia po zwolnieniu blokady; nie zamykaj cudzych procesów ani nie twórz obejścia udającego zakończony ruch.
+
+## Zmiany tego skilla
+
+Przed zmianą ustal jego wersjonowane źródło, stan pracy i obowiązujący proces repozytorium. Zmieniaj jednego właściciela instrukcji, a prywatne lokalizacje i dane zachowuj poza publicznym repozytorium. Sprawdź powiązane odnośniki, zakres, walidację formatu i zachowanie na odpowiednich przykładach; oddziel zmianę źródła od opublikowania oraz aktywacji.
 
 ## Wynik dla użytkownika
 
