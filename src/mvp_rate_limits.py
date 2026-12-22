@@ -18,7 +18,7 @@ class Credential(str):
         return result
 
 
-def _number(headers, name):
+def header_integer(headers, name):
     value = headers.get(name, '')
     return int(value) if isinstance(value, str) and re.fullmatch(r'[0-9]{1,10}', value) else None
 
@@ -80,11 +80,11 @@ class RateLimits:
 
     def response(self, token, resource, status, headers, *, rate_error=False):
         kind = token.kind if isinstance(token, Credential) else 'unclassified'
-        remaining = _number(headers, 'X-RateLimit-Remaining')
-        limit = _number(headers, 'X-RateLimit-Limit')
-        used = _number(headers, 'X-RateLimit-Used')
-        reset = _number(headers, 'X-RateLimit-Reset')
-        retry = _number(headers, 'Retry-After')
+        remaining = header_integer(headers, 'X-RateLimit-Remaining')
+        limit = header_integer(headers, 'X-RateLimit-Limit')
+        used = header_integer(headers, 'X-RateLimit-Used')
+        reset = header_integer(headers, 'X-RateLimit-Reset')
+        retry = header_integer(headers, 'Retry-After')
         reported = headers.get('X-RateLimit-Resource')
         if reported not in ('core', 'graphql', 'search', 'code_search'):
             reported = resource

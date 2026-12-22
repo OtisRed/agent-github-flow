@@ -1,9 +1,10 @@
 """Run one operator-staged selective promotion through the controller."""
 import json
 import re
+import sys
 from contextlib import nullcontext
 from pathlib import Path
-from time import time
+from time import sleep, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, build_opener
@@ -79,8 +80,31 @@ def _sync(transport, token, project, journal, number, main, app_id, *, reattempt
     return result
 
 
+def _compare_previous_promotion(transport, token, endpoint, wait):
+    """Retry only this read, within one invocation and a shared wait budget."""
+    remaining_wait = 60
+    for attempt in range(1, 4):
+        try:
+            return transport(endpoint, token)[0]
+        except GitHubRequestError as error:
+            cause = error.category
+            retryable = (cause in {"http-5xx", "http-429", "timeout", "network", "rate-deferred"}
+                         or (cause == "http-403" and error.retry_seconds is not None))
+            fallback = 60 if cause in {"http-429", "rate-deferred"} else 2 ** attempt
+            delay = error.retry_seconds or fallback
+            if not retryable or attempt == 3 or delay > remaining_wait:
+                print(f"FLOW attention: promotion-read-failed stage=preflight cause={cause} attempt={attempt}",
+                      file=sys.stderr, flush=True)
+                raise
+            print(f"FLOW retry: promotion-read-failed stage=preflight cause={cause} "
+                  f"attempt={attempt} defer_seconds={delay}", file=sys.stderr, flush=True)
+            if wait(delay):
+                raise
+            remaining_wait -= delay
+
+
 def run_prepared_promotion(transport, token, project, *, project_token, journal_path, journal_in_state=False,
-                           notice_token=None, deployment_guard=None, retry_only=False):
+                           notice_token=None, deployment_guard=None, retry_only=False, wait=sleep):
     """Read the private request and bind every API operation to its configured repository."""
     path = project.get("selective_request_path")
     if not path:
@@ -146,7 +170,12 @@ def run_prepared_promotion(transport, token, project, *, project_token, journal_
     if new_attempt:
         previous = journal.latest_confirmed(repository_id)
         if previous:
-            comparison, _ = transport(f"{root}/compare/{previous}...{manifest['smoke']}", token)
+            try:
+                comparison = _compare_previous_promotion(
+                    transport, token, f"{root}/compare/{previous}...{manifest['smoke']}", wait
+                )
+            except GitHubRequestError:
+                return "failed"
             if (comparison.get("status") not in ("ahead", "identical")
                     or (comparison.get("merge_base_commit") or {}).get("sha") != previous):
                 return "forward-sync-required"

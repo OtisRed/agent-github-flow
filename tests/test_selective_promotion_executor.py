@@ -2,7 +2,7 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr
 from email.message import Message
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -114,6 +114,62 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
             self.assertEqual(run(), "unknown")
             guard.assert_called_once()
             verify.assert_called_once()
+
+    def test_previous_promotion_comparison_retries_only_temporary_read_failures(self):
+        project = {"repository_id": 2, "selective_request_path": "fixture", "owner": "test",
+                   "repository": "repo", "project_owner": "test", "project_number": 1}
+        previous = "f"*40
+        manifest = {"repository_id": 2, "main": previous, "smoke": "b"*40,
+                    "candidate": "c"*40, "tree": "d"*40,
+                    "sources": [{"pr": 2, "issue": 1, "cycle": 7, "sha": "e"*40, "method": "merge"}]}
+        staged = {"manifest": manifest, "pr": 3, "policy": {}, "run_id": 11, "job_id": 12}
+        old_manifest = {**manifest, "main": "a"*40}
+        ahead = {"status": "ahead", "merge_base_commit": {"sha": previous}}, None
+        diverged = {**ahead[0], "status": "diverged"}, None
+        wrong_base = {**ahead[0], "merge_base_commit": {"sha": "a"*40}}, None
+        server_error = GitHubRequestError("http-5xx")
+        rate_limit = GitHubRequestError("http-429", retry_seconds=17)
+        long_limit = GitHubRequestError("rate-deferred", retry_seconds=61)
+        forbidden = GitHubRequestError("http-403")
+        cases = [
+            ("recovers", [server_error, ahead], [2], False, "waiting-checks"),
+            ("exhausted", [server_error] * 3, [2, 4], False, "failed"),
+            ("diverged", [server_error, diverged], [2], False, "forward-sync-required"),
+            ("wrong merge base", [wrong_base], [], False, "forward-sync-required"),
+            ("rate limit", [rate_limit, ahead], [17], False, "waiting-checks"),
+            ("server cooldown", [GitHubRequestError("http-5xx", retry_seconds=27), ahead],
+             [27], False, "waiting-checks"),
+            ("long cooldown", [long_limit], [], False, "failed"),
+            ("cumulative cooldown", [server_error, GitHubRequestError("http-429", retry_seconds=60)],
+             [2], False, "failed"),
+            ("forbidden", [forbidden], [], False, "failed"),
+            ("shutdown", [server_error], [2], True, "failed"),
+        ]
+        for name, responses, delays, cancelled, expected in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, patch(
+                "selective_promotion_executor.read_private_file", return_value=json.dumps(staged).encode()
+            ), patch("selective_promotion_executor.verify_and_squash", return_value="waiting-or-stale") as verify, redirect_stderr(io.StringIO()) as log:
+                path = Path(tmp) / "selective.sqlite"
+                journal = SelectiveMergeJournal(path)
+                self.assertTrue(journal.reserve(2, 4, old_manifest))
+                self.assertTrue(journal.confirm(2, 4, previous))
+                transport = Mock(side_effect=responses)
+                wait = Mock(return_value=cancelled)
+                self.assertEqual(run_prepared_promotion(transport, "fixture", project,
+                                                        project_token="fixture", journal_path=path, wait=wait),
+                                 expected)
+                if expected == "waiting-checks":
+                    verify.assert_called_once()
+                else:
+                    verify.assert_not_called()
+                self.assertIsNone(journal.read(2, 3))
+                endpoint = f"/repos/test/repo/compare/{previous}...{manifest['smoke']}"
+                self.assertEqual([call.args for call in transport.call_args_list],
+                                 [(endpoint, "fixture")] * len(responses))
+                self.assertEqual([call.args for call in wait.call_args_list], [(delay,) for delay in delays])
+                if isinstance(responses[0], GitHubRequestError):
+                    self.assertIn(f"stage=preflight cause={responses[0].category}", log.getvalue())
+                    self.assertNotIn(endpoint, log.getvalue())
 
     def test_confirmed_forward_sync_retry_is_durable_and_bounded(self):
         project = {"repository_id": 2, "selective_request_path": "fixture", "owner": "test",

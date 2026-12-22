@@ -15,7 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from mvp_decision import STATUSES, _date, _id
 from mvp_errors import GitHubRequestError
 from request_counts import measure
-from mvp_rate_limits import explicit_limit_message, rate_limits
+from mvp_rate_limits import explicit_limit_message, header_integer, rate_limits
 
 API = "https://api.github.com"
 MAX_RESPONSE = 8_000_000
@@ -97,6 +97,7 @@ def _send(req, token, resource):
             category = 'http-4xx'
         elif type(code) is int and 500 <= code < 600:
             category = 'http-5xx'
+            delay = header_integer(exc.headers or {}, 'Retry-After')
         else:
             category = 'http-other'
         raise GitHubRequestError(category, retry_seconds=delay) from None
