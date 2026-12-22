@@ -80,7 +80,8 @@ def run_promotions(stop, config, private_key, *, transport=request, quickfix_que
         due = set()
         if callable(selective_retry_due):
             for repository_id, (project, mode, _) in projects.items():
-                if mode == 'selective' and project.get('selective_sync_enabled') is True:
+                if mode == 'selective' and (project.get('selective_sync_enabled') is True
+                                            or project.get('promotion_notice_since') is not None):
                     try:
                         if selective_retry_due(project):
                             due.add(repository_id)
@@ -114,15 +115,15 @@ def run_promotions(stop, config, private_key, *, transport=request, quickfix_que
                             result = promotion_step(transport, token(), project['owner'], project['repository'])
                     except Exception:
                         result = 'failed'
-                if (mode == 'selective' and result == 'merged') or result not in (
+                if repository_id not in due and ((mode == 'selective' and result == 'merged') or result not in (
                         'branch-created', 'pull-request-created', 'waiting-checks', 'changed', 'merged', 'unknown',
-                        'notice-pending'):
+                        'notice-pending', 'notice-retry')):
                     requested.discard(repository_id)
                 if previous.get(project['repository_id']) != result:
                     alert = result in ('failed', 'protection-required', 'blocked', 'deployment-blocked',
                                        'selective-unavailable', 'selective-ledger-migration-required',
                                        'forward-sync-required', 'forward-sync-blocked', 'forward-sync-exhausted',
-                                       'unknown', 'notice-pending')
+                                       'unknown', 'notice-pending', 'notice-exhausted')
                     print(('FLOW attention: promotion-' if alert else 'FLOW promotion: ') + result
                           + ' repo=' + str(project['repository_id']),
                           file=sys.stderr if alert else sys.stdout, flush=True)

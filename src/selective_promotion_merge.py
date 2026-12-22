@@ -23,12 +23,16 @@ def _encode(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+NOTICE_ATTEMPTS = 4  # initial attempt and three retries
+
+
 class SelectiveMergeJournal:
     """Durable ownership of one in-flight promotion per repository."""
 
-    def __init__(self, path, *, require_existing=False):
+    def __init__(self, path, *, require_existing=False, queue_notices=False):
         self.path = Path(path).absolute()
         self.require_existing = require_existing
+        self.queue_notices = queue_notices
         with closing(self._connect()) as db, db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS attempt (
@@ -43,6 +47,11 @@ class SelectiveMergeJournal:
                     PRIMARY KEY (repo, pr)
                 );
                 CREATE TABLE IF NOT EXISTS forward_sync_retry (
+                    repo INTEGER NOT NULL, pr INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL, due REAL, result TEXT,
+                    PRIMARY KEY (repo, pr)
+                );
+                CREATE TABLE IF NOT EXISTS promotion_notice_retry (
                     repo INTEGER NOT NULL, pr INTEGER NOT NULL,
                     attempts INTEGER NOT NULL, due REAL, result TEXT,
                     PRIMARY KEY (repo, pr)
@@ -107,6 +116,45 @@ class SelectiveMergeJournal:
             db.execute("""UPDATE forward_sync_retry SET due=NULL,result=?
                           WHERE repo=? AND pr=? AND result IS NULL""", (result, repo, pr))
 
+    @staticmethod
+    def _queue_notice_retry(db, repo, pr):
+        db.execute("INSERT OR IGNORE INTO promotion_notice_retry VALUES (?, ?, 0, ?, NULL)",
+                   (repo, pr, time()))
+
+    def queue_notice_retry(self, repo, pr):
+        with closing(self._connect()) as db, db:
+            self._queue_notice_retry(db, repo, pr)
+
+    def due_notice_retry(self, repo):
+        with closing(self._connect()) as db:
+            row = db.execute("""SELECT pr FROM promotion_notice_retry
+                                WHERE repo=? AND due<=? ORDER BY due,pr LIMIT 1""", (repo, time())).fetchone()
+        return row[0] if row else None
+
+    def claim_notice_retry(self, repo, pr):
+        now = time()
+        with closing(self._connect()) as db, db:
+            db.execute("""UPDATE promotion_notice_retry SET due=NULL,result='notice-exhausted'
+                          WHERE repo=? AND pr=? AND due<=? AND attempts>=?""", (repo, pr, now, NOTICE_ATTEMPTS))
+            return db.execute("""UPDATE promotion_notice_retry SET attempts=attempts+1,due=?
+                                 WHERE repo=? AND pr=? AND due<=? AND attempts<?""",
+                              (now + 600, repo, pr, now, NOTICE_ATTEMPTS)).rowcount == 1
+
+    def notice_retry_status(self, repo, pr):
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT result FROM promotion_notice_retry WHERE repo=? AND pr=?",
+                             (repo, pr)).fetchone()
+        return row[0] if row and row[0] else "notice-retry"
+
+    def finish_notice_retry(self, repo, pr, complete):
+        with closing(self._connect()) as db, db:
+            db.execute("""UPDATE promotion_notice_retry SET
+                            due=CASE WHEN NOT ? AND attempts<? THEN ? ELSE NULL END,
+                            result=CASE WHEN ? THEN 'notice-complete'
+                                        WHEN attempts>=? THEN 'notice-exhausted' ELSE NULL END
+                          WHERE repo=? AND pr=? AND result IS NULL""",
+                       (complete, NOTICE_ATTEMPTS, time() + 60, complete, NOTICE_ATTEMPTS, repo, pr))
+
     def claim_notice(self, repo, issue, cycle):
         with closing(self._connect()) as db, db:
             result = db.execute("INSERT OR IGNORE INTO promotion_notice VALUES (?, ?, ?)", (repo, issue, cycle))
@@ -137,7 +185,9 @@ class SelectiveMergeJournal:
                        (commit, repo, pr))
             (observed,) = db.execute("SELECT result FROM attempt WHERE repo=? AND pr=?",
                                      (repo, pr)).fetchone()
-        return observed == commit
+            if observed == commit and self.queue_notices:
+                self._queue_notice_retry(db, repo, pr)
+            return observed == commit
 
 
 def _validated_manifest(manifest, pr):
