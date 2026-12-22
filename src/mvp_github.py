@@ -7,15 +7,16 @@ The caller provides the tokens and must protect their storage and access.
 import hashlib
 import json
 import re
+import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from mvp_decision import STATUSES, _date, _id
-from mvp_errors import GitHubRequestError
+from mvp_errors import GitHubRequestError, read_failure
 from request_counts import measure
-from mvp_rate_limits import explicit_limit_message, header_integer, rate_limits
+from mvp_rate_limits import explicit_limit_message, header_integer, is_confirmed_rate_limit, rate_limits
 
 API = "https://api.github.com"
 MAX_RESPONSE = 8_000_000
@@ -455,8 +456,13 @@ class GitHub:
         if historical:
             try:
                 done_items = self._batch_done_items()
-            except Exception:
-                done_items = set()  # Keep the original full scan on any uncertainty.
+            except Exception as error:
+                if is_confirmed_rate_limit(error):
+                    raise  # Leave the scan pending without publishing a fallback list.
+                failure = read_failure("done-batch", error)
+                print(f"FLOW scan: full-read-fallback stage={failure['stage']} cause={failure['cause']}",
+                      file=sys.stderr, flush=True)
+                done_items = set()
             candidates.difference_update(number for number, item_id in historical.items() if item_id in done_items)
         # Publish only a complete inventory. Never transfer status or issue data.
         self.scan_locators = {n: locators[n] for n in candidates if n in locators}

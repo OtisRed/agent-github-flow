@@ -1,7 +1,8 @@
 """Schedule reconciliation alongside live issue events."""
 import queue
+import sys
 from request_counts import request_scope
-from mvp_rate_limits import rate_limits
+from mvp_rate_limits import is_confirmed_rate_limit, rate_limits
 from collections import deque
 import threading
 import time
@@ -128,7 +129,11 @@ def collect_in_background(store, clients, repository_ids, stop, *, startup=False
                     with request_scope('scan', repository_id):
                         options = {"proofs": store.startup_proofs(repository_id)} if startup else {}
                         candidates = client.reconciliation_candidates(enrolled_at, known, **options)
-                except Exception:
+                except Exception as error:
+                    if is_confirmed_rate_limit(error):
+                        print(f"FLOW scan: reconciliation-deferred cause={error.category}",
+                              file=sys.stderr, flush=True)
+                        break
                     results.put((repository_id, None, time.monotonic() - started))
                 else:
                     results.put((repository_id, candidates, time.monotonic() - started,
