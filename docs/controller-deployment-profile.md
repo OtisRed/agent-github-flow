@@ -121,6 +121,13 @@ GitHub's protected auto-merge. It does not force-update refs. A stale technical 
 protection, or content-changing sync requires operator attention. Keep the staged request until the
 confirmed squash is reachable from `smoke`.
 
+A recognized transient GitHub API failure during forward sync schedules up to three
+retries for that confirmed promotion in the existing SQLite journal. The worker can
+resume outside the nightly window from the same staged request. It waits at least
+60 seconds and honors a longer API delay. Each retry rereads the branch, PR and
+protection before any write. Unverified content and unclassified responses are
+blocked. Exhaustion is reported as `forward-sync-exhausted` for operator review.
+
 For subsequent plans, run `selective_promotion_plan.py INPUT --journal PATH --refs-repository CHECKOUT`
 with fresh `origin/main` and `origin/smoke` from that repository. Use a private, writable restored copy
 of `state.sqlite` as `PATH`. The receipt is derived from SQLite

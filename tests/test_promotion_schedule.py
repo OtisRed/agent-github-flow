@@ -67,6 +67,25 @@ class PromotionScheduleTests(unittest.TestCase):
                     self.assertEqual([call.args[2] for call in tokens.call_args_list],
                                      [4] if mode == 'paused' else [3, 4])
 
+    def test_daytime_forward_sync_retry_does_not_dispatch_a_new_promotion(self):
+        config = {'app_id': 1, 'installation_id': 2, 'projects': [
+            {'repository_id': n, 'owner': 'example', 'repository': str(n), 'promotion_enabled': True,
+             'promotion_mode': mode, 'selective_sync_enabled': True}
+            for n, mode in ((3, 'selective'), (4, 'paused'), (5, 'prefix'))]}
+        stop = StopAfterTwoWaits()
+        due = Mock(side_effect=[True, False])
+        selective = Mock(return_value='waiting-checks')
+        with patch('promotion_schedule.AppToken', return_value=lambda: 'fixture'), \
+                patch('promotion_schedule.promotion_step') as prefix, \
+                patch('promotion_schedule.datetime') as clock:
+            clock.now.return_value = SimpleNamespace(hour=12)
+            run_promotions(stop, config, b'fixture', selective_step=selective, selective_retry_due=due)
+        selective.assert_called_once()
+        self.assertEqual(selective.call_args.args[-1]['repository_id'], 3)
+        self.assertEqual(selective.call_args.kwargs, {'retry_only': True})
+        prefix.assert_not_called()
+        self.assertEqual([call.args[0]['repository_id'] for call in due.call_args_list], [3, 3])
+
     def test_missing_selective_executor_does_not_fall_back_or_request_token(self):
         config = {'app_id': 1, 'installation_id': 2, 'projects': [
             {'repository_id': 3, 'owner': 'example', 'repository': 'target',

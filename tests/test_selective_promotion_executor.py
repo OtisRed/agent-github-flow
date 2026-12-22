@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_errors import GitHubRequestError
-from selective_promotion_executor import read_job_log, run_prepared_promotion
+from selective_promotion_executor import forward_sync_retry_due, read_job_log, run_prepared_promotion
 from selective_promotion_merge import SelectiveMergeJournal
 
 
@@ -114,3 +114,49 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
             self.assertEqual(run(), "unknown")
             guard.assert_called_once()
             verify.assert_called_once()
+
+    def test_confirmed_forward_sync_retry_is_durable_and_bounded(self):
+        project = {"repository_id": 2, "selective_request_path": "fixture", "owner": "test",
+                   "repository": "repo", "project_owner": "test", "project_number": 1,
+                   "selective_sync_enabled": True}
+        staged = {"manifest": {"repository_id": 2, "main": "a"*40, "smoke": "b"*40,
+                               "candidate": "c"*40, "tree": "d"*40,
+                               "sources": [{"pr": 2, "issue": 1, "cycle": 7, "sha": "e"*40, "method": "merge"}]},
+                  "pr": 3, "policy": {"app_id": 4}, "run_id": 11, "job_id": 12}
+        main = "f"*40
+        for outcome in ("waiting-checks", "forward-sync-blocked", "forward-sync-exhausted"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp, patch(
+                "selective_promotion_executor.read_private_file", return_value=json.dumps(staged).encode()
+            ), patch("selective_promotion_executor.time") as clock, patch(
+                "selective_promotion_merge.time", clock
+            ), patch("selective_promotion_executor.publish_forward_sync") as publish:
+                path = Path(tmp) / "selective.sqlite"
+                journal = SelectiveMergeJournal(path)
+                self.assertTrue(journal.reserve(2, 3, staged["manifest"]))
+                self.assertTrue(journal.confirm(2, 3, main))
+                transport = Mock()
+                def run(**kwargs):
+                    return run_prepared_promotion(transport, "fixture", project,
+                                                  project_token="fixture", journal_path=path, **kwargs)
+                error = GitHubRequestError("http-5xx", retry_seconds=90)
+                publish.side_effect = [error, error, error, error] if outcome == "forward-sync-exhausted" else [error, outcome]
+                clock.return_value = 100
+                self.assertEqual(run(), "forward-sync-retry")
+                self.assertEqual(run(), "forward-sync-retry")
+                self.assertEqual(publish.call_count, 1)
+                # Reopen the journal as after a restart.
+                journal = SelectiveMergeJournal(path)
+                clock.return_value = 189
+                self.assertFalse(forward_sync_retry_due(project, journal))
+                self.assertEqual(run(retry_only=True), "forward-sync-retry")
+                self.assertEqual(publish.call_count, 1)
+                for index in range(3 if outcome == "forward-sync-exhausted" else 1):
+                    clock.return_value = 190 + index * 90
+                    self.assertTrue(forward_sync_retry_due(project, journal))
+                    expected = "forward-sync-retry" if outcome == "forward-sync-exhausted" and index < 2 else outcome
+                    self.assertEqual(run(retry_only=True), expected)
+                self.assertFalse(forward_sync_retry_due(project, journal))
+                self.assertEqual(run(retry_only=True), outcome)
+                self.assertEqual(publish.call_count, 4 if outcome == "forward-sync-exhausted" else 2)
+                self.assertTrue(all(call.args[-3:] == (3, main, 4) for call in publish.call_args_list))
+                transport.assert_not_called()

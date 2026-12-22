@@ -1,5 +1,6 @@
 """Nightly promotion on the existing controller host."""
 import queue
+import sqlite3
 from request_counts import request_scope
 from mvp_rate_limits import rate_limits
 import sys
@@ -45,7 +46,8 @@ def _deployed_main_guard(config, project):
         yield guarded_ready
 
 
-def run_promotions(stop, config, private_key, *, transport=request, quickfix_queue=None, selective_step=None):
+def run_promotions(stop, config, private_key, *, transport=request, quickfix_queue=None,
+                   selective_step=None, selective_retry_due=None):
     """Dispatch nightly and quickfix work through the same selected route."""
     projects = {}
     for project in config['projects']:
@@ -75,19 +77,31 @@ def run_promotions(stop, config, private_key, *, transport=request, quickfix_que
                         requested.add(repository_id)
                 except queue.Empty:
                     break
-        if nightly or requested:
+        due = set()
+        if callable(selective_retry_due):
+            for repository_id, (project, mode, _) in projects.items():
+                if mode == 'selective' and project.get('selective_sync_enabled') is True:
+                    try:
+                        if selective_retry_due(project):
+                            due.add(repository_id)
+                    except (OSError, ValueError, sqlite3.Error):
+                        print(f'FLOW attention: promotion-retry-read-failed repo={repository_id}',
+                              file=sys.stderr, flush=True)
+        if nightly or requested or due:
             for repository_id, (project, mode, token) in projects.items():
                 if stop.is_set():
                     break
                 if rate_limits.app_delay():
                     break  # keep queued quickfix requests, re-evaluate the nightly window
-                if not nightly and repository_id not in requested:
+                if not nightly and repository_id not in requested and repository_id not in due:
                     continue
                 with request_scope('promotion', repository_id):
                     try:
                         if mode == 'selective':
                             if token is None:
                                 result = 'selective-unavailable'
+                            elif repository_id in due:
+                                result = selective_step(transport, token(), project, retry_only=True)
                             elif project.get('deployment_guarded') is True:
                                 result = selective_step(transport, token(), project,
                                                         deployment_guard=lambda: _deployed_main_guard(config, project))
@@ -107,7 +121,8 @@ def run_promotions(stop, config, private_key, *, transport=request, quickfix_que
                 if previous.get(project['repository_id']) != result:
                     alert = result in ('failed', 'protection-required', 'blocked', 'deployment-blocked',
                                        'selective-unavailable', 'selective-ledger-migration-required',
-                                       'forward-sync-required', 'forward-sync-blocked', 'unknown', 'notice-pending')
+                                       'forward-sync-required', 'forward-sync-blocked', 'forward-sync-exhausted',
+                                       'unknown', 'notice-pending')
                     print(('FLOW attention: promotion-' if alert else 'FLOW promotion: ') + result
                           + ' repo=' + str(project['repository_id']),
                           file=sys.stderr if alert else sys.stdout, flush=True)
