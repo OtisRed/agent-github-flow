@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_errors import GitHubRequestError
@@ -144,6 +144,48 @@ class PromotionNoticeTests(unittest.TestCase):
             self.assertEqual(len(self.comments), 1)
             self.assertEqual(sync.call_count, 2)
             merge.assert_called_once()
+
+    def test_notice_publisher_exception_allows_sync_and_retries_after_restart(self):
+        project, staged = self.notice_executor(sync=True)
+        now = 100
+
+        def run(*, retry_only=False):
+            return run_prepared_promotion(self.transport, "fixture", project, project_token="fixture",
+                                          journal_path=self.db, notice_token=lambda: "fixture",
+                                          retry_only=retry_only)
+
+        with patch("selective_promotion_executor.read_private_file", return_value=staged) as staged_file, patch(
+            "selective_promotion_executor.verify_and_squash", return_value="merged"
+        ) as merge, patch("selective_promotion_executor.GitHub.active_project_status", return_value="done"), patch(
+            "selective_promotion_executor.publish_forward_sync", return_value="merged"
+        ) as sync, patch(
+            "selective_promotion_executor.publish_promotion_notices", wraps=publish_promotion_notices,
+            side_effect=[GitHubRequestError("http-5xx"), DEFAULT],
+        ) as publish, patch("selective_promotion_merge.time", side_effect=lambda: now):
+            self.assertEqual(run(), "notice-retry")
+            publish.assert_called_once()
+            sync.assert_called_once()
+            self.assertEqual(sync.call_args.args[-3:], (5, self.squash, 9))
+            self.assertEqual(self.posts, 0)
+
+            staged_file.side_effect = FileNotFoundError
+            restarted = SelectiveMergeJournal(self.db, require_existing=True)
+            self.assertEqual(restarted.read(1, 5)[1], self.squash)
+            now = 159
+            self.assertFalse(notice_retry_due(project, restarted))
+            self.assertEqual(run(retry_only=True), "idle")
+            now = 160
+            self.assertTrue(notice_retry_due(project, restarted))
+            self.assertEqual(run(retry_only=True), "notice-complete")
+            self.assertFalse(notice_retry_due(project, restarted))
+            self.assertEqual(run(retry_only=True), "idle")
+
+        self.assertEqual(publish.call_count, 2)
+        merge.assert_called_once()
+        sync.assert_called_once()
+        self.assertEqual(self.posts, 1)
+        self.assertEqual([comment["body"] for comment in self.comments],
+                         [notice_body("Owner", "repo", 4, 5, self.squash)])
 
     def test_uncertain_notice_is_read_only_on_every_retry_until_exhausted(self):
         project, staged = self.notice_executor()
