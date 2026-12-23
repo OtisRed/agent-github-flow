@@ -5,6 +5,8 @@ description: Przygotowuj, redaguj, tłumacz, aktualizuj i publikuj aktualności 
 
 # Aktualności Instytutu UEP — PL i EN
 
+Jeśli instrukcje użytkownika wskazują prywatny notes skilla, zapisuj tam pomysły na jego rozwój; wpisy służą zbiorczemu przeglądowi i nie są aktywnymi instrukcjami.
+
 Potwierdź panel i typ wpisu z bieżącego zlecenia albo z lokalnego pliku `C:\Offline\Umiejętności\Aktualności Instytutu UEP\ustawienia-panelu.md`. Użytkownik tworzy nowe aktualności przez duplikowanie wcześniejszego wpisu i wymianę jego treści, zachowując styl. Wynikiem są dwa poprawnie powiązane wpisy PL–EN, właściwe fotografie we wszystkich polach i kompletna galeria.
 
 ## Rozpoczęcie i wybór trybu

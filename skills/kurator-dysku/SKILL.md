@@ -5,6 +5,8 @@ description: "Porządkuj i migruj pliki na laptopie, w OneDrive, na NAS-ie i w f
 
 # Kurator dysku
 
+Jeśli instrukcje użytkownika wskazują prywatny notes skilla, zapisuj tam pomysły na jego rozwój; wpisy służą zbiorczemu przeglądowi i nie są aktywnymi instrukcjami.
+
 Porządkuj według tematu i przyszłego zastosowania pliku. Celem jest mniej zbędnych kopii i łatwe odnalezienie materiału. Nie przenoś bałaganu w całości do nowego archiwum.
 
 Przy wyborze miejsca na Windows sprawdź prywatną mapę `C:\Offline\Umiejętności\Kurator dysku\miejsca-i-wzory.md`, jeśli jest dostępna. Mapa jest wskazówką, nie dowodem aktualnego stanu ani zgodą na migrację. Sprawdź rzeczywiste nazwy i zawartość interesujących folderów. Dla materiałów roboczych bez wskazanego celu wybierz najbliższy istniejący Notes w znanym kontekście lub w jego folderach nadrzędnych; uwzględnij też nazwy numerowane. Bez określonego kontekstu użyj Pobranych. Gdy kontekst jest znany, ale nie ma właściwego Notes, dobierz miejsce na podstawie kontekstu. Wskazane miejsce oraz wymagania techniczne i prywatności mają pierwszeństwo.

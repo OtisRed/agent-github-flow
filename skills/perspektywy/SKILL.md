@@ -5,6 +5,8 @@ description: Dobieraj karty do konkretnego pytania o decyzję lub zmianę w opro
 
 # Perspektywy
 
+Jeśli instrukcje użytkownika wskazują prywatny notes skilla, zapisuj tam pomysły na jego rozwój; wpisy służą zbiorczemu przeglądowi i nie są aktywnymi instrukcjami.
+
 Stosuj zasady projektu. Gdy zwykłe sprawdzenie i Devil's Advocate (DA) rozstrzygają istotną niewiadomą, zakończ zwykłe review. Gdy pytanie pozostaje otwarte albo użytkownik prosi o perspektywę, nazwij decyzję, dostępne dowody i jedno pytanie.
 
 Otwórz kartę, która najlepiej pasuje do pytania.

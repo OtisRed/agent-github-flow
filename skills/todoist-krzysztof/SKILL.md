@@ -5,6 +5,8 @@ description: "Obsługa Todoista: bezpieczne dodawanie, przenoszenie, edycja, org
 
 # Todoist
 
+Jeśli instrukcje użytkownika wskazują prywatny notes skilla, zapisuj tam pomysły na jego rozwój; wpisy służą zbiorczemu przeglądowi i nie są aktywnymi instrukcjami.
+
 **Ostatnia aktualizacja:** 2026-09-18 CEST
 
 ## Ładowanie kontekstu

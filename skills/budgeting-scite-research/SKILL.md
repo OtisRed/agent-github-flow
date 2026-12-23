@@ -5,6 +5,8 @@ description: Use when scientific literature work involves Scite, Consensus, pape
 
 # Scientific Evidence Research
 
+Jeśli instrukcje użytkownika wskazują prywatny notes skilla, zapisuj tam pomysły na jego rozwój; wpisy służą zbiorczemu przeglądowi i nie są aktywnymi instrukcjami.
+
 Use Scite and Consensus as limited evidence services, not default research decoration. Plan locally, call the smallest sufficient tool set, verify only papers that can materially affect the answer, and stop when more requests are unlikely to change the conclusion.
 
 **A quota is a ceiling, never a target.** Count every invocation, including failed, invalid, retried, parallel, and subagent calls. One agent owns the scientific-tool ledger and all calls.
