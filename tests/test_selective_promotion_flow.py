@@ -1,12 +1,17 @@
+import io
 import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import test_selective_promotion_candidate as candidate_fixture
 import test_selective_promotion_ci as ci_fixture
+from mvp_github import API
 from selective_promotion_candidate import _git, build_candidate
+from selective_promotion_executor import run_prepared_promotion
 from selective_promotion_flow import prepare_forward_sync, verify_and_squash
 from selective_promotion_merge import SelectiveMergeJournal
 from selective_promotion_github import observe_candidate
@@ -110,6 +115,50 @@ class SelectiveFlowTests(unittest.TestCase):
         self.assertEqual(self.run_step(read_ci=read), "waiting-or-stale")
         self.assertEqual(self.writes, 0)
         self.assertIsNone(self.journal.read(1, 2))
+
+    def test_required_ci_log_download_failure_blocks_squash_and_releases_reservation(self):
+        owner, repository = self.repository.split("/")
+        project = {"repository_id": 1, "selective_request_path": "fixture",
+                   "owner": owner, "repository": repository, "project_owner": owner, "project_number": 1}
+        staged = {"manifest": self.manifest, "pr": 2, "policy": self.policy, "run_id": 5, "job_id": 6}
+        self.ci["pulls/2"].update(draft=False, node_id="fixture-pr")
+        log_path = f"repos/{self.repository}/actions/jobs/6/logs"
+        log = io.BytesIO(self.read_ci(log_path).encode())
+        log.status = 200
+        log_url = f"{API}/{log_path}"
+
+        def open_log(request, *, timeout):
+            self.assertEqual((request.full_url, request.get_method()), (log_url, "GET"))
+            reservation = self.journal.read(1, 2)
+            if not log.closed:
+                self.assertIsNone(reservation)
+                return log
+            self.assertIsNotNone(reservation)
+            self.assertIsNone(reservation[1])
+            raise HTTPError(log_url, 503, "Service Unavailable", {}, io.BytesIO())
+
+        def read_only_transport(path, token):
+            self.assertEqual(token, "fixture")
+            return self.read_ci(path.removeprefix("/")), None
+
+        transport = Mock(side_effect=read_only_transport)
+        opener = Mock(side_effect=open_log)
+        with (
+            patch("selective_promotion_executor.read_private_file", return_value=json.dumps(staged).encode()),
+            patch("selective_promotion_executor.observe_candidate", return_value=self.observe(1, 2)),
+            patch("selective_promotion_executor.build_opener", return_value=Mock(open=opener)),
+            patch("selective_promotion_executor.request_github_squash") as squash,
+        ):
+            result = run_prepared_promotion(transport, "fixture", project,
+                                            project_token="fixture", journal_path=self.journal_path)
+
+        self.assertEqual(result, "failed")
+        self.assertEqual(opener.call_count, 2)
+        squash.assert_not_called()
+        for request in transport.call_args_list:
+            self.assertFalse(request.kwargs)
+        self.assertIsNone(self.journal.read(1, 2))
+        self.assertEqual(_git(self.repo, "rev-parse", "origin/main"), self.main)
 
     def test_sync_does_not_apply_additional_content_or_advance_changed_refs(self):
         self.assertEqual(self.run_step(), "merged")
