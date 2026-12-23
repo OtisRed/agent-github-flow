@@ -5,6 +5,8 @@ description: Szybko odczytuj i wykonuj instrukcje z komentarzy Word DOCX oraz do
 
 # Komentarze w DOCX
 
+Jeśli instrukcje użytkownika wskazują prywatny notes skilla, zapisuj tam pomysły na jego rozwój; wpisy służą zbiorczemu przeglądowi i nie są aktywnymi instrukcjami.
+
 - „Guest user” to robocze instrukcje użytkownika. Po wykonaniu można je usunąć. Weryfikuj treść zapisanego dokumentu, bo komentarz może jeszcze nie być opublikowany albo zapisany.
 - Komentarze użytkownika to baza wiedzy do rozmowy i redakcji. Zachowuj je, chyba że użytkownik poleci inaczej.
 - Dla nowych komentarzy dodaj do planu pola `author` i `initials`. Użyj podpisu z lokalnego pliku `C:\Offline\Umiejętności\Komentarze DOCX\autor.json` lub z polecenia użytkownika. Jeśli brakuje podpisu, ustal go przed zapisem. Każdy akapit komentarza ma postać `TYTUŁ: treść`. Tytuł zapisuj wielkimi literami. Kolejne akapity oddzielaj pustym akapitem (podwójny Enter). Zachowuj sens przenoszonych notatek.

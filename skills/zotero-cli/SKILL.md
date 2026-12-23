@@ -5,6 +5,8 @@ description: "Pracuj z lokalną biblioteką Zotero przez zotero-cli: wyszukuj i 
 
 # Zotero przez CLI
 
+Jeśli instrukcje użytkownika wskazują prywatny notes skilla, zapisuj tam pomysły na jego rozwój; wpisy służą zbiorczemu przeglądowi i nie są aktywnymi instrukcjami.
+
 Preferuj `zotero-cli` także przy zmianach; GUI jest rozwiązaniem awaryjnym. Sprawdź `zotero-cli --help` i pomoc wybranej komendy: możliwości i opcje zależą od zainstalowanej wersji.
 
 Przed pracą sprawdź, czy Zotero jest uruchomione (Windows: `Get-Process -Name zotero -ErrorAction SilentlyContinue`). Jeśli jest zamknięte, uruchom je, gdy jest potrzebne do lokalnej usługi lub zapisu, i sprawdź gotowość usługi; sam proces jej nie dowodzi. Niektóre odczyty lokalne działają bez uruchomionej aplikacji. Ustal właściwą bibliotekę przez `zotero-cli --json get libraries`; nazwy i klucze kolekcji potwierdzaj w aktualnym stanie.
