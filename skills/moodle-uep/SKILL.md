@@ -5,6 +5,8 @@ description: "Przygotowuj i aktualizuj kursy Moodle UEP: strukturę, treści, ma
 
 # Moodle UEP
 
+Jeśli instrukcje użytkownika wskazują prywatny notes skilla, zapisuj tam pomysły na jego rozwój; wpisy służą zbiorczemu przeglądowi i nie są aktywnymi instrukcjami.
+
 Buduj zrozumiały dla studentów kurs zgodnie z bieżącymi decyzjami prowadzącego. Daty, punktacja i wymagania należą do konkretnego kursu, nie do stałych reguł skilla.
 
 ## Tok pracy
