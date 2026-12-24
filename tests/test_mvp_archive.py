@@ -6,8 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mvp_archive import ARCHIVE_MUTATION, archive_candidates, archive_one
-from mvp_archive import ArchiveProgress
+from agf.archive.policy import ARCHIVE_MUTATION, archive_candidates, archive_one
+from agf.archive.policy import ArchiveProgress
 from mvp_errors import GitHubRequestError
 from agf.issues.decision import STATUSES
 from mvp_github import GitHub, PROJECT_QUERY, UNARCHIVE_MUTATION
@@ -106,7 +106,7 @@ class ArchiveTests(unittest.TestCase):
     def test_pause_only_before_write(self):
         progress = ArchiveProgress()
         error = GitHubRequestError("http-403", retry_seconds=30)
-        with patch("mvp_archive.rate_limits.issue_reads_paused", return_value=True):
+        with patch("agf.archive.policy.rate_limits.issue_reads_paused", return_value=True):
             with patch.object(self.github, "transport", side_effect=error), self.assertRaises(GitHubRequestError):
                 archive_one(self.github, self.candidate, NOW, progress=progress)
             self.assertEqual(progress.failure(error)[0], "deferred")

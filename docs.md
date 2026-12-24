@@ -1,5 +1,7 @@
 # Mapa dokumentacji
 
+- [Mapa src i testów AGF](docs/source-map.md) — odpowiedzialność pakietów, polecenia i scenariusze uruchamiane przez CI.
+
 - [Historyczna promocja przed rejestrem wdrożeń](docs/deployment-historical.md) — jawne, wąskie rozliczenie rzeczywistej historii bez odtwarzania potwierdzenia.
 
 - [Retencja wydań aplikacji](docs/release-retention.md) — wspólna reguła i uruchamianie po potwierdzonym wdrożeniu.
