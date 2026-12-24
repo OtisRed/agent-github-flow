@@ -3,7 +3,7 @@ import re
 from urllib.parse import urlencode
 
 from agf.promotion.prefix_plan import SHA, closed_prefix, issue_reference
-from deployment_source import approved_scope, pull_request_merge_oid
+from agf.deployment.source import approved_scope, pull_request_merge_oid
 
 
 MAX_COMMITS = 500

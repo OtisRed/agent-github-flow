@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-import agf_pilot_executor as pilot
+import agf.deployment.release_runtime as pilot
 
 
 BASELINE = 'a' * 40

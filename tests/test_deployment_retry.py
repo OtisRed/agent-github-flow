@@ -6,10 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from deployment_executor import ProjectExecutor
-from deployment_retry import requeue_unstarted
-from deployment_state import DeploymentState
-from deployment_worker import reconcile_deployment, run_deployment_once
+from agf.deployment.client import ProjectExecutor
+from agf.deployment.retry import requeue_unstarted
+from agf.deployment.state import DeploymentState
+from agf.deployment.worker import reconcile_deployment, run_deployment_once
 
 
 class DeploymentRetryTests(unittest.TestCase):

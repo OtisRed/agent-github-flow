@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 if os.name == 'posix':
-    import ondemand_executor as worker
+    import agf.deployment.project_executor as worker
 
 
 @unittest.skipUnless(os.name == 'posix' and getattr(os, 'geteuid', lambda: -1)() == 0, 'requires isolated Linux root')
@@ -75,7 +75,7 @@ print(json.dumps(out))
 
     def test_two_connections_start_and_exit_as_independent_processes(self):
         pids = []
-        code = ('import sys;from ondemand_executor import serve;'
+        code = ('import sys;from agf.deployment.project_executor import serve;'
                 'serve(sys.stdin.buffer,sys.stdout.buffer,registry_path=sys.argv[1],lock_path=sys.argv[2])')
         for action in ('deploy', 'status'):
             client, inherited = socket.socketpair()

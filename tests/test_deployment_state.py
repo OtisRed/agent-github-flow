@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from deployment_state import DeploymentState
+from agf.deployment.state import DeploymentState
 
 
 class DeploymentStateTests(unittest.TestCase):

@@ -8,10 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from deployment_state import DeploymentState
-from deployment_source import approved_scope
-from deployment_schedule import run_deployments
-from deployment_executor import ProjectExecutor
+from agf.deployment.state import DeploymentState
+from agf.deployment.source import approved_scope
+from agf.deployment.schedule import run_deployments
+from agf.deployment.client import ProjectExecutor
 from agf.promotion.prefix_runner import promotion_step
 
 
@@ -76,7 +76,7 @@ class FullFlowTests(unittest.TestCase):
             done = False
             def is_set(self): return self.done
             def wait(self, _): self.done = True
-        with patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'), contextlib.redirect_stdout(io.StringIO()):
+        with patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'), contextlib.redirect_stdout(io.StringIO()):
             run_deployments(Stop(), config, b'fixture', transport=github, executor_factory=lambda _: executor)
             run_deployments(Stop(), config, b'fixture', transport=github, executor_factory=lambda _: executor)
         import json

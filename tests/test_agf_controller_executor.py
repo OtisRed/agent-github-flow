@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-import agf_controller_executor as executor
-import agf_pilot_executor as pilot
+import agf.deployment.controller_executor as executor
+import agf.deployment.release_runtime as pilot
 
 original_ready = pilot.ready
 
@@ -32,6 +32,21 @@ def archive(name='src/mvp_service.py', kind=tarfile.REGTYPE):
         entry.linkname = '/etc/passwd' if kind == tarfile.SYMTYPE else ''
         tar.addfile(entry, io.BytesIO(payload))
     return out.getvalue()
+
+
+class ExecutorLayoutTests(unittest.TestCase):
+    def test_helpers_resolve_to_the_installed_release_entry_points(self):
+        src = Path(__file__).resolve().parents[1] / 'src'
+        with patch.object(pilot, '_trusted_path') as trusted, patch.object(pilot, 'command') as command:
+            for name in ('deployment_archive.py', 'deployment_attestation.py'):
+                with self.subTest(helper=name):
+                    script = src / name
+                    self.assertTrue(script.is_file())
+                    executor.helper(name, b'fixture', timeout=1)
+                    trusted.assert_called_with(str(script))
+                    command.assert_called_with('runuser', '-u', 'agent-flow', '--', '/usr/bin/python3',
+                                               '-B', str(script), str(pilot.CONFIG),
+                                               input_data=b'fixture', timeout=1)
 
 
 class ControllerExecutorTests(unittest.TestCase):

@@ -5,7 +5,7 @@ import re
 import subprocess
 from urllib.parse import urlencode
 
-from deployment_source import pull_request_merge_oid
+from agf.deployment.source import pull_request_merge_oid
 from agf.issues.decision import _date, _id
 from agf.promotion.prefix_plan import REFS, SHA, issue_reference
 from agf.promotion.merge import _validated_manifest

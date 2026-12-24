@@ -15,4 +15,4 @@ konfiguracji projektu.
 Dotychczasowe polecenia z [procedury operatora](controller-deployment-profile.md#prepared-selective-promotion)
 działają przez cienkie pliki wejściowe w `src/`. W nich znajduje się wyłącznie
 wywołanie odpowiedniego modułu pakietu. Wdrożenie działającej wersji ma własny
-[scheduler](../src/deployment_schedule.py).
+[scheduler](../src/agf/deployment/schedule.py).

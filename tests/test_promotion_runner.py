@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from agf.promotion.prefix_runner import promotion_step, protection_ready
-from deployment_state import DeploymentState
-from deployment_source import promoted_scope
+from agf.deployment.state import DeploymentState
+from agf.deployment.source import promoted_scope
 
 
 class RunnerTests(unittest.TestCase):

@@ -33,6 +33,7 @@
 
 - [Odzyskanie dostępu kontrolera](docs/credential-recovery.md) — poświadczenia App i Projectów, wymiana oraz ograniczenia odtwarzania.
 - [Alerty operacyjne](docs/runtime-alerts.md) — lokalny protokół, konfiguracja i odzyskanie po utracie odpowiedzi.
+- [Pakiet wdrożeń](src/agf/deployment/) — harmonogram, rejestr, paczki, wykonawcy i powrót.
 - [Wersjonowany wykonawca wdrożeń AGF](docs/controller-deployment-executor.md) — przygotowanie paczki i odzyskiwanie.
 - [Lokalny SonarQube](skills/github-flow/references/sonarqube.md) — setup i analiza na żądanie.
 - [Serena w Codexie na Windows](docs/serena.md) — wspólna instalacja i potwierdzanie projektu.
