@@ -1,7 +1,7 @@
 """Recover or create a managed Dependabot issue, without writing Project status."""
 
-from dependabot_plan import find_managed, inspect_pr, issue_body
-from pr_admission import REF
+from agf.dependabot.plan import find_managed, inspect_pr, issue_body
+from agf.admission.policy import REF
 
 
 def intake_step(gateway, journal, repository, repository_id, pr_number):

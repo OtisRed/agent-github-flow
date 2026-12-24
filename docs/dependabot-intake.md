@@ -1,5 +1,7 @@
 # Przyjmowanie zmian Dependabota
 
+Kod rozpoznawania PR, dziennik i operacje intake są w pakiecie [agf.dependabot](../src/agf/dependabot/).
+
 Opcjonalny `dependabot_enabled: true` w konfiguracji projektu włącza wspólną
 obsługę PR autentycznego Dependabota w istniejącym procesie kontrolera. Wymaga
 włączonego centralnego właściciela statusów i admission; domyślnie jest wyłączony.

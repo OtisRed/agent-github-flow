@@ -2,7 +2,7 @@
 from urllib.parse import urlencode
 
 from agf.promotion.prefix_plan import SHA
-from pr_admission_checks import tests_state
+from agf.admission.checks import tests_state
 from agf.promotion.receipt import read_confirmed_result
 
 MAX_PAGES = 10

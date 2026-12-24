@@ -30,7 +30,7 @@ class RegisterProjectTests(unittest.TestCase):
         self.validator = importlib.util.module_from_spec(validator_spec)
         validator_spec.loader.exec_module(self.validator)
         from mvp_service import validate_config
-        from pr_admission_github import AdmissionReader
+        from agf.admission.github import AdmissionReader
         def local_validate(config, entry=None):
             validate_config(config)
             if entry is not None and entry['admission_enabled']:
@@ -473,6 +473,18 @@ class RegisterProjectTests(unittest.TestCase):
         script.touch()
         (self.root / 'src').mkdir()
         self.assertEqual(validator.controller_source(script), self.root / 'current/src')
+
+
+    def test_installed_validator_can_import_admission_reader_from_new_release(self):
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from pr_admission_github import AdmissionReader; "
+            "from agf.admission.github import AdmissionReader as PackagedReader; "
+            "assert AdmissionReader is PackagedReader"
+        )
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', code, str(ROOT / 'src')],
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
     def test_registers_explicitly_prepared_flow_and_preserves_one_boundary(self):

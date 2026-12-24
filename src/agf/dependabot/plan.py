@@ -1,7 +1,7 @@
 """Identify supported Dependabot PRs and their existing managed issues."""
 
 import re
-from pr_admission import REF
+from agf.admission.policy import REF
 
 BOT_ID = 49699333
 

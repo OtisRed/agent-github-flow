@@ -6,7 +6,7 @@ the reported test evidence comes from the configured trusted CI. No mutation
 occurs on an exception, incomplete snapshot, or unconfirmed protection.
 """
 
-from pr_admission import SHA, evaluate
+from agf.admission.policy import SHA, evaluate
 
 
 def _decision(snapshot, trusted_authors):

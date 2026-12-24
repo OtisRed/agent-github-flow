@@ -8,8 +8,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_credentials import AppToken, read_private_file
 from mvp_service import _load
-from pr_admission import evaluate
-from pr_admission_github import AdmissionReader
+from agf.admission.policy import evaluate
+from agf.admission.github import AdmissionReader
 
 
 def main():

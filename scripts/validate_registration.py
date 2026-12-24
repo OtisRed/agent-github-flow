@@ -71,7 +71,7 @@ def main():
         raise ValueError('invalid')
     sys.path.insert(0, str(controller_source(__file__)))
     from mvp_service import validate_config
-    from pr_admission_github import AdmissionReader
+    from agf.admission.github import AdmissionReader
     validate_config(payload['config'])
     entry = payload['entry']
     if entry is not None and entry['admission_enabled']:

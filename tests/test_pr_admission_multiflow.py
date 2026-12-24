@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_pr_admission_github as baseline
-from pr_admission_github import normalize_retry_targets
+from agf.admission.github import normalize_retry_targets
 
 
 class MultiWorkflowRetryTests(unittest.TestCase):
@@ -288,7 +288,7 @@ class MultiWorkflowRetryTests(unittest.TestCase):
                     normalize_retry_targets(invalid, required)
 
     def test_service_passes_mapping_to_reader(self):
-        from pr_admission_service import build_readers
+        from agf.admission.service import build_readers
         mapping = [{'workflow': 'ci.yml', 'event': 'pull_request', 'job': 'verify'},
                    {'workflow': 'preflight.yml', 'event': 'pull_request_target', 'job': 'preflight'}]
         config = {'app_id': 10, 'installation_id': 11, 'state_path': 'synthetic/state.sqlite',
@@ -297,7 +297,7 @@ class MultiWorkflowRetryTests(unittest.TestCase):
                                 'admission_tests': [{'context': 'verify', 'app_id': 15368},
                                                     {'context': 'preflight', 'app_id': 15368}],
                                 'admission_retry_targets': mapping}]}
-        with patch('pr_admission_service.AppToken', return_value=lambda: 'synthetic'):
+        with patch('agf.admission.service.AppToken', return_value=lambda: 'synthetic'):
             readers = build_readers(config, b'synthetic')
         self.assertEqual(readers[0][0].retry_targets, self.reader.retry_targets)
         self.assertEqual(readers[0][1], frozenset({7}))
