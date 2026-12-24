@@ -47,8 +47,11 @@ uruchamianego przez testy. Sonar klasyfikuje plik tych testów jako testy.
 Przed porównywaniem raportów sprawdź ten sam zakres i sposób pomiaru.
 W wyniku zapisz liczbę pokrytych i wszystkich linii oraz gałęzi Pythona. Przerywa przed skanem,
 jeśli testy się nie powiodą albo raportu brakuje. Raporty są usuwane po
-zakończeniu. Pomiar lokalny korzysta z testów jednostkowych i pomija próby
-wymagające uprawnień root lub dodatkowego checkoutu integracyjnego.
+zakończeniu. Użyj lokalnej dystrybucji WSL przeznaczonej do testów. Skrypt
+uruchamia w osobnym procesie root wyłącznie syntetyczny test wykonawcy
+(`test_ondemand_executor.py`) i łączy jego pokrycie z pomiarem pozostałych
+testów. Standardowe zestawy działają z uprawnieniami użytkownika WSL.
+Próby wymagające dodatkowego checkoutu integracyjnego są pomijane.
 
 Standardowe `./scripts/sonar.ps1` nadal służy do szybkiej analizy statycznej.
 Aby odświeżyć w tym samym projekcie również pokrycie, użyj polecenia z tej
