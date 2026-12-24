@@ -1,7 +1,7 @@
 """Loopback-only HTTP adapter for MVP intake; TLS belongs to the reverse proxy."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from mvp_intake import receive
+from agf.controller.intake import receive
 from webhook_ingress import MAX_BODY
 
 PATH = "/agent-github-flow/webhook"

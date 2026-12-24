@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from agf.admission.policy import SHA
-from mvp_store import _positive
+from agf.controller.store import _positive
 
 
 class CiRetryJournal:

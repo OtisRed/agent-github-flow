@@ -9,8 +9,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mvp_http import PATH, make_server
-from mvp_store import Store
+from agf.controller.http import PATH, make_server
+from agf.controller.store import Store
 from webhook_ingress import validate_registry
 
 

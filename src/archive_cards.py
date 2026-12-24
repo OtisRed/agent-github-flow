@@ -9,8 +9,8 @@ from mvp_archive import archive_candidates, archive_one
 from mvp_credentials import AppToken, read_private_file
 from mvp_errors import GitHubRequestError
 from mvp_github import GitHub
-from mvp_service import _load, _lock
-from mvp_store import Store
+from agf.controller.service import _load, _lock
+from agf.controller.store import Store
 
 
 def main():

@@ -25,7 +25,7 @@ def requeue_unstarted(store, repository_id, attempt_id, verify, execute):
 
 
 def main():
-    from mvp_service import validate_config
+    from agf.controller.service import validate_config
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('config')

@@ -306,7 +306,7 @@ class MultiWorkflowRetryTests(unittest.TestCase):
         from unittest.mock import patch as mock_patch
         modules = {'fcntl': types.ModuleType('fcntl')} if os.name == 'nt' else {}
         with mock_patch.dict(sys.modules, modules):
-            from mvp_service import validate_config
+            from agf.controller.service import validate_config
             root = os.path.abspath('synthetic')
             project = {'repository_id': 20, 'owner': 'owner', 'repository': 'repo',
                        'project_owner': 'owner', 'project_number': 1,

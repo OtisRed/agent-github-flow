@@ -19,8 +19,8 @@ class ScanProgressTests(unittest.TestCase):
     def test_existing_and_new_work_progress_during_collection_and_after_restart(self):
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
-        from mvp_service import initialize
-        from mvp_store import Store
+        from agf.controller.service import initialize
+        from agf.controller.store import Store
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -50,7 +50,7 @@ class ScanProgressTests(unittest.TestCase):
 import sys,time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import mvp_service
+import agf.controller.service as mvp_service
 started, release, processed = map(Path, sys.argv[2:5])
 def scan(*args, proofs=None):
     started.touch()

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mvp_store import Store
+from agf.controller.store import Store
 from agf.promotion.merge import SelectiveMergeJournal
 from agf.promotion.receipt import read_receipt
 
