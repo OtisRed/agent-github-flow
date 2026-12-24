@@ -6,7 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_store import Store, comment_digest
-from mvp_worker import process_one
+from agf.issues.worker import process_one
 from mvp_errors import GitHubRequestError
 from unittest.mock import patch
 
@@ -171,7 +171,7 @@ class WorkerTests(unittest.TestCase):
 
     def test_pr_handoff_failure_is_distinct_without_leaking_exception(self):
         self.store.enqueue(20, 7)
-        with patch('pr_flow_runner.process_pr_handoff', side_effect=RuntimeError('secret content')):
+        with patch('agf.issues.pr_handoff.process_pr_handoff', side_effect=RuntimeError('secret content')):
             result = process_one(self.store, self.github, enrolled_at=BOUNDARY, trusted_authors=AUTHORS,
                                  pr_flow={'enrolled_at': BOUNDARY, 'app_author_id': 10})
         self.assertEqual(result, {'kind': 'read-failed', 'stage': 'pr-handoff', 'cause': 'other'})
@@ -213,6 +213,38 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.github.writes, ["agent-ready"])
         self.assertEqual(self.store.get(20, 7)["comment_id"], 77)
         self.assertIsNone(self.store.next_pending())
+
+    def test_flow_handoff_projects_close_and_reopen_on_same_card(self):
+        old = self.handoff()
+        self.github.snapshot.update(comments=[old], item_id="same-card", project_id="project")
+        self.store.enqueue(20, 7)
+        self.assertEqual(self.run_worker()["kind"], "completed")
+        self.assertEqual(self.github.writes, ["agent-ready"])
+
+        self.github.snapshot["state"] = "CLOSED"
+        self.store.enqueue(20, 7)
+        self.assertEqual(self.run_worker()["kind"], "completed")
+        self.assertEqual(self.github.writes, ["agent-ready", "done"])
+
+        self.github.snapshot.update(state="OPEN", archived_card=True,
+                                    latest_reopen={"id": 90, "created_at": "2026-11-03T00:00:00Z"})
+        self.store.enqueue(20, 7)
+        with patch.object(self.github, "unarchive", wraps=self.github.unarchive) as restore:
+            self.assertEqual(self.run_worker()["kind"], "rescan")
+            self.assertEqual(self.run_worker()["kind"], "completed")
+            self.assertEqual(self.run_worker()["kind"], "completed")
+        restore.assert_called_once_with(20, 7)
+        self.assertEqual(self.github.snapshot["item_id"], "same-card")
+        self.assertEqual(self.github.writes, ["agent-ready", "done", "needs-design"])
+        self.assertEqual(self.store.get(20, 7)["reopen_id"], 90)
+
+        fresh = self.handoff(91, when="2026-11-04T00:00:00Z")
+        fresh["body"] = FLOW.replace("agent-ready", "review")
+        self.github.snapshot["comments"].append(fresh)
+        self.store.enqueue(20, 7)
+        self.assertEqual(self.run_worker()["kind"], "completed")
+        self.assertEqual(self.github.writes, ["agent-ready", "done", "needs-design", "review"])
+        self.assertEqual(self.store.get(20, 7)["comment_id"], 91)
 
     def test_lost_response_preserves_intent_and_recovers_from_observation(self):
         self.github.snapshot["comments"] = [self.handoff()]

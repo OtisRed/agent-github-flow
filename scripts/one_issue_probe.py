@@ -8,11 +8,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_credentials import AppToken, read_private_file
-from mvp_decision import _date
+from agf.issues.decision import _date
 from mvp_github import GitHub
 from mvp_service import _load
 from mvp_store import Store
-from mvp_worker import process_one
+from agf.issues.worker import process_one
 
 
 def main():

@@ -6,7 +6,7 @@ import sqlite3
 from archive_cleanup import read_cleanup
 from deployment_source import pull_request_merge_oid
 from mvp_credentials import AppToken, read_private_file
-from mvp_decision import _date, _id
+from agf.issues.decision import _date, _id
 from mvp_errors import GitHubRequestError
 from agf.github.transport import request
 from mvp_github import GitHub
