@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from mvp_credentials import AppToken
-from mvp_github import request
+from agf.github.transport import request
 from pr_admission_github import AdmissionReader
 from pr_admission_journal import CiRetryJournal, MergeJournal
 from pr_admission_runner import admission_step

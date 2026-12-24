@@ -7,7 +7,7 @@ import stat
 import time
 from datetime import datetime
 
-from mvp_github import request
+from agf.github.transport import request
 from mvp_rate_limits import Credential
 
 

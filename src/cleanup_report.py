@@ -9,7 +9,8 @@ import sqlite3
 
 from mvp_archive import done_inventory
 from mvp_credentials import AppToken, read_private_file
-from mvp_github import GitHub, request
+from agf.github.transport import request
+from mvp_github import GitHub
 from runtime_alerts import find_issue, report_alert
 from archive_cleanup import read_cleanup
 from mvp_decision import _date

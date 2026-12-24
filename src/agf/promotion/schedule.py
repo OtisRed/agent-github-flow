@@ -9,7 +9,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from mvp_credentials import AppToken
-from mvp_github import request
+from agf.github.transport import request
 from agf.promotion.prefix_runner import promotion_step
 from deployment_state import DeploymentState
 from deployment_schedule import trusted_executor

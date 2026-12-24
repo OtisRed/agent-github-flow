@@ -13,7 +13,8 @@ from deployment_source import pull_request_merge_oid
 from mvp_credentials import read_private_file
 from mvp_decision import _id
 from mvp_errors import GitHubRequestError
-from mvp_github import API, MAX_RESPONSE, GitHub, _NoRedirect
+from agf.github.transport import API, MAX_RESPONSE, _NoRedirect
+from mvp_github import GitHub
 from agf.promotion.flow import verify_and_squash
 from agf.promotion.github import observe_candidate
 from agf.promotion.forward_sync import publish_forward_sync
