@@ -10,14 +10,13 @@ import stat
 import sys
 import threading
 import time
-from collections import deque
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from mvp_credentials import AppToken, load_app_private_key, read_private_file
 from agf.archive.promotion_evidence import archive_evidence, historical_merges
-from agf.archive.policy import ArchiveProgress, archive_candidates, archive_one
+from agf.archive.nightly import NightlyArchive
 from agf.issues.decision import _date
 from mvp_rate_limits import Credential, rate_limits
 from mvp_errors import report_read_failure
@@ -333,10 +332,11 @@ def run(config):
         scan_epoch = 0
         scan_results = None
         scan_results_epoch = None
-        archive_pending = set()
-        archive_backlog = deque()
-        archive_in_progress = False
-        archive_failed = False
+        nightly_archive = NightlyArchive(
+            {repository_id: client[0] for repository_id, client in clients.items()}, archive_gates,
+            now=lambda: datetime.now(zone), lock=lambda: _lock(str(state) + ".archive.lock"),
+            enqueue=store.enqueue_now, wait=stop.wait,
+        )
         backup_pending = True
         next_scan = time.monotonic()
         while not stop.is_set():
@@ -363,9 +363,7 @@ def run(config):
                 next_scan = monotonic_now
                 last_night = now.date()
                 if config.get("archive_enabled") is True:
-                    archive_pending.update(clients)
-                    archive_in_progress = bool(archive_pending) or bool(archive_backlog)
-                    archive_failed = False
+                    nightly_archive.schedule()
             if maintenance.backup:
                 try:
                     store.backup()
@@ -427,63 +425,9 @@ def run(config):
             if scan_in_progress and not pending_scans and not scan_backlog and scan_results is None:
                 print("FLOW scan: " + scan_reason + " candidates queued", flush=True)
                 scan_in_progress = False
-            if work == "archive":
-                # Project cards are archived only after reconciliation and
-                # only when there is no ready issue work. One card per turn.
-                if archive_pending and not archive_backlog:
-                    repository_id = min(archive_pending)
-                    client = clients[repository_id][0]
-                    progress = ArchiveProgress()
-                    progress.stage = "plan"
-                    try:
-                        with request_scope('archive', repository_id):
-                            archive_backlog.extend((repository_id, candidate) for candidate in
-                                                   archive_candidates(client, datetime.now(zone)))
-                        archive_pending.remove(repository_id)
-                    except Exception as exc:
-                        kind, message = progress.failure(exc)
-                        if kind == "deferred":
-                            print("FLOW archive: " + message, flush=True)
-                            continue
-                        print("FLOW attention: " + message, file=sys.stderr, flush=True)
-                        archive_failed = True
-                        archive_pending.remove(repository_id)  # retry on the next night
-                if archive_backlog:
-                    repository_id, candidate = archive_backlog.popleft()
-                    progress = ArchiveProgress()
-                    try:
-                        try:
-                            lock = _lock(str(state) + ".archive.lock")
-                        except BlockingIOError:
-                            archive_backlog.appendleft((repository_id, candidate))
-                            stop.wait(1)
-                            continue
-                        try:
-                            with request_scope('archive', repository_id):
-                                outcome = archive_one(clients[repository_id][0], candidate, datetime.now(zone),
-                                                      evidence=archive_gates.get(repository_id), progress=progress)
-                        finally:
-                            os.close(lock)
-                        if outcome == "changed":
-                            store.enqueue_now(repository_id, candidate[0])
-                        elif outcome == "evidence-unavailable":
-                            if rate_limits.issue_reads_paused():
-                                archive_backlog.appendleft((repository_id, candidate))
-                                print("FLOW archive: archive-deferred stage=evidence", flush=True)
-                                continue
-                            print("FLOW attention: archive-evidence-unavailable", file=sys.stderr, flush=True)
-                            archive_failed = True
-                    except Exception as exc:
-                        kind, message = progress.failure(exc)
-                        if kind == "deferred":
-                            archive_backlog.appendleft((repository_id, candidate))
-                            print("FLOW archive: " + message, flush=True)
-                            continue
-                        print("FLOW attention: " + message, file=sys.stderr, flush=True)
-                        archive_failed = True
-                if archive_in_progress and not archive_pending and not archive_backlog:
-                    print("FLOW archive: nightly " + ("failed" if archive_failed else "complete"), flush=True)
-                    archive_in_progress = False
+            # Archive follows reconciliation and runs only without ready issue work.
+            if work == "archive" and nightly_archive.step():
+                continue
             if row is None:
                 stop.wait(1)
                 continue
