@@ -52,7 +52,7 @@ from pathlib import Path
 root=Path(sys.argv[1])
 sys.path.insert(0,str(root / 'src'))
 from mvp_store import Store
-from mvp_worker import process_one
+from agf.issues.worker import process_one
 
 source=(root / 'scripts' / 'backup-state-to-windows.ps1').read_text(encoding='utf-8')
 match=re.search(r"'queue': db\.execute\('([^']+)'\)\.fetchone\(\)\[0\]",source)
