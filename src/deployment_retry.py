@@ -5,6 +5,7 @@ import json
 from deployment_attestation import attest
 from deployment_schedule import trusted_executor
 from deployment_state import DeploymentState, IDENT
+from deployment_source import deployment_token_purpose
 from deployment_worker import validate_unstarted_proof
 from mvp_credentials import AppToken, read_private_file
 
@@ -41,7 +42,7 @@ def main():
         store = DeploymentState(config['deployment_state_path'])
         execute = trusted_executor(projects[0]['deployment_executor'])
         token = AppToken(config['app_id'], config['installation_id'], args.repository_id,
-                         read_private_file(config['app_key_path']), purpose='deployment')
+                         read_private_file(config['app_key_path']), purpose=deployment_token_purpose(projects[0]))
     except Exception:
         parser.exit(1, 'Unable to load the trusted deployment configuration.\n')
     try:
