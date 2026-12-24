@@ -99,7 +99,8 @@ klientem wdrożenia.
   powrotnym i brakiem operacji w toku. Ich niepełność ma zatrzymać próbę.
 - `operator-retry-deploy` dostaje dokładne żądanie i ten sam obiekt
   `proof`. Przed pierwszym skutkiem ubocznym adapter musi pod blokadą
-  wdrożenia ponownie porównać dowód oraz sprawdzić pełne warunki runtime.
+  wdrożenia ponownie atestować aktualne SHA, CI i zakres, porównać dowód
+  oraz sprawdzić warunki runtime i tożsamość wersji powrotu.
   Ścieżka dotyczy tylko odwracalnego podmienienia kodu. Wynik i późniejszy
   odczyt statusu mają używać dotychczasowego protokołu potwierdzeń, wiążącego
   wynik z dokładnym żądaniem i faktycznie zaobserwowanym SHA.

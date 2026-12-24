@@ -57,6 +57,26 @@ class OperatorRetryTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT previous_status,status,approval FROM deployment_operator_retry').fetchone(),
                              ('unknown', 'used', self.approval))
 
+    def test_proven_requeue_expires_an_existing_operator_decision(self):
+        self.approve()
+        saved = self.store.pending_operator_retry(self.current)
+        self.store.requeue_unstarted(self.current)
+        self.store.transition(self.current, 'reserved', 'running')
+        self.store.transition(self.current, 'running', 'unknown')
+        self.assertNotEqual(self.store.operator_retry_context(self.current), saved[0])
+        self.assertIsNone(self.store.pending_operator_retry(self.current))
+        with self.assertRaisesRegex(ValueError, 'no longer eligible'):
+            run_authorized(self.store, self.current, saved, lambda _: True, self.guard)
+        self.guard.operator_retry_deploy.assert_not_called()
+
+    def test_proven_requeue_rejects_backup_from_the_prior_attempt(self):
+        self.store.requeue_unstarted(self.current)
+        self.store.transition(self.current, 'reserved', 'running')
+        self.store.transition(self.current, 'running', 'unknown')
+        with self.assertRaisesRegex(ValueError, 'Backup'):
+            self.approve()
+        self.guard.operator_retry_proof.assert_not_called()
+
     def test_exact_private_copy_required_before_authorization(self):
         for backup in (self.store, DeploymentState(self.backup.path.with_suffix('.missing'))):
             with self.assertRaises((ValueError, FileNotFoundError)):
@@ -116,6 +136,8 @@ class OperatorRetryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no longer eligible'):
             run_authorized(self.store, self.current, decision, verify, self.guard)
         self.guard.operator_retry_deploy.assert_not_called()
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute('SELECT status FROM deployment_operator_retry').fetchone(), ('invalidated',))
 
     def test_failure_during_cas_rolls_back_both_rows(self):
         self.approve()

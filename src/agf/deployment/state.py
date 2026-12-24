@@ -101,6 +101,8 @@ class DeploymentState:
                              (new, result, request['repository_id'], request['id'], encoded, old))
             if cur.rowcount != 1:
                 raise ValueError('Deployment state changed')
+            if old == 'unknown':
+                self._invalidate_operator_retry(db, request['repository_id'], request['id'])
             return new
 
     def get(self, repository_id):
@@ -143,8 +145,22 @@ class DeploymentState:
                     return 'halted'
             elif self._retry_table_exists(db):
                 db.execute('UPDATE deployment_automatic_retry SET halted=0 WHERE repository_id=? AND deployment_id=?', key)
-            db.execute("UPDATE deployment SET status='reserved',result=NULL WHERE " + condition, params)
+            # A fresh dispatch gets a new sequence even when its wire identity
+            # is unchanged. Earlier copies and decisions describe the old attempt.
+            db.execute("UPDATE deployment SET status='reserved',result=NULL,"
+                       " sequence=(SELECT MAX(sequence)+1 FROM deployment) WHERE " + condition, params)
+            self._invalidate_operator_retry(db, *key)
         return 'reserved'
+
+    @staticmethod
+    def _operator_table_exists(db):
+        return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployment_operator_retry'").fetchone()
+
+    def _invalidate_operator_retry(self, db, repository_id, attempt_id):
+        if self._operator_table_exists(db):
+            db.execute("UPDATE deployment_operator_retry SET status='invalidated'"
+                       " WHERE repository_id=? AND deployment_id=? AND status='pending'",
+                       (repository_id, attempt_id))
 
     def operator_retry_context(self, request, *, backup=False):
         encoded = _request(request)
@@ -187,7 +203,7 @@ class DeploymentState:
     def pending_operator_retry(self, request):
         encoded = _request(request)
         with closing(self._connect()) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployment_operator_retry'").fetchone():
+            if not self._operator_table_exists(db):
                 return None
             row = db.execute(
                 "SELECT sequence,proof FROM deployment_operator_retry WHERE repository_id=? AND deployment_id=?"
