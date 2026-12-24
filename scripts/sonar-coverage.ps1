@@ -77,6 +77,10 @@ try {
     if ([int]$totals.GetAttribute('branches-valid') -le 0) {
         throw 'Python coverage report contains no measured branches.'
     }
+    $executorClass = $pythonCoverage.SelectSingleNode("//class[@filename='src/agf/deployment/project_executor.py']")
+    if (!$executorClass -or -not $executorClass.SelectSingleNode("lines/line[@hits > 0]")) {
+        throw 'Python coverage report contains no measured executor code.'
+    }
     $pythonTotals = [ordered]@{
         PythonLinesCovered = $totals.GetAttribute('lines-covered')
         PythonLinesTotal = $totals.GetAttribute('lines-valid')
