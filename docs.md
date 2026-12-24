@@ -22,6 +22,7 @@
 - [Roboczy import sygnałów dla workera](docs/worker-import-draft.md) — zakres częściowej implementacji #81 i otwarte warunki.
 - [Prywatny magazyn MVP](docs/mvp-store.md) — uproszczony kierunek SQLite, zakres przygotowanego kodu i pozostałe warunki wdrożenia.
 - [Decyzja kontrolera MVP](docs/mvp-decision.md) — reguły jednego issue i granice odłączonego modelu.
+- [Pakiet kontrolera](src/agf/controller/) — start usługi, HTTP i intake webhooków, harmonogram uzgadniania oraz kolejka SQLite.
 - [Usługa MVP](docs/mvp-service.md) — konfiguracja, granice poświadczeń i warunki wdrożenia.
 - [Transport GitHuba](src/agf/github/transport.py) i [odczyt kart done](src/agf/github/projects.py) — pojedyncze żądanie, wspólne limity i spójność stron Projectu.
 - [Mapa modułów promocji](docs/promotion-modules.md) — punkty wejścia, testy i polecenia operatora.

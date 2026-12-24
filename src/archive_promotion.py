@@ -182,7 +182,7 @@ def archive_evidence(config, project, private_key, *, transport=request):
 
 
 def main():
-    from mvp_service import _load
+    from agf.controller.service import _load
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repository", help="Enrolled OWNER/REPO")

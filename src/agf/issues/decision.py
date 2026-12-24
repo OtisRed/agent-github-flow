@@ -7,7 +7,7 @@ fixed onboarding boundary. The caller must verify freshness before writes.
 import re
 from datetime import datetime, timezone
 
-from mvp_store import checkpoint_status, comment_digest
+from agf.controller.store import checkpoint_status, comment_digest
 
 STATUSES = frozenset({"decision-gate", "needs-design", "audit", "spike",
                       "agent-ready", "review", "smoke", "done"})

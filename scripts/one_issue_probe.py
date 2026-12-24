@@ -10,8 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_credentials import AppToken, read_private_file
 from agf.issues.decision import _date
 from mvp_github import GitHub
-from mvp_service import _load
-from mvp_store import Store
+from agf.controller.service import _load
+from agf.controller.store import Store
 from agf.issues.worker import process_one
 
 

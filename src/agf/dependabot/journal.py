@@ -1,7 +1,7 @@
 """Record issue-creation intent in the existing private controller database."""
 
 from contextlib import closing
-from mvp_store import _positive
+from agf.controller.store import _positive
 
 
 class DependabotJournal:

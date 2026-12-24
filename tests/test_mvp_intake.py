@@ -7,8 +7,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-import mvp_intake
-from mvp_store import Store
+import agf.controller.intake as mvp_intake
+from agf.controller.store import Store
 from webhook_ingress import validate_registry
 
 

@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mvp_store import Store, checkpoint_status, comment_digest
+from agf.controller.store import Store, checkpoint_status, comment_digest
 
 
 class StoreTests(unittest.TestCase):
@@ -77,7 +77,7 @@ class StoreTests(unittest.TestCase):
         src = str(Path(__file__).resolve().parents[1] / 'src')
         script = '''import os, sys
 sys.path.insert(0, sys.argv[1])
-from mvp_store import Store
+from agf.controller.store import Store
 store = Store(sys.argv[2])
 connect = store._connect
 class KillAtCommit:
@@ -108,7 +108,7 @@ os._exit(74)
         src = str(Path(__file__).resolve().parents[1] / 'src')
         script = '''import os, sys
 sys.path.insert(0, sys.argv[1])
-from mvp_store import Store
+from agf.controller.store import Store
 store = Store(sys.argv[2])
 connect = store._connect
 class KillAtCommit:

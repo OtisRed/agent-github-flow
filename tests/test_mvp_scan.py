@@ -6,13 +6,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_rate_limits import Credential, RateLimits
-from mvp_scan import Rotation, ScanBacklog, collect_in_background, stage_one
-from mvp_store import Store
+from agf.controller.reconciliation import Rotation, ScanBacklog, collect_in_background, stage_one
+from agf.controller.store import Store
 
 
 class ScanQueueTests(unittest.TestCase):
     def test_progress_distinguishes_unstaged_scan_from_empty_sqlite_queue(self):
-        from mvp_scan import queue_report
+        from agf.controller.reconciliation import queue_report
         from unittest.mock import Mock
         backlog = ScanBacklog()
         backlog.extend([(1, 123456), (1, 2), (2, 1)])

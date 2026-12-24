@@ -1,6 +1,6 @@
 # Prywatny magazyn MVP
 
-`src/mvp_store.py`, `src/mvp_intake.py` i `src/mvp_http.py` stanowią magazyn i odbiornik kontrolera. Usługę MVP uruchomiono na Mikrusie dla jednego projektu; adapter HTTP nasłuchuje tylko lokalnie, a HTTPS zapewnia istniejące proxy. Rzeczywisty worker korzysta też z osobnych modułów odczytu GitHuba i zmiany statusów.
+[Magazyn SQLite](../src/agf/controller/store.py), [intake](../src/agf/controller/intake.py) i [HTTP](../src/agf/controller/http.py) stanowią magazyn i odbiornik kontrolera. Usługę MVP uruchomiono na Mikrusie dla jednego projektu; adapter HTTP nasłuchuje tylko lokalnie, a HTTPS zapewnia istniejące proxy. Rzeczywisty worker korzysta też z osobnych modułów odczytu GitHuba i zmiany statusów.
 
 Jedna baza SQLite przechowuje numer wersji pracy dla każdego repozytorium i issue, ostatnią ukończoną wersję, ID i skrót ostatniego zaakceptowanego komentarza oraz czas i cel niepewnego zapisu statusu. Odbiornik sprawdza podpis i dozwoloną instalację oraz repozytorium, a następnie zapisuje wyłącznie sygnał; odpowiedź `accepted` powstaje po zatwierdzeniu transakcji. Wiele sygnałów można połączyć w jeden odczyt. Kolejna wersja, która powstanie podczas pracy, pozostaje do ponownego sprawdzenia również po restarcie. Powtórny webhook może wywołać dodatkowy odczyt i nie jest traktowany jako dowód zmiany GitHuba.
 

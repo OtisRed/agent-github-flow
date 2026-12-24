@@ -129,7 +129,7 @@ def scan(config, project, key):
 
 
 def main():
-    from mvp_service import _load, _lock
+    from agf.controller.service import _load, _lock
     parser = argparse.ArgumentParser()
     parser.add_argument("--publish", action="store_true")
     args = parser.parse_args()
