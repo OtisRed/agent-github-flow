@@ -6,7 +6,7 @@ only a boolean, never an installation token or executable migration payload.
 import json
 import sys
 
-from deployment_source import deployment_checks, deployment_targets, promoted_scope, verify_head_and_ci
+from deployment_source import deployment_checks, deployment_targets, deployment_token_purpose, promoted_scope, verify_head_and_ci
 from deployment_state import DeploymentState, _request
 from mvp_credentials import AppToken, read_private_file
 from mvp_github import request as github_request
@@ -58,8 +58,10 @@ def main():
         recovery = True
         candidate = candidate['request']
     normalized = json.loads(_request(candidate))
+    project = next((p for p in config['projects'] if p.get('repository_id') == normalized['repository_id']), {})
+    purpose = deployment_token_purpose(project)
     token = AppToken(config['app_id'], config['installation_id'], normalized['repository_id'],
-                     read_private_file(config['app_key_path']), purpose='deployment')
+                     read_private_file(config['app_key_path']), purpose=purpose)
     ok = attest(config, normalized, token(), DeploymentState(config['deployment_state_path']), recovery=recovery)
     print(json.dumps({'confirmed': ok}, separators=(',', ':')))
 

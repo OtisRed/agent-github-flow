@@ -55,10 +55,16 @@ def historical_scope(transport, token, owner, repository, repository_id, commit,
         raise ValueError('Historical promotion changed')
     main = fetch('git/commits/' + commit)
     candidate = fetch('git/commits/' + pin['candidate'])
+    source = fetch('git/commits/' + pin['source'])
     if (main['sha'] != commit or [p['sha'] for p in main['parents']] != [pin['base'], pin['candidate']]
             or main['tree']['sha'] != pin['tree'] or candidate['sha'] != pin['candidate']
             or [p['sha'] for p in candidate['parents']] != [pin['base']] or candidate['tree']['sha'] != pin['tree']):
         raise ValueError('Historical commit or tree changed')
+    if source.get('sha') != pin['source'] or len(source.get('parents', [])) != 2:
+        raise ValueError('Historical source is not a merge')
+    source_base = source['parents'][0].get('sha')
+    if not isinstance(source_base, str) or not SHA.fullmatch(source_base):
+        raise ValueError('Invalid historical source base')
     files = list(_pages(fetch, f"pulls/{pin['source_pr']}/files"))
     comparison = fetch('compare/' + pin['base'] + '...' + pin['candidate'] + '?per_page=100')
     candidate_files = comparison.get('files')
@@ -66,17 +72,41 @@ def historical_scope(transport, token, owner, repository, repository_id, commit,
         if not isinstance(items, list) or not items or len(items) >= 100:
             raise ValueError('Historical file inventory incomplete')
         result = [(f.get('filename'), f.get('status'), f.get('sha')) for f in items]
-        if any(not isinstance(n, str) or s not in ('added', 'modified', 'removed') or not isinstance(sha, str)
+        if any(not isinstance(n, str) or not n or s != 'modified' or not isinstance(sha, str)
                or not SHA.fullmatch(sha) for n, s, sha in result) or len({x[0] for x in result}) != len(result):
             raise ValueError('Invalid historical file inventory')
         return sorted(result)
     if comparison.get('status') != 'ahead' or identity(files) != identity(candidate_files):
         raise ValueError('Historical promoted files differ from source')
+    def tree_entries(ref):
+        commit_row = fetch('git/commits/' + ref)
+        tree_sha = commit_row.get('tree', {}).get('sha', '')
+        if commit_row.get('sha') != ref or not isinstance(tree_sha, str) or not SHA.fullmatch(tree_sha):
+            raise ValueError('Historical tree unavailable')
+        result = fetch('git/trees/' + tree_sha + '?recursive=1')
+        if result.get('sha') != tree_sha or result.get('truncated') is not False or not isinstance(result.get('tree'), list):
+            raise ValueError('Historical tree incomplete')
+        entries = result['tree']
+        if len({item['path'] for item in entries}) != len(entries):
+            raise ValueError('Historical tree contains duplicate paths')
+        return {item['path']: (item.get('type'), item.get('mode'), item.get('sha')) for item in entries}
+    source_before, candidate_before, source_after, candidate_after = (
+        tree_entries(ref) for ref in (source_base, pin['base'], pin['source'], pin['candidate']))
+    for path, _, expected in identity(files):
+        before = source_before.get(path)
+        after = source_after.get(path)
+        if (before is None or before[0] != 'blob' or before[1] not in ('100644', '100755')
+                or not isinstance(before[2], str) or not SHA.fullmatch(before[2])
+                or before != candidate_before.get(path) or after is None or after[0] != 'blob'
+                or after[1] not in ('100644', '100755') or after[2] != expected or after != candidate_after.get(path)):
+            raise ValueError('Historical source and candidate changes differ')
     final_events = [e for e in _pages(fetch, f"issues/{pin['issue']}/events") if e['event'] in ('closed', 'reopened')]
     final_events.sort(key=lambda e: (_date(e['created_at']), e['id']))
     if (branch_head(transport, token, owner, repository, 'main') != commit
             or branch_head(transport, token, owner, repository, 'smoke') != smoke
             or fetch(f"issues/{pin['issue']}") != issue
+            or fetch(f"pulls/{pin['promotion_pr']}") != promotion
+            or _merged_sources(fetch, {pin['issue']: (start, end)}, repository_id, resolve) != sources
             or final_events != events):
         raise ValueError('Historical observation changed during verification')
     return {'changes': [f"issue-{pin['issue']}"], 'commits': [pin['source']]}

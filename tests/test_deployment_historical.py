@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from deployment_historical import historical_scope, validate_historical_pin
-from deployment_source import promoted_scope
+from deployment_source import deployment_token_purpose, promoted_scope
 
 
 class HistoricalTests(unittest.TestCase):
@@ -27,6 +27,12 @@ class HistoricalTests(unittest.TestCase):
                           'head': {'sha': 'c'*40, 'repo': {'id': 20}}}
         self.main = {'sha': 'a'*40, 'parents': [{'sha': 'b'*40}, {'sha': 'c'*40}], 'tree': {'sha': 'd'*40}}
         self.candidate = {'sha': 'c'*40, 'parents': [{'sha': 'b'*40}], 'tree': {'sha': 'd'*40}}
+        self.source_commit = {'sha': 'e'*40, 'parents': [{'sha': '8'*40}, {'sha': '7'*40}], 'tree': {'sha': '4'*40}}
+        self.base_blob = '6'*40
+        self.source_base_blob = self.base_blob
+        self.source_blob = 'f'*40
+        self.candidate_mode = '100644'
+        self.extra_sources = []
         self.current = 'a'*40
         self.candidate_files = [copy.deepcopy(self.file)]
 
@@ -41,11 +47,20 @@ class HistoricalTests(unittest.TestCase):
         if suffix == 'branches/smoke': return {'commit': {'sha': '9'*40}}, None
         if suffix == 'issues/1': return self.issue, None
         if suffix.startswith('issues/1/events?'): return self.events, None
-        if suffix.startswith('pulls?'): return [self.source], None
+        if suffix.startswith('pulls?'): return [self.source, *self.extra_sources], None
         if suffix == 'pulls/4': return self.promotion, None
         if suffix == 'commits/' + 'a'*40: return self.main, None
         if suffix == 'git/commits/' + 'a'*40: return self.main, None
         if suffix == 'git/commits/' + 'c'*40: return self.candidate, None
+        if suffix == 'git/commits/' + 'e'*40: return self.source_commit, None
+        if suffix == 'git/commits/' + 'b'*40: return {'sha': 'b'*40, 'tree': {'sha': '3'*40}}, None
+        if suffix == 'git/commits/' + '8'*40: return {'sha': '8'*40, 'tree': {'sha': '2'*40}}, None
+        if suffix.startswith('git/trees/'):
+            tree = suffix.split('/')[2].split('?')[0]
+            blobs = {'2'*40: self.source_base_blob, '3'*40: self.base_blob,
+                     '4'*40: self.source_blob, 'd'*40: self.candidate_files[0]['sha']}
+            return {'sha': tree, 'truncated': False, 'tree': [{'path': 'AGENTS.md', 'type': 'blob',
+                    'mode': self.candidate_mode if tree == 'd'*40 else '100644', 'sha': blobs[tree]}]}, None
         if suffix.startswith('pulls/3/files?'): return [self.file], None
         if suffix.startswith('compare/' + 'e'*40): return {'merge_base_commit': {'sha': 'e'*40}}, None
         if suffix.startswith('compare/'): return {'status': 'ahead', 'files': self.candidate_files}, None
@@ -66,6 +81,9 @@ class HistoricalTests(unittest.TestCase):
             lambda t: t.promotion['head'].update(sha='0'*40),
             lambda t: t.main.update(parents=[{'sha': 'b'*40}]),
             lambda t: t.candidate['tree'].update(sha='0'*40),
+            lambda t: setattr(t, 'source_base_blob', '0'*40),
+            lambda t: setattr(t, 'source_blob', '0'*40),
+            lambda t: setattr(t, 'candidate_mode', '100755'),
             lambda t: t.candidate_files.append({'filename': 'other', 'status': 'added', 'sha': 'f'*40}),
             lambda t: t.candidate_files[0].update(sha='0'*40),
             lambda t: setattr(t, 'current', '0'*40),
@@ -82,6 +100,28 @@ class HistoricalTests(unittest.TestCase):
                 p = dict(self.pin); del p[key]
                 with self.assertRaises(ValueError): validate_historical_pin(p)
         with self.assertRaises(ValueError): validate_historical_pin({**self.pin, 'issue': True})
+
+    def test_issue_read_permission_is_opted_in_per_project(self):
+        self.assertEqual(deployment_token_purpose({}), 'deployment')
+        self.assertEqual(deployment_token_purpose({'deployment_historical_pin': self.pin}), 'deployment_historical')
+
+    def test_source_reference_changed_during_verification_is_blocked(self):
+        original = self.transport
+        def transport(path, token, *, body=None):
+            if path.startswith('/repos/example/repo/git/trees/'):
+                self.source['body'] = 'Refs #999'
+            return original(path, token, body=body)
+        self.transport = transport
+        with self.assertRaises(ValueError): self.scope()
+
+    def test_new_source_during_verification_is_blocked(self):
+        original = self.transport
+        def transport(path, token, *, body=None):
+            if path.startswith('/repos/example/repo/git/trees/') and not self.extra_sources:
+                self.extra_sources.append({**self.source, 'number': 5, 'merge_commit_sha': '5'*40})
+            return original(path, token, body=body)
+        self.transport = transport
+        with self.assertRaises(ValueError): self.scope()
 
     def test_pin_is_not_used_for_other_commits_and_cannot_override_selective_mode(self):
         class NoReceipt:

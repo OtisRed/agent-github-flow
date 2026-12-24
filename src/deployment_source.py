@@ -10,6 +10,10 @@ MERGE_COMMIT_QUERY = '''query($owner:String!,$repo:String!,$number:Int!){
  repository(owner:$owner,name:$repo){pullRequest(number:$number){number merged mergeCommit{oid}}}}'''
 
 
+def deployment_token_purpose(project):
+    return 'deployment_historical' if project.get('deployment_historical_pin') else 'deployment'
+
+
 def pull_request_merge_oid(transport, token, owner, repository, number):
     """Read the exact merge OID, which GitHub REST may omit for App tokens."""
     if type(number) is not int or number <= 0:

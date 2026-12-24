@@ -67,6 +67,7 @@ class AppToken:
                        "admission": {"issues": "read", "contents": "write", "pull_requests": "write",
                                      "checks": "write", "actions": "write", "administration": "read"},
                        "deployment": {"contents": "read", "checks": "read", "pull_requests": "read"},
+                       "deployment_historical": {"contents": "read", "checks": "read", "pull_requests": "read", "issues": "read"},
                        "archive_proof": {"issues": "read", "contents": "read", "pull_requests": "read"},
                        "promotion": {"issues": "read", "contents": "write",
                                      "pull_requests": "write", "administration": "read"},
