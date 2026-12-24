@@ -12,7 +12,7 @@ from deployment_state import DeploymentState
 from deployment_source import approved_scope
 from deployment_schedule import run_deployments
 from deployment_executor import ProjectExecutor
-from promotion_runner import promotion_step
+from agf.promotion.prefix_runner import promotion_step
 
 
 class FullFlowTests(unittest.TestCase):
@@ -60,7 +60,7 @@ class FullFlowTests(unittest.TestCase):
                 run = {'id': 1, 'name': 'verify', 'app': {'id': 7}, 'head_sha': sha, 'status': 'completed', 'conclusion': 'success'}
                 return {'total_count': 1, 'check_runs': [run]}, None
             raise AssertionError(path)
-        with store.promotion_guard(20) as ready, patch('promotion_runner.inventory', return_value=plan):
+        with store.promotion_guard(20) as ready, patch('agf.promotion.prefix_runner.inventory', return_value=plan):
             self.assertEqual(promotion_step(github, 'fixture', 'example', 'repo', deployment_ready=ready), 'merged')
         log = Path(temp.name) / 'executor.jsonl'
         script = ('import json,sys; m=json.load(sys.stdin); r=m["request"]; '

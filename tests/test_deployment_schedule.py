@@ -10,7 +10,7 @@ from unittest.mock import patch, Mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from deployment_schedule import run_deployments
 from deployment_state import DeploymentState
-from promotion_schedule import run_promotions
+from agf.promotion.schedule import run_promotions
 
 
 class OneTurn:
@@ -120,9 +120,9 @@ class ScheduleTests(unittest.TestCase):
             self.config['deployment_state_path'] = str(state.path)
             with patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'), \
                     patch('deployment_schedule.bootstrap_current_main') as bootstrap, \
-                    patch('promotion_schedule.AppToken', return_value=lambda: 'fixture'), \
-                    patch('promotion_schedule.datetime') as clock, \
-                    patch('promotion_schedule.promotion_step', return_value='merged') as promote, \
+                    patch('agf.promotion.schedule.AppToken', return_value=lambda: 'fixture'), \
+                    patch('agf.promotion.schedule.datetime') as clock, \
+                    patch('agf.promotion.schedule.promotion_step', return_value='merged') as promote, \
                     contextlib.redirect_stdout(io.StringIO()):
                 clock.now.return_value = SimpleNamespace(hour=4)
                 factory = Mock(return_value=chef_test)

@@ -450,7 +450,7 @@ class GitHubTests(unittest.TestCase):
         from unittest.mock import patch
         from tempfile import TemporaryDirectory
         import json
-        from selective_promotion_executor import run_prepared_promotion
+        from agf.promotion.executor import run_prepared_promotion
 
         self.transport.status = None
         project = {"repository_id": 20, "owner": "Owner", "repository": "Project",
@@ -469,9 +469,9 @@ class GitHubTests(unittest.TestCase):
             return "waiting-or-stale"
 
         with TemporaryDirectory() as tmp, patch(
-            "selective_promotion_executor.read_private_file", return_value=json.dumps(staged).encode()
-        ), patch("selective_promotion_executor.verify_and_squash", side_effect=inspect_executor), patch(
-            "selective_promotion_executor.observe_candidate", side_effect=inspect_candidate
+            "agf.promotion.executor.read_private_file", return_value=json.dumps(staged).encode()
+        ), patch("agf.promotion.executor.verify_and_squash", side_effect=inspect_executor), patch(
+            "agf.promotion.executor.observe_candidate", side_effect=inspect_candidate
         ):
             for expected in ("done", None):
                 self.transport.rest_status = expected

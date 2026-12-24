@@ -7,9 +7,9 @@ from unittest.mock import DEFAULT, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_errors import GitHubRequestError
-from promotion_notice import notice_body, publish_promotion_notices
-from selective_promotion_executor import forward_sync_retry_due, notice_retry_due, run_prepared_promotion
-from selective_promotion_merge import SelectiveMergeJournal
+from agf.promotion.notice import notice_body, publish_promotion_notices
+from agf.promotion.executor import forward_sync_retry_due, notice_retry_due, run_prepared_promotion
+from agf.promotion.merge import SelectiveMergeJournal
 
 
 class PromotionNoticeTests(unittest.TestCase):
@@ -114,13 +114,13 @@ class PromotionNoticeTests(unittest.TestCase):
                                           journal_path=self.db, notice_token=lambda: "fixture",
                                           retry_only=retry_only)
 
-        with patch("selective_promotion_executor.read_private_file", return_value=staged) as staged_file, patch(
-            "selective_promotion_executor.verify_and_squash", return_value="merged"
-        ) as merge, patch("selective_promotion_executor.GitHub.active_project_status", return_value="done"), patch(
-            "selective_promotion_executor.publish_forward_sync",
+        with patch("agf.promotion.executor.read_private_file", return_value=staged) as staged_file, patch(
+            "agf.promotion.executor.verify_and_squash", return_value="merged"
+        ) as merge, patch("agf.promotion.executor.GitHub.active_project_status", return_value="done"), patch(
+            "agf.promotion.executor.publish_forward_sync",
             side_effect=[GitHubRequestError("http-5xx"), "merged"]
-        ) as sync, patch("selective_promotion_merge.time", side_effect=lambda: now), patch(
-            "selective_promotion_executor.time", side_effect=lambda: now
+        ) as sync, patch("agf.promotion.merge.time", side_effect=lambda: now), patch(
+            "agf.promotion.executor.time", side_effect=lambda: now
         ):
             self.assertEqual(run(), "forward-sync-retry")
             journal = SelectiveMergeJournal(self.db)
@@ -154,14 +154,14 @@ class PromotionNoticeTests(unittest.TestCase):
                                           journal_path=self.db, notice_token=lambda: "fixture",
                                           retry_only=retry_only)
 
-        with patch("selective_promotion_executor.read_private_file", return_value=staged) as staged_file, patch(
-            "selective_promotion_executor.verify_and_squash", return_value="merged"
-        ) as merge, patch("selective_promotion_executor.GitHub.active_project_status", return_value="done"), patch(
-            "selective_promotion_executor.publish_forward_sync", return_value="merged"
+        with patch("agf.promotion.executor.read_private_file", return_value=staged) as staged_file, patch(
+            "agf.promotion.executor.verify_and_squash", return_value="merged"
+        ) as merge, patch("agf.promotion.executor.GitHub.active_project_status", return_value="done"), patch(
+            "agf.promotion.executor.publish_forward_sync", return_value="merged"
         ) as sync, patch(
-            "selective_promotion_executor.publish_promotion_notices", wraps=publish_promotion_notices,
+            "agf.promotion.executor.publish_promotion_notices", wraps=publish_promotion_notices,
             side_effect=[GitHubRequestError("http-5xx"), DEFAULT],
-        ) as publish, patch("selective_promotion_merge.time", side_effect=lambda: now):
+        ) as publish, patch("agf.promotion.merge.time", side_effect=lambda: now):
             self.assertEqual(run(), "notice-retry")
             publish.assert_called_once()
             sync.assert_called_once()
@@ -196,10 +196,10 @@ class PromotionNoticeTests(unittest.TestCase):
                                           journal_path=self.db, notice_token=lambda: "fixture",
                                           retry_only=retry_only)
 
-        with patch("selective_promotion_executor.read_private_file", return_value=staged), patch(
-            "selective_promotion_executor.verify_and_squash", return_value="merged"
-        ), patch("selective_promotion_executor.GitHub.active_project_status", return_value="done"), patch(
-            "selective_promotion_merge.time", side_effect=lambda: now
+        with patch("agf.promotion.executor.read_private_file", return_value=staged), patch(
+            "agf.promotion.executor.verify_and_squash", return_value="merged"
+        ), patch("agf.promotion.executor.GitHub.active_project_status", return_value="done"), patch(
+            "agf.promotion.merge.time", side_effect=lambda: now
         ):
             self.assertEqual(run(), "notice-retry")
             for now, expected in ((160, "notice-retry"), (220, "notice-retry"), (280, "notice-exhausted")):

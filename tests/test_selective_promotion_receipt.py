@@ -6,8 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_store import Store
-from selective_promotion_merge import SelectiveMergeJournal
-from selective_promotion_receipt import read_receipt
+from agf.promotion.merge import SelectiveMergeJournal
+from agf.promotion.receipt import read_receipt
 
 
 class ReceiptTests(unittest.TestCase):
