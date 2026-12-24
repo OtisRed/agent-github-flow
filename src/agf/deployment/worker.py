@@ -36,6 +36,11 @@ def run_deployment_once(store, request, verify, execute):
         store.transition(request, 'reserved', 'superseded')
         return 'not-verified'
     store.transition(request, 'reserved', 'running')
+    return execute_started(store, request, execute)
+
+
+def execute_started(store, request, execute):
+    """Resolve a confirmed result after a durable running transition."""
     try:
         result = _result(request, execute(request))
     except Exception:

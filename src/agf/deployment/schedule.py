@@ -6,6 +6,8 @@ import stat
 import sys
 from pathlib import Path
 
+from agf.deployment.attestation import attest
+from agf.deployment.operator_retry import run_authorized
 from agf.deployment.dispatch import bootstrap_current_main, dispatch_current
 from agf.deployment.client import ProjectExecutor
 from agf.deployment.source import branch_head, deployment_checks, deployment_targets, deployment_token_purpose
@@ -63,6 +65,16 @@ def run_deployments(stop, config, private_key, *, transport=request, executor_fa
                 continue
             with request_scope('deployment', project['repository_id']):
                 turn = _DeploymentTurn(project, token, transport, store, executor, scope_options)
+                guard_path = project.get('deployment_operator_retry_guard')
+                if guard_path is not None and unresolved and unresolved['status'] == 'unknown':
+                    def operator_attempt(pending, decision):
+                        return run_authorized(
+                            store, pending, decision,
+                            lambda candidate: attest(config, candidate, token(), store, transport, recovery=True),
+                            executor_factory(guard_path),
+                        )
+                    if turn.handle_operator_retry(unresolved['request'], operator_attempt):
+                        continue
                 if not turn.can_continue_after_recovery(unresolved, targets):
                     continue
                 if rate_limits.app_delay():
@@ -84,6 +96,25 @@ class _DeploymentTurn:
         self.store = store
         self.executor = executor
         self.scope_options = scope_options
+
+    def handle_operator_retry(self, pending, operator_attempt):
+        try:
+            decision = self.store.pending_operator_retry(pending)
+            if decision is None:
+                return False
+            if rate_limits.app_delay():
+                return True
+            try:
+                reconcile_deployment(self.store, pending, self.executor.status(pending))
+                return True
+            except Exception:
+                # A missing receipt is not a verdict. The one-time decision
+                # still requires fresh evidence before it can be consumed.
+                result = operator_attempt(pending, decision)
+                print('FLOW deployment: operator-retry-' + result + ' repo=' + str(self.repo_id), flush=True)
+        except Exception:
+            print('FLOW attention: deployment-operator-retry-blocked repo=' + str(self.repo_id), file=sys.stderr, flush=True)
+        return True
 
     def can_continue_after_recovery(self, unresolved, targets):
         """Continue normal verification unless this poll must wait for another cycle."""

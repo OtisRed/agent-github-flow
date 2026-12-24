@@ -20,9 +20,12 @@ class ProjectExecutor:
 
     def _call(self, action, request):
         normalized = json.loads(_request(request))
-        payload = json.dumps({'action': action, 'request': normalized}, separators=(',', ':')).encode('utf-8')
+        return self._exchange({'action': action, 'request': normalized}, read_only=action != 'deploy')
+
+    def _exchange(self, envelope, *, read_only):
+        payload = json.dumps(envelope, separators=(',', ':')).encode('utf-8')
         result = subprocess.run(self.command, input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=min(self.timeout, 15) if action in ('status', 'retry-status') else self.timeout,
+                                timeout=min(self.timeout, 15) if read_only else self.timeout,
                                 check=True, env={'PATH': os.defpath})
         if len(result.stdout) > 8192:
             raise ValueError('Oversized executor response')
@@ -39,3 +42,10 @@ class ProjectExecutor:
 
     def retry_status(self, request):
         return self._call('retry-status', request)
+
+    def operator_retry_proof(self, request):
+        return self._call('operator-retry-proof', request)
+
+    def operator_retry_deploy(self, request, proof):
+        return self._exchange({'action': 'operator-retry-deploy', 'request': json.loads(_request(request)),
+                               'proof': proof}, read_only=False)

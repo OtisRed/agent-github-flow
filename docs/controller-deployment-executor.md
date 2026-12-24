@@ -84,6 +84,47 @@ w rejestrze SQLite, więc restart go nie odnawia. Drugi taki dowód wstrzymuje
 automat dla tej próby i pozostawia operatorowi ścieżkę ręcznego wznowienia.
 Przy braku dowodu kontroler nadal wymaga potwierdzonego wyniku.
 
+### Jednorazowe ponowienie zatwierdzone przez właściciela
+
+Gdy wykonawca nie potrafi rozliczyć historycznej próby kodowej, można
+udostępnić projektowi oddzielny, kontrolowany przez roota adapter
+`deployment_operator_retry_guard`. Brak tej opcji wyłącza ścieżkę. Adapter
+i konfigurację wdraża się osobno dla projektu. Adapter nie jest zwykłym
+klientem wdrożenia.
+
+- `operator-retry-proof` jest odczytowy i zwraca `request`, `status:
+  code-only-repeatable`, `baseline` (pełny SHA poprzedniego, faktycznie
+  działającego wydania) oraz `evidence` (SHA-256 dowodów). Dowody wiążą
+  dokładne żądanie z potwierdzonym brakiem migracji, odtwarzalnym wydaniem
+  powrotnym i brakiem operacji w toku. Ich niepełność ma zatrzymać próbę.
+- `operator-retry-deploy` dostaje dokładne żądanie i ten sam obiekt
+  `proof`. Przed pierwszym skutkiem ubocznym adapter musi pod blokadą
+  wdrożenia ponownie atestować aktualne SHA, CI i zakres, porównać dowód
+  oraz sprawdzić warunki runtime i tożsamość wersji powrotu.
+  Ścieżka dotyczy tylko odwracalnego podmienienia kodu. Wynik i późniejszy
+  odczyt statusu mają używać dotychczasowego protokołu potwierdzeń, wiążącego
+  wynik z dokładnym żądaniem i faktycznie zaobserwowanym SHA.
+
+Uprawniony operator najpierw robi prywatną kopię rejestru wdrożeń i sprawdza,
+że zawiera dokładną próbę. Po niezależnym przeglądzie skutków, sprawdzeniu
+rollbacku i zapisaniu zgody właściciela uruchamia jako konto kontrolera:
+
+```sh
+python3 -B src/deployment_operator_retry.py CONFIG REPOSITORY_ID ATTEMPT_ID \
+  --approval 'https://github.com/OWNER/REPO/issues/N#issuecomment-ID' \
+  --backup PRIVATE_LEDGER_COPY
+```
+
+Link jest odnośnikiem audytowym. Operator sprawdza tożsamość osoby
+zatwierdzającej i treść decyzji. Polecenie sprawdza integralność kopii,
+dokładne żądanie i sekwencję, a następnie zapisuje zgodę z wynikiem
+historycznym `unknown`. Samo polecenie nie wysyła wdrożenia. Kontroler
+najpierw szuka rzeczywistego potwierdzenia, potem sprawdza bieżącą gałąź,
+CI, zakres i dowód projektu. W jednej transakcji zużywa zgodę i przełącza
+próbę na `running`. Utrata odpowiedzi po wysłaniu pozostawia `unknown`
+z zużytą zgodą. Awaria procesu po transakcji może pozostawić `running`;
+dalszy odczyt statusu może ją rozliczyć bez ponowienia.
+
 ## Prawa do wydania i próba systemd
 
 Wykonawca jako root przygotowuje paczkę poza aktywnym wydaniem. Dla ścieżki
