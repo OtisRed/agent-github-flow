@@ -41,6 +41,19 @@ class MultiWorkflowRetryTests(unittest.TestCase):
         return {'total_count': 1, 'jobs': [{'id': check_id, 'name': 'preflight', 'status': 'completed',
                  'conclusion': conclusion, 'steps': [{'name': 'Check', 'conclusion': 'success'}] if conclusion == 'success' else []}]}
 
+    def test_does_not_reread_pr_when_both_workflows_have_no_runs(self):
+        empty_runs = {"total_count": 0, "workflow_runs": []}
+        ci_query = self.query.replace("preflight.yml", "ci.yml").replace("pull_request_target", "pull_request")
+        self.fixture.rows[ci_query] = self.fixture.rows[self.query] = empty_runs
+
+        self.assertEqual(self.reader.rerun_blocked_ci(4), "no-workflow")
+        self.assertCountEqual(self.fixture.calls, [
+            "/repos/owner/repo/pulls/4",
+            "/repos/owner/repo" + ci_query,
+            "/repos/owner/repo" + self.query,
+        ])
+        self.assertEqual(self.writes, [])
+
     def test_reruns_one_shadowed_run_with_other_workflow_green(self):
         self.assertEqual(self.reader.rerun_blocked_ci(4), 'rerun-requested')
         self.assertEqual(self.writes, [{}])
