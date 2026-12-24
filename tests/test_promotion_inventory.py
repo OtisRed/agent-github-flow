@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from promotion_inventory import inventory
+from agf.promotion.prefix_inventory import inventory
 
 
 class InventoryTests(unittest.TestCase):

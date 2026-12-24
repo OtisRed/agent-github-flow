@@ -2,10 +2,10 @@
 import subprocess
 from copy import deepcopy
 
-from promotion_plan import SHA
-from selective_promotion_candidate import _git, _read_refs
-from selective_promotion_ci import verify_candidate_ci
-from selective_promotion_merge import selective_merge_step
+from agf.promotion.prefix_plan import SHA
+from agf.promotion.candidate import _git, _read_refs
+from agf.promotion.ci import verify_candidate_ci
+from agf.promotion.merge import selective_merge_step
 
 
 def verify_and_squash(journal, manifest, pr, *, enabled, observe, squash,

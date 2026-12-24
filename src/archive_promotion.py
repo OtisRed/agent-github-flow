@@ -9,11 +9,11 @@ from mvp_credentials import AppToken, read_private_file
 from mvp_decision import _date, _id
 from mvp_errors import GitHubRequestError
 from mvp_github import GitHub, request
-from promotion_plan import SHA
-from promotion_notice import notice_body, notice_exists, notice_required
-from promotion_schedule import promotion_mode
-from selective_promotion_github import ObservationError, _completed_cycle, _merged_sources, _pages, _require
-from selective_promotion_receipt import read_receipt
+from agf.promotion.prefix_plan import SHA
+from agf.promotion.notice import notice_body, notice_exists, notice_required
+from agf.promotion.schedule import promotion_mode
+from agf.promotion.github import ObservationError, _completed_cycle, _merged_sources, _pages, _require
+from agf.promotion.receipt import read_receipt
 
 
 def historical_merges(project):

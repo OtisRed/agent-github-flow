@@ -11,8 +11,8 @@ from urllib.error import HTTPError
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_errors import GitHubRequestError
-from selective_promotion_executor import forward_sync_retry_due, read_job_log, run_prepared_promotion
-from selective_promotion_merge import SelectiveMergeJournal
+from agf.promotion.executor import forward_sync_retry_due, read_job_log, run_prepared_promotion
+from agf.promotion.merge import SelectiveMergeJournal
 
 
 JOB = "/repos/test/repo/actions/jobs/12/logs"
@@ -52,7 +52,7 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
                   "pr": 3, "policy": {}, "run_id": 12, "job_id": 11}
         transport = Mock()
         with tempfile.TemporaryDirectory() as tmp, patch(
-            "selective_promotion_executor.read_private_file", return_value=json.dumps(staged).encode()
+            "agf.promotion.executor.read_private_file", return_value=json.dumps(staged).encode()
         ):
             path = Path(tmp) / "selective.sqlite"
             self.assertEqual(run_prepared_promotion(transport, "fixture", project,
@@ -78,9 +78,9 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
             return "waiting-or-stale"
 
         with tempfile.TemporaryDirectory() as tmp, patch(
-            "selective_promotion_executor.read_private_file", return_value=json.dumps(staged).encode()
-        ), patch("selective_promotion_executor.verify_and_squash", side_effect=verify), patch(
-            "selective_promotion_executor.read_job_log", side_effect=["ordinary log", "trusted log"]
+            "agf.promotion.executor.read_private_file", return_value=json.dumps(staged).encode()
+        ), patch("agf.promotion.executor.verify_and_squash", side_effect=verify), patch(
+            "agf.promotion.executor.read_job_log", side_effect=["ordinary log", "trusted log"]
         ) as log_reader:
             self.assertEqual(run_prepared_promotion(transport, "fixture", project, project_token="fixture",
                                                     journal_path=Path(tmp) / "selective.sqlite"), "waiting-checks")
@@ -96,8 +96,8 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
                                "sources": [{"pr": 2, "issue": 1, "cycle": 7, "sha": "e"*40, "method": "merge"}]},
                   "pr": 3, "policy": {}, "run_id": 12, "job_id": 11}
         with tempfile.TemporaryDirectory() as tmp, patch(
-            "selective_promotion_executor.read_private_file", return_value=json.dumps(staged).encode()
-        ), patch("selective_promotion_executor.verify_and_squash", return_value="unknown") as verify:
+            "agf.promotion.executor.read_private_file", return_value=json.dumps(staged).encode()
+        ), patch("agf.promotion.executor.verify_and_squash", return_value="unknown") as verify:
             path = Path(tmp) / "selective.sqlite"
             ready = Mock(return_value=False)
             guard = Mock(side_effect=lambda: nullcontext(ready))
@@ -147,8 +147,8 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
         ]
         for name, responses, delays, cancelled, expected in cases:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, patch(
-                "selective_promotion_executor.read_private_file", return_value=json.dumps(staged).encode()
-            ), patch("selective_promotion_executor.verify_and_squash", return_value="waiting-or-stale") as verify, redirect_stderr(io.StringIO()) as log:
+                "agf.promotion.executor.read_private_file", return_value=json.dumps(staged).encode()
+            ), patch("agf.promotion.executor.verify_and_squash", return_value="waiting-or-stale") as verify, redirect_stderr(io.StringIO()) as log:
                 path = Path(tmp) / "selective.sqlite"
                 journal = SelectiveMergeJournal(path)
                 self.assertTrue(journal.reserve(2, 4, old_manifest))
@@ -183,10 +183,10 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
         terminal_outcomes = ("forward-sync-blocked", "forward-sync-exhausted")
         for outcome in ("merged", "waiting-checks", *terminal_outcomes):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp, patch(
-                "selective_promotion_executor.read_private_file", return_value=json.dumps(staged).encode()
-            ), patch("selective_promotion_executor.time") as clock, patch(
-                "selective_promotion_merge.time", clock
-            ), patch("selective_promotion_executor.publish_forward_sync") as publish:
+                "agf.promotion.executor.read_private_file", return_value=json.dumps(staged).encode()
+            ), patch("agf.promotion.executor.time") as clock, patch(
+                "agf.promotion.merge.time", clock
+            ), patch("agf.promotion.executor.publish_forward_sync") as publish:
                 path = Path(tmp) / "selective.sqlite"
                 journal = SelectiveMergeJournal(path)
                 self.assertTrue(journal.reserve(2, 3, staged["manifest"]))
@@ -254,10 +254,10 @@ class TestSelectivePromotionExecutor(unittest.TestCase):
 
         for changed in ("manifest", "confirmed SHA"):
             with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp, patch(
-                "selective_promotion_executor.read_private_file"
-            ) as staged_file, patch("selective_promotion_merge.time") as clock, patch("selective_promotion_executor.time", clock), patch(
-                "selective_promotion_executor.publish_forward_sync"
-            ) as publish, patch("selective_promotion_executor.verify_and_squash") as squash:
+                "agf.promotion.executor.read_private_file"
+            ) as staged_file, patch("agf.promotion.merge.time") as clock, patch("agf.promotion.executor.time", clock), patch(
+                "agf.promotion.executor.publish_forward_sync"
+            ) as publish, patch("agf.promotion.executor.verify_and_squash") as squash:
                 publish.return_value = "waiting-checks"
                 path = Path(tmp) / "selective.sqlite"
                 clock.return_value = 100

@@ -10,9 +10,9 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_errors import GitHubRequestError
-from selective_forward_sync import fetch_refs, publish_forward_sync
-from selective_promotion_executor import forward_sync_retry_due, run_prepared_promotion
-from selective_promotion_merge import SelectiveMergeJournal
+from agf.promotion.forward_sync import fetch_refs, publish_forward_sync
+from agf.promotion.executor import forward_sync_retry_due, run_prepared_promotion
+from agf.promotion.merge import SelectiveMergeJournal
 
 
 class ForwardSyncTests(unittest.TestCase):
@@ -115,7 +115,7 @@ class ForwardSyncTests(unittest.TestCase):
             journal = Mock() if journal is None else journal
             fetch = Mock(wraps=fetcher)
             prepared = {"kind": "sync-ready", "main": self.main, "tree": tree}
-            with patch("selective_forward_sync.prepare_forward_sync", return_value=prepared) as prepare:
+            with patch("agf.promotion.forward_sync.prepare_forward_sync", return_value=prepared) as prepare:
                 result = publish_forward_sync(request, "fixture", self.project, journal, 3, self.main, 4,
                                               fetch=fetch)
                 folder = fetch.call_args.args[0]
@@ -155,12 +155,12 @@ class ForwardSyncTests(unittest.TestCase):
                     return run_prepared_promotion(Mock(), "fixture", project, project_token="fixture",
                                                   journal_path=path, retry_only=retry_only)
 
-                with patch("selective_promotion_executor.read_private_file",
+                with patch("agf.promotion.executor.read_private_file",
                            return_value=json.dumps(staged).encode()), patch(
-                    "selective_promotion_executor.publish_forward_sync", side_effect=sync
-                ), patch("selective_forward_sync.subprocess.run", side_effect=git), patch(
-                    "selective_promotion_merge.time", side_effect=lambda: now
-                ), patch("selective_promotion_executor.time", side_effect=lambda: now), redirect_stderr(io.StringIO()) as log:
+                    "agf.promotion.executor.publish_forward_sync", side_effect=sync
+                ), patch("agf.promotion.forward_sync.subprocess.run", side_effect=git), patch(
+                    "agf.promotion.merge.time", side_effect=lambda: now
+                ), patch("agf.promotion.executor.time", side_effect=lambda: now), redirect_stderr(io.StringIO()) as log:
                     self.assertEqual(run(), "forward-sync-retry")
                     self.assertEqual(writes, [])
                     self.assertIn("stage=candidate cause=git-fetch-timeout", log.getvalue())
@@ -195,7 +195,7 @@ class ForwardSyncTests(unittest.TestCase):
                     if operation in args:
                         raise error
 
-                with patch("selective_forward_sync.subprocess.run", side_effect=git), redirect_stderr(io.StringIO()) as log:
+                with patch("agf.promotion.forward_sync.subprocess.run", side_effect=git), redirect_stderr(io.StringIO()) as log:
                     self.assertEqual(publish(), "forward-sync-blocked")
                 self.assertEqual(writes, [])
                 self.assertIn("stage=candidate cause=local-operation-failed", log.getvalue())

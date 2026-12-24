@@ -10,11 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import test_selective_promotion_candidate as candidate_fixture
 import test_selective_promotion_ci as ci_fixture
 from mvp_github import API
-from selective_promotion_candidate import _git, build_candidate
-from selective_promotion_executor import run_prepared_promotion
-from selective_promotion_flow import prepare_forward_sync, verify_and_squash
-from selective_promotion_merge import SelectiveMergeJournal
-from selective_promotion_github import observe_candidate
+from agf.promotion.candidate import _git, build_candidate
+from agf.promotion.executor import run_prepared_promotion
+from agf.promotion.flow import prepare_forward_sync, verify_and_squash
+from agf.promotion.merge import SelectiveMergeJournal
+from agf.promotion.github import observe_candidate
 
 
 class SelectiveFlowTests(unittest.TestCase):
@@ -144,10 +144,10 @@ class SelectiveFlowTests(unittest.TestCase):
         transport = Mock(side_effect=read_only_transport)
         opener = Mock(side_effect=open_log)
         with (
-            patch("selective_promotion_executor.read_private_file", return_value=json.dumps(staged).encode()),
-            patch("selective_promotion_executor.observe_candidate", return_value=self.observe(1, 2)),
-            patch("selective_promotion_executor.build_opener", return_value=Mock(open=opener)),
-            patch("selective_promotion_executor.request_github_squash") as squash,
+            patch("agf.promotion.executor.read_private_file", return_value=json.dumps(staged).encode()),
+            patch("agf.promotion.executor.observe_candidate", return_value=self.observe(1, 2)),
+            patch("agf.promotion.executor.build_opener", return_value=Mock(open=opener)),
+            patch("agf.promotion.executor.request_github_squash") as squash,
         ):
             result = run_prepared_promotion(transport, "fixture", project,
                                             project_token="fixture", journal_path=self.journal_path)

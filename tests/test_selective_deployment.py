@@ -12,7 +12,7 @@ from deployment_attestation import attest
 from deployment_schedule import run_deployments
 from deployment_state import DeploymentState
 from mvp_store import Store
-from selective_promotion_merge import SelectiveMergeJournal
+from agf.promotion.merge import SelectiveMergeJournal
 
 
 class SelectiveDeploymentTests(unittest.TestCase):

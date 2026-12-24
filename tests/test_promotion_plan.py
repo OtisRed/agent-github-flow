@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from promotion_plan import closed_prefix, issue_reference
+from agf.promotion.prefix_plan import closed_prefix, issue_reference
 
 
 class PromotionPlanTests(unittest.TestCase):

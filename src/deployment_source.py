@@ -1,9 +1,9 @@
 """Read GitHub branch and check-run evidence for a deployment attempt."""
 from urllib.parse import urlencode
 
-from promotion_plan import SHA
+from agf.promotion.prefix_plan import SHA
 from pr_admission_checks import tests_state
-from selective_promotion_receipt import read_confirmed_result
+from agf.promotion.receipt import read_confirmed_result
 
 MAX_PAGES = 10
 MERGE_COMMIT_QUERY = '''query($owner:String!,$repo:String!,$number:Int!){

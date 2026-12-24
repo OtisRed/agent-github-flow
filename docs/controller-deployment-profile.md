@@ -38,7 +38,7 @@ Bieżąca procedura operatora AGF:
    Wybierz zamknięty cykl w `done`, komplet powiązanych PR oraz wymagane
    zależności. Sprawdź ich obecność na `smoke` i wcześniejsze promocje w rejestrze.
 2. Przygotuj kandydata na aktualnym `main` przez
-   [narzędzie budowania](../src/selective_promotion_candidate.py). Porównaj
+   [narzędzie budowania](../src/agf/promotion/candidate.py). Porównaj
    jego drzewo z oczekiwanym zakresem. Otwórz PR kandydata do `main` i zachowaj
    manifest. Zmiana bazy lub kandydata wymaga ponownego sprawdzenia CI.
 3. Potwierdź zielony `verify` kandydata oraz zaufaną definicję workflow, ID
