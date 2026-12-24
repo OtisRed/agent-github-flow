@@ -36,7 +36,7 @@ class ConfigurationTests(unittest.TestCase):
             validate_config(self.config)
 
     def test_promotion_modes_are_explicit_and_preserve_legacy_opt_in(self):
-        from promotion_schedule import promotion_mode
+        from agf.promotion.schedule import promotion_mode
 
         self.assertEqual(promotion_mode(self.project), 'paused')
         self.project['promotion_enabled'] = True

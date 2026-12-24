@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from selective_promotion_ci import TRUSTED_CHECKOUT, TRUSTED_JOB, TRUSTED_PATH, verify_candidate_ci
+from agf.promotion.ci import TRUSTED_CHECKOUT, TRUSTED_JOB, TRUSTED_PATH, verify_candidate_ci
 
 
 class SelectiveCiTests(unittest.TestCase):

@@ -27,10 +27,10 @@ from mvp_scan import (Rotation, ScanBacklog, collect_in_background, initial_nigh
                       queue_report, record_candidates, stage_one)
 from mvp_store import Store
 from mvp_worker import process_one
-from promotion_plan import SHA
-from promotion_schedule import promotion_mode, run_promotions
-from selective_promotion_executor import forward_sync_retry_due, notice_retry_due, run_prepared_promotion
-from selective_promotion_merge import SelectiveMergeJournal
+from agf.promotion.prefix_plan import SHA
+from agf.promotion.schedule import promotion_mode, run_promotions
+from agf.promotion.executor import forward_sync_retry_due, notice_retry_due, run_prepared_promotion
+from agf.promotion.merge import SelectiveMergeJournal
 from deployment_schedule import run_deployments
 from deployment_source import deployment_checks, deployment_targets
 from deployment_state import DeploymentState

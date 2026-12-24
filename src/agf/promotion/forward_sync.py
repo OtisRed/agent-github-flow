@@ -8,8 +8,8 @@ import tempfile
 from urllib.parse import urlencode
 
 from mvp_errors import GitHubRequestError
-from promotion_plan import SHA
-from selective_promotion_flow import prepare_forward_sync
+from agf.promotion.prefix_plan import SHA
+from agf.promotion.flow import prepare_forward_sync
 
 ENABLE_AUTO_MERGE = """mutation($id:ID!) {
   enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:MERGE}) {
