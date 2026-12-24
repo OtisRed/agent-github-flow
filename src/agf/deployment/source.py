@@ -155,7 +155,7 @@ def promoted_scope(transport, token, owner, repository, repository_id, commit, s
     if not isinstance(repo, dict) or repo.get('id') != repository_id:
         raise ValueError('Repository identity changed')
     if historical_pin is not None:
-        from deployment_historical import historical_scope, validate_historical_pin
+        from agf.deployment.historical import historical_scope, validate_historical_pin
         validate_historical_pin(historical_pin)
         if historical_pin['main'] == commit:
             if selective_state_path is not None:

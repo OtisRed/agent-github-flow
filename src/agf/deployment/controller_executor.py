@@ -1,0 +1,236 @@
+"""Versioned AGF main executor. Install from a reviewed, root-owned release."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath
+
+import agf.deployment.release_runtime as runtime
+
+
+STATE = Path('/var/lib/agf-controller-executor')
+HANDOVER = Path('/etc/agf-controller-executor-handover.json')
+MAX_ARCHIVE = 100 * 1024 * 1024
+TIMEOUT = 740
+RELOAD_TIMEOUT = 60
+RESTART_TIMEOUT = 120
+READINESS_TIMEOUT = 25
+FAILURES = (OSError, RuntimeError, ValueError, subprocess.SubprocessError, tarfile.TarError)
+PIN_SHA = re.compile(rb'(?m)^Environment=AGF_RELEASE_SHA=([a-f0-9]{40})$')
+
+
+def current_pin():
+    runtime._trusted_path(str(runtime.PIN))
+    contents = runtime.PIN.read_bytes()
+    match = PIN_SHA.search(contents)
+    if match is None:
+        raise ValueError('Missing managed release pin')
+    sha = match[1].decode()
+    if contents != runtime.pin_text(sha):
+        raise ValueError('Unexpected managed release pin')
+    return sha
+
+
+def helper(name, data, *, timeout, output=None):
+    # Resolve the helper in this installed executor release, never in a candidate.
+    script = Path(__file__).resolve().parents[2] / name
+    runtime._trusted_path(str(script))
+    args = ('runuser', '-u', 'agent-flow', '--', '/usr/bin/python3', '-B',
+            str(script), str(runtime.CONFIG))
+    if output is None:
+        return runtime.command(*args, input_data=data, timeout=timeout)
+    subprocess.run(args, input=data, stdout=output, stderr=subprocess.DEVNULL,
+                   check=True, timeout=timeout, env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'})
+
+
+def unpack(stream, root):
+    names = set()
+    expanded = 0
+    with tarfile.open(fileobj=stream, mode='r|') as archive:
+        for member in archive:
+            path = PurePosixPath(member.name)
+            if (path.is_absolute() or not path.parts or '..' in path.parts
+                    or '\\' in member.name or path in names or len(names) >= 10000):
+                raise ValueError('Unsafe release path')
+            names.add(path)
+            destination = root.joinpath(*path.parts)
+            if member.isdir():
+                destination.mkdir(mode=0o755, parents=True, exist_ok=True)
+                continue
+            expanded += member.size
+            if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.sparse is not None or member.size < 0 or expanded > MAX_ARCHIVE:
+                raise ValueError('Unsafe release entry')
+            destination.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            with archive.extractfile(member) as source, destination.open('xb') as target:
+                shutil.copyfileobj(source, target)
+                os.fchmod(target.fileno(), 0o755 if member.mode & 0o111 else 0o644)
+                target.flush()
+                os.fsync(target.fileno())
+
+
+@contextmanager
+def prepare(request):
+    sha = request['commit']
+    destination = runtime.release(sha)
+    runtime._trusted_path(str(destination.parent), directory=True)
+    if destination.exists() or destination.is_symlink():
+        raise ValueError('An unreceipted release already exists')
+    data = json.dumps({'request': request, 'ref': 'main'}).encode()
+    with tempfile.TemporaryFile(dir=STATE) as archive:
+        helper('deployment_archive.py', data, timeout=TIMEOUT, output=archive)
+        if archive.tell() > MAX_ARCHIVE + 41:
+            raise ValueError('Oversized archive')
+        archive.seek(0)
+        if archive.read(41) != (sha + '\n').encode():
+            raise ValueError('Archive SHA mismatch')
+        stage = Path(tempfile.mkdtemp(prefix='.agf-stage-', dir=destination.parent))
+        try:
+            unpack(archive, stage)
+            if not (stage / 'src/mvp_service.py').is_file():
+                raise ValueError('Missing release entry point')
+            # The install and pin are separate. Journal intent before publishing
+            # the release; an interruption after that point requires readback.
+            stage.chmod(0o755)
+            yield stage
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage)
+
+
+def attest(request):
+    approved = helper('deployment_attestation.py', runtime._request(request).encode(), timeout=75)
+    if json.loads(approved) != {'confirmed': True}:
+        raise ValueError('Deployment authorization changed')
+
+
+def observe(sha, port):
+    return current_pin() == sha and runtime.ready(sha, port, 2)
+
+
+def run_stage(phase, name, limit, action):
+    started = time.monotonic()
+    outcome = 'failed'
+    try:
+        action()
+    except subprocess.TimeoutExpired:
+        outcome = 'timeout'
+        raise
+    else:
+        outcome = 'ok'
+    finally:
+        elapsed = time.monotonic() - started
+        print(f'AGF executor: phase={phase} stage={name} result={outcome} '
+              f'seconds={elapsed:.2f} limit={limit}', file=sys.stderr, flush=True)
+
+
+def activate(sha, port, phase):
+    def confirm():
+        if not runtime.ready(sha, port, READINESS_TIMEOUT):
+            raise subprocess.TimeoutExpired('controller-readiness', READINESS_TIMEOUT)
+
+    run_stage(phase, 'daemon-reload', RELOAD_TIMEOUT,
+              lambda: runtime.command('systemctl', 'daemon-reload', timeout=RELOAD_TIMEOUT))
+    run_stage(phase, 'restart', RESTART_TIMEOUT,
+              lambda: runtime.command('systemctl', 'restart', runtime.UNIT, timeout=RESTART_TIMEOUT))
+    run_stage(phase, 'readiness', READINESS_TIMEOUT, confirm)
+
+
+def execute(action, request, *, port):
+    commit = request['commit']
+    baseline = current_pin()
+    if request['id'].startswith('bootstrap-'):
+        if action == 'status' and request['changes'] == [] and commit == baseline and observe(baseline, port):
+            return runtime.result(request, 'succeeded', baseline)
+        raise ValueError('Invalid bootstrap query')
+
+    receipt = STATE / (commit + '.json')
+
+    def persist(status, previous):
+        runtime.atomic_write(receipt, json.dumps({'request': request, 'baseline': previous,
+                                                'status': status}).encode())
+
+    if receipt.exists():
+        saved = runtime.load_json(receipt)
+        previous = saved['baseline']
+        runtime.release(previous)
+        if saved['request'] != request:
+            raise ValueError('Request differs from the receipt')
+        status = saved['status']
+        if status == 'running' and action == 'status' and observe(commit, port):
+            status = 'succeeded'
+            persist(status, previous)
+        if status == 'rollback' and action == 'status' and observe(previous, port):
+            status = 'failed'
+            persist(status, previous)
+        observed = {'succeeded': commit, 'failed': previous}.get(status)
+        if observed and observe(observed, port):
+            return runtime.result(request, status, observed)
+        raise RuntimeError('Attempt requires reconciliation')
+    if action == 'status' and baseline == commit and HANDOVER.exists():
+        handover = runtime.target_request(runtime.load_json(HANDOVER))
+        if handover == request and observe(commit, port):
+            runtime.check_release(commit)
+            persist('succeeded', commit)
+            return runtime.result(request, 'succeeded', commit)
+    if action != 'deploy' or baseline == commit or not observe(baseline, port):
+        raise RuntimeError('No confirmed attempt or healthy baseline')
+    runtime.check_release(baseline)
+
+    try:
+        with prepare(request) as stage:
+            attest(request)
+            if not observe(baseline, port):
+                raise RuntimeError('Baseline changed')
+            persist('running', baseline)
+            install(stage, commit)
+    except FAILURES:
+        print('AGF executor: package or admission failed', file=sys.stderr, flush=True)
+        if not observe(baseline, port):
+            raise
+        persist('failed', baseline)
+        return runtime.result(request, 'failed', baseline)
+
+    try:
+        runtime.atomic_write(runtime.PIN, runtime.pin_text(commit))
+        activate(commit, port, 'candidate')
+    except FAILURES:
+        print('AGF executor: candidate start failed, restoring baseline', file=sys.stderr, flush=True)
+        persist('rollback', baseline)
+        runtime.atomic_write(runtime.PIN, runtime.pin_text(baseline))
+        activate(baseline, port, 'rollback')
+        status, observed = 'failed', baseline
+    else:
+        status, observed = 'succeeded', commit
+    persist(status, baseline)
+    return runtime.result(request, status, observed)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def install(stage, commit):
+    for directory, _, _ in os.walk(stage, topdown=False):
+        os.chmod(directory, 0o755)
+        sync_directory(directory)
+    os.rename(stage, runtime.release(commit))
+    sync_directory(stage.parent)
+    runtime.check_release(commit)
+
+
+if __name__ == '__main__':
+    try:
+        runtime.serve_request(STATE, execute)
+    except FAILURES + (TypeError, KeyError):
+        # Keep payloads and credentials out of stdout and the journal.
+        raise SystemExit(1)

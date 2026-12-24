@@ -3,7 +3,7 @@ import json
 
 from agf.issues.decision import _date
 from mvp_errors import GitHubRequestError
-from deployment_source import pull_request_merge_oid
+from agf.deployment.source import pull_request_merge_oid
 from agf.promotion.prefix_plan import SHA
 from agf.promotion.github import ObservationError, _completed_cycle, _pages, _require
 

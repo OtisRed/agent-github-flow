@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from deployment_archive import fetch_archive
+from agf.deployment.archive import fetch_archive
 
 
 class ArchiveTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_emits_only_verified_sha_and_archive(self):
         output = io.BytesIO()
-        with patch('deployment_archive.attest', return_value=True), patch('deployment_archive.verify_head_and_ci', return_value=True):
+        with patch('agf.deployment.archive.attest', return_value=True), patch('agf.deployment.archive.verify_head_and_ci', return_value=True):
             fetch_archive(self.config, self.req, 'smoke', 'synthetic-token', object(), output, run=self.run_git)
         self.assertEqual(output.getvalue(), ('a' * 40 + '\n').encode() + b'synthetic tar')
         self.assertNotIn(b'synthetic-token', output.getvalue())
@@ -39,11 +39,11 @@ class ArchiveTests(unittest.TestCase):
             if 'rev-parse' in args:
                 return SimpleNamespace(stdout=('b' * 40 + '\n').encode())
             return self.run_git(args, **kwargs)
-        with patch('deployment_archive.attest', return_value=True), patch('deployment_archive.verify_head_and_ci', return_value=True):
+        with patch('agf.deployment.archive.attest', return_value=True), patch('agf.deployment.archive.verify_head_and_ci', return_value=True):
             with self.assertRaisesRegex(ValueError, 'differs'):
                 fetch_archive(self.config, self.req, 'smoke', 'token', object(), output, run=stale)
         self.assertEqual(output.getvalue(), b'')
-        with patch('deployment_archive.attest', return_value=False):
+        with patch('agf.deployment.archive.attest', return_value=False):
             with self.assertRaisesRegex(ValueError, 'Unconfirmed'):
                 fetch_archive(self.config, self.req, 'smoke', 'token', object(), output, run=self.run_git)
         self.assertEqual(output.getvalue(), b'')
@@ -54,9 +54,9 @@ class ArchiveTests(unittest.TestCase):
             'main': [{'context': 'verify', 'app_id': 1}],
             'smoke': [{'context': 'build-chef-test', 'app_id': 2}],
         }
-        with patch('deployment_archive.attest', return_value=True), \
-                patch('deployment_archive.branch_head', return_value='a' * 40), \
-                patch('deployment_archive.verify_head_and_ci', return_value=True) as verify:
+        with patch('agf.deployment.archive.attest', return_value=True), \
+                patch('agf.deployment.archive.branch_head', return_value='a' * 40), \
+                patch('agf.deployment.archive.verify_head_and_ci', return_value=True) as verify:
             fetch_archive(self.config, self.req, 'smoke', 'token', object(), io.BytesIO(), run=self.run_git)
         self.assertEqual([call.args[4:] for call in verify.call_args_list],
                          [('smoke', 'a' * 40, (('build-chef-test', 2),))] * 2)

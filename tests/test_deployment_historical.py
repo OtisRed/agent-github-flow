@@ -6,8 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from deployment_historical import historical_scope, validate_historical_pin
-from deployment_source import deployment_token_purpose, promoted_scope
+from agf.deployment.historical import historical_scope, validate_historical_pin
+from agf.deployment.source import deployment_token_purpose, promoted_scope
 
 
 class HistoricalTests(unittest.TestCase):
@@ -137,7 +137,7 @@ class HistoricalTests(unittest.TestCase):
                            NoReceipt(), historical_pin='bad')
 
     def test_scope_is_independently_rechecked_during_attestation(self):
-        from deployment_attestation import attest
+        from agf.deployment.attestation import attest
         request = {'id': 'main-' + 'a'*40, 'repository_id': 20, 'target': 'main',
                    'commit': 'a'*40, 'changes': ['issue-1']}
         class Store:
@@ -145,7 +145,7 @@ class HistoricalTests(unittest.TestCase):
         project = {'repository_id': 20, 'deployment_enabled': True, 'owner': 'example',
                    'repository': 'repo', 'deployment_historical_pin': self.pin,
                    'deployment_checks': {'main': [{'context': 'verify', 'app_id': 7}]}}
-        with patch('deployment_attestation.verify_head_and_ci', return_value=True):
+        with patch('agf.deployment.attestation.verify_head_and_ci', return_value=True):
             self.assertTrue(attest({'projects': [project]}, request, 'token', Store(), self.transport))
             self.candidate_files[0]['sha'] = '0'*40
             with self.assertRaises(ValueError):

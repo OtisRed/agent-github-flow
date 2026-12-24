@@ -1,7 +1,7 @@
 """Derive and dispatch one current trusted-branch deployment."""
-from deployment_source import branch_head, promoted_scope, verify_head_and_ci
-from deployment_worker import run_deployment_once
-from deployment_worker import _result
+from agf.deployment.source import branch_head, promoted_scope, verify_head_and_ci
+from agf.deployment.worker import run_deployment_once
+from agf.deployment.worker import _result
 
 
 def bootstrap_current_main(transport, token, owner, repository, repository_id, required, store, execute):

@@ -3,7 +3,7 @@
 The caller supplies authenticated GitHub verification and a fixed trusted
 executor. An exception after dispatch is uncertain, not a reason to retry.
 """
-from deployment_state import SHA, _request
+from agf.deployment.state import SHA, _request
 
 
 def _result(request, result):

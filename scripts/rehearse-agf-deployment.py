@@ -144,8 +144,8 @@ def project_executor(root, sha):
 
 def request_deployment(root, sha):
     sys.path.insert(0, str(SOURCE))
-    from deployment_state import DeploymentState
-    from deployment_worker import run_deployment_once
+    from agf.deployment.state import DeploymentState
+    from agf.deployment.worker import run_deployment_once
 
     def launch_executor(_request):
         command('systemd-run', '--quiet', '--collect', '--unit=' + unit(root, 'executor'),
@@ -161,8 +161,8 @@ def request_deployment(root, sha):
 
 def rehearse(root):
     sys.path.insert(0, str(SOURCE))
-    from deployment_state import DeploymentState
-    from deployment_worker import reconcile_deployment, run_deployment_once
+    from agf.deployment.state import DeploymentState
+    from agf.deployment.worker import reconcile_deployment, run_deployment_once
 
     check_root(root)
     shutil.copyfile(__file__, root / 'rehearsal.py')

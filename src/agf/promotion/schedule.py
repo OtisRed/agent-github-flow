@@ -11,9 +11,9 @@ from zoneinfo import ZoneInfo
 from mvp_credentials import AppToken
 from agf.github.transport import request
 from agf.promotion.prefix_runner import promotion_step
-from deployment_state import DeploymentState
-from deployment_schedule import trusted_executor
-from deployment_worker import _result
+from agf.deployment.state import DeploymentState
+from agf.deployment.schedule import trusted_executor
+from agf.deployment.worker import _result
 
 
 def promotion_mode(project):

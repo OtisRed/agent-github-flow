@@ -4,9 +4,9 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from deployment_state import DeploymentState
-from deployment_worker import run_deployment_once, reconcile_deployment
-from deployment_executor import ProjectExecutor
+from agf.deployment.state import DeploymentState
+from agf.deployment.worker import run_deployment_once, reconcile_deployment
+from agf.deployment.client import ProjectExecutor
 
 
 class DeploymentWorkerTests(unittest.TestCase):

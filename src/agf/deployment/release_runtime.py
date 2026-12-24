@@ -10,8 +10,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from deployment_state import SHA, _request
-from ondemand_executor import _trusted_path
+from agf.deployment.state import SHA, _request
+from agf.deployment.project_executor import _trusted_path
 
 
 UNIT = 'agent-github-flow-mvp.service'

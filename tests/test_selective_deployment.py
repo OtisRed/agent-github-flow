@@ -8,9 +8,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from deployment_attestation import attest
-from deployment_schedule import run_deployments
-from deployment_state import DeploymentState
+from agf.deployment.attestation import attest
+from agf.deployment.schedule import run_deployments
+from agf.deployment.state import DeploymentState
 from agf.controller.store import Store
 from agf.promotion.merge import SelectiveMergeJournal
 
@@ -83,7 +83,7 @@ class SelectiveDeploymentTests(unittest.TestCase):
     def poll(self):
         stop = Mock()
         stop.is_set.side_effect = lambda: bool(stop.wait.called)
-        with patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'), redirect_stdout(io.StringIO()):
+        with patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'), redirect_stdout(io.StringIO()):
             run_deployments(stop, self.config, b'fixture', transport=self.github,
                             executor_factory=lambda _: self.executor)
 

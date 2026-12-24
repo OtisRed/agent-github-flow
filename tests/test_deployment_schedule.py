@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import patch, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from deployment_schedule import run_deployments
-from deployment_state import DeploymentState
+from agf.deployment.schedule import run_deployments
+from agf.deployment.state import DeploymentState
 from agf.promotion.schedule import run_promotions
 
 
@@ -29,9 +29,9 @@ class ScheduleTests(unittest.TestCase):
         calls = []
         def dispatch(_transport, _token, _owner, _repo, _id, target, _required, _store, _execute):
             calls.append(target); return 'succeeded'
-        with patch('deployment_schedule.DeploymentState', return_value=Mock(get=lambda _: {'status':'succeeded'}, unresolved=lambda _: None)), \
-                patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'), \
-                patch('deployment_schedule.dispatch_current', side_effect=dispatch), contextlib.redirect_stdout(io.StringIO()):
+        with patch('agf.deployment.schedule.DeploymentState', return_value=Mock(get=lambda _: {'status':'succeeded'}, unresolved=lambda _: None)), \
+                patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'), \
+                patch('agf.deployment.schedule.dispatch_current', side_effect=dispatch), contextlib.redirect_stdout(io.StringIO()):
             run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: lambda _: None)
         self.assertEqual(calls, ['main', 'smoke'])
 
@@ -39,9 +39,9 @@ class ScheduleTests(unittest.TestCase):
         calls = []
         def dispatch(_transport, _token, _owner, _repo, _id, target, _required, _store, _execute):
             calls.append(target); return 'not-verified'
-        with patch('deployment_schedule.DeploymentState', return_value=Mock(get=lambda _: {'status':'succeeded'}, unresolved=lambda _: None)), \
-                patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'), \
-                patch('deployment_schedule.dispatch_current', side_effect=dispatch), contextlib.redirect_stdout(io.StringIO()):
+        with patch('agf.deployment.schedule.DeploymentState', return_value=Mock(get=lambda _: {'status':'succeeded'}, unresolved=lambda _: None)), \
+                patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'), \
+                patch('agf.deployment.schedule.dispatch_current', side_effect=dispatch), contextlib.redirect_stdout(io.StringIO()):
             run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: lambda _: None)
         self.assertEqual(calls, ['main'])
 
@@ -79,7 +79,7 @@ class ScheduleTests(unittest.TestCase):
             store.transition(smoke_request, 'reserved', 'running')
             store.transition(smoke_request, 'running', 'succeeded')
             self.config['deployment_state_path'] = str(store.path)
-            with patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'), \
+            with patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'), \
                     contextlib.redirect_stdout(io.StringIO()):
                 run_deployments(OneTurn(), self.config, b'fixture', transport=github,
                                 executor_factory=lambda _: executor)
@@ -118,8 +118,8 @@ class ScheduleTests(unittest.TestCase):
             state = DeploymentState(Path(folder) / 'state')
             state.initialize()
             self.config['deployment_state_path'] = str(state.path)
-            with patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'), \
-                    patch('deployment_schedule.bootstrap_current_main') as bootstrap, \
+            with patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'), \
+                    patch('agf.deployment.schedule.bootstrap_current_main') as bootstrap, \
                     patch('agf.promotion.schedule.AppToken', return_value=lambda: 'fixture'), \
                     patch('agf.promotion.schedule.datetime') as clock, \
                     patch('agf.promotion.schedule.promotion_step', return_value='merged') as promote, \
@@ -154,8 +154,8 @@ class ScheduleTests(unittest.TestCase):
                 executor.status.side_effect = ValueError('timeout')
                 executor.retry_status.return_value = {'status': 'not-started',
                     'request': req if matches else {**req, 'commit': 'b'*40}}
-                with (patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'),
-                      patch('deployment_schedule.dispatch_current', return_value='unknown') as dispatch,
+                with (patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'),
+                      patch('agf.deployment.schedule.dispatch_current', return_value='unknown') as dispatch,
                       contextlib.redirect_stdout(io.StringIO())):
                     run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: executor)
                     self.assertEqual(state.get_attempt(req)['status'], expected)
@@ -184,9 +184,9 @@ class ScheduleTests(unittest.TestCase):
             self.config['deployment_state_path'] = str(state.path)
             self.config['projects'][0].update(deployment_smoke_only=True, deployment_auto_retry_unstarted=True)
             executor = Mock()
-            with (patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'),
+            with (patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'),
                   patch.object(DeploymentState, 'automatic_retry_halted', side_effect=OSError('unavailable')) as budget,
-                  patch('deployment_schedule.dispatch_current') as dispatch):
+                  patch('agf.deployment.schedule.dispatch_current') as dispatch):
                 run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: executor)
             budget.assert_called_once_with(req)
             self.assertEqual(executor.mock_calls, [])
@@ -202,10 +202,10 @@ class ScheduleTests(unittest.TestCase):
             state.reserve(req)
             before = state.get_attempt(req)
             self.config['deployment_state_path'] = str(state.path)
-            with (patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'),
-                  patch('deployment_schedule.branch_head', return_value=sha),
-                  patch('deployment_schedule.bootstrap_current_main', return_value='blocked') as bootstrap,
-                  patch('deployment_schedule.dispatch_current') as dispatch):
+            with (patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'),
+                  patch('agf.deployment.schedule.branch_head', return_value=sha),
+                  patch('agf.deployment.schedule.bootstrap_current_main', return_value='blocked') as bootstrap,
+                  patch('agf.deployment.schedule.dispatch_current') as dispatch):
                 run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: Mock())
             bootstrap.assert_called_once()
             dispatch.assert_not_called()
@@ -216,9 +216,9 @@ class ScheduleTests(unittest.TestCase):
         stop.is_set.side_effect = lambda: stop.wait.call_count >= 4
         self.config['projects'][0].update(deployment_smoke_only=True)
         out, err = io.StringIO(), io.StringIO()
-        with (patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'),
-              patch('deployment_schedule.DeploymentState', return_value=Mock(get=lambda _: None, unresolved=lambda _: None)),
-              patch('deployment_schedule.dispatch_current', side_effect=[OSError(), OSError(), 'succeeded', OSError()]) as dispatch,
+        with (patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'),
+              patch('agf.deployment.schedule.DeploymentState', return_value=Mock(get=lambda _: None, unresolved=lambda _: None)),
+              patch('agf.deployment.schedule.dispatch_current', side_effect=[OSError(), OSError(), 'succeeded', OSError()]) as dispatch,
               contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
             run_deployments(stop, self.config, b'fixture', executor_factory=lambda _: Mock())
         self.assertEqual(err.getvalue().splitlines(), ['FLOW attention: deployment-blocked repo=3 target=smoke'] * 2)
@@ -234,8 +234,8 @@ class ScheduleTests(unittest.TestCase):
                 def status(self, request):
                     return {'id': request['id'], 'target': request['target'], 'commit': request['commit'],
                             'observed_commit': request['commit'], 'status': 'succeeded'}
-            with patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'), \
-                    patch('deployment_schedule.dispatch_current', return_value='succeeded'), contextlib.redirect_stdout(io.StringIO()):
+            with patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'), \
+                    patch('agf.deployment.schedule.dispatch_current', return_value='succeeded'), contextlib.redirect_stdout(io.StringIO()):
                 run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: Executor())
             self.assertEqual(state.get(3)['status'], 'succeeded')
 
@@ -245,9 +245,9 @@ class ScheduleTests(unittest.TestCase):
             req = {'id': 'smoke-' + 'a'*40, 'repository_id': 3, 'target': 'smoke', 'commit': 'a'*40, 'changes': []}
             state.reserve(req)
             self.config['deployment_state_path'] = str(state.path)
-            with patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'), \
-                    patch('deployment_schedule.branch_head', return_value='b'*40, create=True), \
-                    patch('deployment_schedule.dispatch_current', return_value='succeeded'), contextlib.redirect_stdout(io.StringIO()):
+            with patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'), \
+                    patch('agf.deployment.schedule.branch_head', return_value='b'*40, create=True), \
+                    patch('agf.deployment.schedule.dispatch_current', return_value='succeeded'), contextlib.redirect_stdout(io.StringIO()):
                 run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: lambda _: None)
             self.assertEqual(state.get_attempt(req)['status'], 'superseded')
 
@@ -262,9 +262,9 @@ class ScheduleTests(unittest.TestCase):
                 if len(calls) == 1:
                     state.transition(req, 'reserved', 'running'); state.transition(req, 'running', 'succeeded')
                 return 'succeeded'
-            with patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'), \
-                    patch('deployment_schedule.branch_head', return_value='a'*40, create=True), \
-                    patch('deployment_schedule.dispatch_current', side_effect=dispatch), contextlib.redirect_stdout(io.StringIO()):
+            with patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'), \
+                    patch('agf.deployment.schedule.branch_head', return_value='a'*40, create=True), \
+                    patch('agf.deployment.schedule.dispatch_current', side_effect=dispatch), contextlib.redirect_stdout(io.StringIO()):
                 run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: lambda _: None)
             self.assertEqual(calls[0], 'smoke')
             self.assertEqual(state.get_attempt(req)['status'], 'succeeded')
@@ -274,9 +274,9 @@ class ScheduleTests(unittest.TestCase):
             state = DeploymentState(Path(folder) / 'state'); state.initialize()
             req = {'id': 'smoke-' + 'a'*40, 'repository_id': 3, 'target': 'smoke', 'commit': 'a'*40, 'changes': []}
             state.reserve(req); self.config['deployment_state_path'] = str(state.path)
-            with patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'), \
-                    patch('deployment_schedule.branch_head', side_effect=OSError('offline')), \
-                    patch('deployment_schedule.dispatch_current') as dispatch, contextlib.redirect_stderr(io.StringIO()):
+            with patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'), \
+                    patch('agf.deployment.schedule.branch_head', side_effect=OSError('offline')), \
+                    patch('agf.deployment.schedule.dispatch_current') as dispatch, contextlib.redirect_stderr(io.StringIO()):
                 run_deployments(OneTurn(), self.config, b'fixture', executor_factory=lambda _: lambda _: None)
             self.assertEqual(state.get_attempt(req)['status'], 'reserved')
             dispatch.assert_not_called()
@@ -290,9 +290,9 @@ class ScheduleTests(unittest.TestCase):
             return lambda _: None
         def dispatch(_transport, _token, _owner, _repo, repo_id, target, _required, _store, _execute):
             calls.append((repo_id, target)); return 'succeeded'
-        with patch('deployment_schedule.DeploymentState', return_value=Mock(get=lambda _: {'status':'succeeded'}, unresolved=lambda _: None)), \
-                patch('deployment_schedule.AppToken', return_value=lambda: 'fixture'), \
-                patch('deployment_schedule.dispatch_current', side_effect=dispatch), \
+        with patch('agf.deployment.schedule.DeploymentState', return_value=Mock(get=lambda _: {'status':'succeeded'}, unresolved=lambda _: None)), \
+                patch('agf.deployment.schedule.AppToken', return_value=lambda: 'fixture'), \
+                patch('agf.deployment.schedule.dispatch_current', side_effect=dispatch), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             run_deployments(OneTurn(), self.config, b'fixture', executor_factory=factory)
         self.assertEqual(calls, [(4, 'main'), (4, 'smoke')])

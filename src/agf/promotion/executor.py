@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, build_opener
 
-from deployment_source import pull_request_merge_oid
+from agf.deployment.source import pull_request_merge_oid
 from mvp_credentials import read_private_file
 from agf.issues.decision import _id
 from mvp_errors import GitHubRequestError
