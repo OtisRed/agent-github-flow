@@ -84,6 +84,13 @@ class NightlyControllerTests(unittest.TestCase):
             (4, "archive lock busy"), (5, "archive"), (5, "requeue 19"),
         ])
 
+    def test_archive_processes_only_one_card_per_turn(self):
+        actions = self.run_night(two_candidates=True)
+        self.assertEqual(actions[-5:], [
+            (4, "archive lock busy"), (5, "archive"), (5, "requeue 19"),
+            (6, "archive"), (6, "requeue 22"),
+        ])
+
     def test_queue_report_runs_once_when_minute_elapses_during_cooldown(self):
         with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
             self.run_night(report_due=True)
@@ -108,8 +115,8 @@ class NightlyControllerTests(unittest.TestCase):
                     self.assertIn("nightly complete", out.getvalue())
                     self.assertNotIn("FLOW attention: archive", err.getvalue())
 
-    def run_night(self, interruption=None, *, report_due=False):
-        from agf.archive import policy as archive_policy
+    def run_night(self, interruption=None, *, report_due=False, two_candidates=False):
+        from agf.archive import nightly as archive_nightly, policy as archive_policy
         from mvp_errors import GitHubRequestError
         import agf.controller.service as mvp_service
 
@@ -131,7 +138,7 @@ class NightlyControllerTests(unittest.TestCase):
             if tick == 1:  # Startup results arrive just after the night changes.
                 startup_results.put((20, [17, 21], 0))
                 startup_results.put(None)
-            return tick == (9 if interruption else 6)
+            return tick == (9 if interruption else 7 if two_candidates else 6)
 
         def now(_zone):
             return datetime(2026, 12, 16, 1, 59, 59) if tick < 1 else datetime(2026, 12, 16, 2, 0, tick)
@@ -158,11 +165,11 @@ class NightlyControllerTests(unittest.TestCase):
             if interruption == "plan" and tick == 4:
                 paused_until = tick + 1
                 raise GitHubRequestError("http-429", retry_seconds=1)
-            return [(19,)]
+            return [(19,), (22,)] if two_candidates else [(19,)]
 
         def archive_one(_client, candidate, _now, *, evidence, progress):
             nonlocal paused_until
-            self.assertEqual(candidate, (19,))
+            self.assertEqual(candidate, (22,) if two_candidates and tick == 6 else (19,))
             actions.append((tick, "archive"))
             if tick == 5 and interruption and interruption != "plan":
                 paused_until = tick + 1
@@ -196,12 +203,14 @@ class NightlyControllerTests(unittest.TestCase):
             limits = SimpleNamespace(issue_reads_paused=lambda: tick == 2 or tick <= paused_until)
             clock = SimpleNamespace(monotonic=lambda: 60 if report_due and tick >= 2 else max(0, tick))
             threads = SimpleNamespace(Event=Mock(side_effect=[stop, Mock()]), Thread=Mock(return_value=thread))
-            with patch.object(archive_policy, "rate_limits", limits), patch.multiple(mvp_service, time=clock, rate_limits=limits, datetime=SimpleNamespace(now=now), threading=threads,
+            with (patch.object(archive_policy, "rate_limits", limits),
+                  patch.multiple(archive_nightly, archive_candidates=archive_candidates, archive_one=archive_one, rate_limits=limits),
+                  patch.multiple(mvp_service, time=clock, rate_limits=limits, datetime=SimpleNamespace(now=now), threading=threads,
                                 signal=signal, Store=Mock(return_value=store), AppToken=Mock(),
                                 GitHub=Mock(), build_readers=Mock(return_value={}),
                                 read_private_file=Mock(return_value=b"synthetic-token"), load_app_private_key=Mock(),
                                 make_server=Mock(return_value=server), collect_in_background=collect,
-                                archive_candidates=archive_candidates, archive_one=archive_one, _lock=lock):
+                                _lock=lock)):
                 mvp_service.run(config)
 
         server.shutdown.assert_called_once()
