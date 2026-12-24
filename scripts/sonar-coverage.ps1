@@ -10,7 +10,7 @@ $reports = Join-Path ([IO.Path]::GetTempPath()) "agf-sonar-$([guid]::NewGuid())"
 $null = New-Item -ItemType Directory -Path $reports
 $pythonReport = Join-Path $reports 'coverage.xml'
 $javascriptReport = Join-Path $reports 'lcov.info'
-$coverageScript = @'
+$coverageSetup = @'
 set -eu
 export PYTHONDONTWRITEBYTECODE=1
 export COVERAGE_FILE="$AGF_SONAR_REPORTS/.coverage"
@@ -30,13 +30,15 @@ CONFIG
 # Load the wheel from the Linux filesystem to avoid slow child startup on DrvFS.
 coverage_home=$(mktemp -d)
 wheel=coverage-7.13.4-py3-none-any.whl
-trap 'rm -f -- "$coverage_home/$wheel"; rmdir -- "$coverage_home"' EXIT
+trap 'rm -f -- "$coverage_home/$wheel"; rm -f -- "$coverage_home/.coverage"; rmdir -- "$coverage_home"' EXIT
 cp "$AGF_SONAR_REPORTS/$wheel" "$coverage_home/$wheel"
 export PYTHONPATH="$coverage_home/$wheel"
-python3 -c "import cryptography"
 run_coverage() {
     python3 -m coverage "$@"
 }
+'@
+$coverageScript = @'
+python3 -c "import cryptography"
 # The webhook tests start the receiver in a child Python process.
 receiver_config="$AGF_SONAR_REPORTS/.receiver-coveragerc"
 cp "$COVERAGE_RCFILE" "$receiver_config"
@@ -48,6 +50,13 @@ run_coverage xml -o "$AGF_SONAR_REPORTS/coverage.xml"
 # Preserve the final newline when passed from PowerShell.
 '@
 
+$executorCoverageScript = @'
+test "$(id -u)" -eq 0
+# Only the fixed synthetic socket-executor fixture runs as root.
+COVERAGE_FILE="$coverage_home/.coverage" run_coverage run -m unittest discover -s tests -p test_ondemand_executor.py -v
+cat "$coverage_home/.coverage" > "$AGF_SONAR_REPORTS/.coverage.ondemand"
+'@
+
 $previousWslEnv = $env:WSLENV
 $previousReports = $env:AGF_SONAR_REPORTS
 Push-Location -LiteralPath $root
@@ -56,7 +65,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Coverage download exited with $LASTEXITCODE." }
     $env:AGF_SONAR_REPORTS = $reports
     $env:WSLENV = (@($previousWslEnv, 'AGF_SONAR_REPORTS/p') | Where-Object { $_ }) -join ':'
-    ($coverageScript.Replace([string][char]13, '')) | & wsl.exe -d $Distribution -- bash -l -s
+    (($coverageSetup + "`n" + $executorCoverageScript).Replace([string][char]13, '')) |
+        & wsl.exe -d $Distribution --user root -- bash --noprofile --norc -s
+    if ($LASTEXITCODE -ne 0) { throw "Executor coverage exited with $LASTEXITCODE." }
+    (($coverageSetup + "`n" + $coverageScript).Replace([string][char]13, '')) |
+        & wsl.exe -d $Distribution -- bash -l -s
     if ($LASTEXITCODE -ne 0) { throw "Python coverage exited with $LASTEXITCODE." }
 
     [xml]$pythonCoverage = Get-Content -LiteralPath $pythonReport -Raw
