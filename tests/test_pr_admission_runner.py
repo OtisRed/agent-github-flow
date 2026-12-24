@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pr_admission_github import AdmissionReader
-from pr_admission_runner import admission_step
+from agf.admission.github import AdmissionReader
+from agf.admission.runner import admission_step
 
 
 class Gateway:

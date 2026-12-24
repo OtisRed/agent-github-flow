@@ -4,9 +4,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from dependabot_intake import intake_step
-from dependabot_journal import DependabotJournal
-from dependabot_plan import BOT_ID, marker
+from agf.dependabot.intake import intake_step
+from agf.dependabot.journal import DependabotJournal
+from agf.dependabot.plan import BOT_ID, marker
 from mvp_store import Store
 
 

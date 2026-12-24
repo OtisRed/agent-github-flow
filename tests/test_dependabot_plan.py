@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from dependabot_plan import BOT_ID, find_managed, inspect_pr, issue_body, marker
+from agf.dependabot.plan import BOT_ID, find_managed, inspect_pr, issue_body, marker
 
 
 class DependabotPlanTests(unittest.TestCase):

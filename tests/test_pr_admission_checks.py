@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pr_admission_checks import protected_checks, rulesets_do_not_bypass_smoke, tests_state
+from agf.admission.checks import protected_checks, rulesets_do_not_bypass_smoke, tests_state
 
 
 class CheckTests(unittest.TestCase):

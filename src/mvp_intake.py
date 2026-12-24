@@ -10,7 +10,7 @@ import json
 import sqlite3
 
 from webhook_ingress import ACTIONS, IGNORED_ISSUE_ACTIONS, MAX_BODY, SIGNATURE, positive_id
-from pr_admission import pr_issue_number
+from agf.admission.policy import pr_issue_number
 
 
 def _notify(wake, repo, number=None):

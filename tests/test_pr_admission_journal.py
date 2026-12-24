@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pr_admission_journal import CiRetryJournal, MergeJournal
+from agf.admission.journal import CiRetryJournal, MergeJournal
 from mvp_store import Store
 
 
@@ -56,7 +56,7 @@ class JournalTests(unittest.TestCase):
 
     def test_lost_merge_response_is_reconciled_after_restart_without_second_write(self):
         from mvp_errors import GitHubRequestError
-        from pr_admission_github import AdmissionReader
+        from agf.admission.github import AdmissionReader
 
         sha, base = "a" * 40, "b" * 40
         pr = {"number": 4, "state": "open", "draft": False, "auto_merge": None, "node_id": "PR_fixture",
