@@ -12,7 +12,7 @@ from deployment_source import branch_head, deployment_checks, deployment_targets
 from deployment_state import DeploymentState
 from deployment_worker import reconcile_deployment, validate_unstarted_proof
 from mvp_credentials import AppToken
-from mvp_github import request
+from agf.github.transport import request
 
 
 def trusted_executor(path):

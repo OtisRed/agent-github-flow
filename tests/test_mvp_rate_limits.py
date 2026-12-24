@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from mvp_errors import GitHubRequestError
-from mvp_github import request
+from agf.github.transport import request
 from mvp_rate_limits import Credential, RateLimits
 
 
@@ -22,7 +22,7 @@ class RateLimitsTests(unittest.TestCase):
         capture = redirect_stderr(self.log)
         capture.__enter__()
         self.addCleanup(capture.__exit__, None, None, None)
-        gate_patch = patch('mvp_github.rate_limits', self.gate)
+        gate_patch = patch('agf.github.transport.rate_limits', self.gate)
         gate_patch.start()
         self.addCleanup(gate_patch.stop)
 
@@ -42,7 +42,7 @@ class RateLimitsTests(unittest.TestCase):
             self.assertGreater(self.gate.app_delay(), 0)
         self.assertEqual(self.gate.app_delay(), 0)
 
-    @patch('mvp_github.build_opener')
+    @patch('agf.github.transport.build_opener')
     def test_429_suppresses_requests_and_backs_off_on_repeated_failures(self, build):
         opener = build.return_value
         opener.open.side_effect = HTTPError('secret-url', 429, 'secret-body', {}, None)
@@ -98,7 +98,7 @@ class RateLimitsTests(unittest.TestCase):
         self.assertIn('remaining=42', self.log.getvalue())
         self.assertNotIn('secret', self.log.getvalue())
 
-    @patch('mvp_github.build_opener')
+    @patch('agf.github.transport.build_opener')
     def test_graphql_rate_error_in_http_200_defers_credential(self, build):
         response = build.return_value.open.return_value.__enter__.return_value
         response.status = 200

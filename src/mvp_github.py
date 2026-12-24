@@ -9,18 +9,14 @@ import json
 import re
 import sys
 import time
-from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from agf.github.projects import MAX_PAGES, _node, read_done_items
+from agf.github.transport import API, request
 from mvp_decision import STATUSES, _date, _id
 from mvp_errors import GitHubRequestError, read_failure
-from request_counts import measure
-from mvp_rate_limits import explicit_limit_message, header_integer, is_confirmed_rate_limit, rate_limits
+from mvp_rate_limits import is_confirmed_rate_limit, rate_limits
 
-API = "https://api.github.com"
-MAX_RESPONSE = 8_000_000
-MAX_PAGES = 1000
 PROJECT_QUERY = """query($owner:String!,$number:Int!,$item:ID!){
  user(login:$owner){projectV2(number:$number){id}}
  node(id:$item){... on ProjectV2Item{id isArchived project{id
@@ -28,13 +24,6 @@ PROJECT_QUERY = """query($owner:String!,$number:Int!,$item:ID!){
    status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name optionId field{... on ProjectV2SingleSelectField{id}}}}}}
 }"""
 PROJECT_ID_QUERY = "query($owner:String!,$number:Int!){user(login:$owner){projectV2(number:$number){id}}}"
-PROJECT_BATCH_QUERY = """query($owner:String!,$number:Int!,$after:String){
- user(login:$owner){projectV2(number:$number){id
-   statusField:field(name:"Status"){... on ProjectV2SingleSelectField{id name dataType options{id name}}}
-   items(first:100,after:$after){nodes{id isArchived
-     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name optionId field{... on ProjectV2SingleSelectField{id}}}}}
-     pageInfo{hasNextPage endCursor}}}}}
-"""
 STATUS_MUTATION = """mutation($project:ID!,$item:ID!,$field:ID!,$value:ProjectV2FieldValue!){
  updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:$value}){projectV2Item{id}}}
 """
@@ -46,70 +35,6 @@ ARCHIVED_QUERY = """query($owner:String!,$number:Int!,$after:String,$query:Strin
 UNARCHIVE_MUTATION = """mutation($project:ID!,$item:ID!){
  unarchiveProjectV2Item(input:{projectId:$project,itemId:$item}){item{id}}}
 """
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *_args, **_kwargs):
-        return None
-
-
-def request(path, token, *, body=None):
-    """Perform one bounded request without retries or exposing failures."""
-    if (not isinstance(path, str) or not path.startswith("/") or path.startswith("//")
-            or not isinstance(token, str) or not token or re.search(r"[\s\x00-\x1f\x7f]", token)):
-        raise ValueError("Invalid GitHub request")
-    data = None if body is None else json.dumps(body).encode("utf-8")
-    req = Request(API + path, data=data, headers={"Accept": "application/vnd.github+json",
-        "Authorization": "Bearer " + token, "Content-Type": "application/json",
-        "X-GitHub-Api-Version": "2026-03-10"}, method="GET" if data is None else "POST")
-    resource = 'graphql' if path == '/graphql' else 'search' if path.startswith('/search/') else 'core'
-    with measure(token, resource), rate_limits.attempt(token, resource):
-        return _send(req, token, resource)
-
-
-def _send(req, token, resource):
-    try:
-        with build_opener(_NoRedirect()).open(req, timeout=10) as response:
-            raw = response.read(MAX_RESPONSE + 1)
-            if len(raw) > MAX_RESPONSE:
-                raise ValueError("GitHub response too large")
-            if not raw and response.status in (201, 202, 204):
-                return None, response.headers.get("Link")
-            result = json.loads(raw)
-            if resource == 'graphql' and isinstance(result, dict) and isinstance(result.get('errors'), list):
-                if any(isinstance(item, dict) and item.get('type') == 'RATE_LIMITED' for item in result['errors']):
-                    delay = rate_limits.response(token, resource, response.status, response.headers, rate_error=True)
-                    raise GitHubRequestError('graphql-rate-limit', retry_seconds=delay)
-            return result, response.headers.get("Link")
-    except HTTPError as exc:
-        code = exc.code
-        delay = None
-        if code in (403, 429):
-            explicit = False
-            if code == 403 and exc.fp is not None:
-                try:
-                    explicit = explicit_limit_message(exc.read(4096))
-                except OSError:
-                    pass
-            delay = rate_limits.response(token, resource, code, exc.headers or {}, rate_error=explicit)
-        if code in (401, 403, 404, 429):
-            category = 'http-' + str(code)
-        elif type(code) is int and 400 <= code < 500:
-            category = 'http-4xx'
-        elif type(code) is int and 500 <= code < 600:
-            category = 'http-5xx'
-            delay = header_integer(exc.headers or {}, 'Retry-After')
-        else:
-            category = 'http-other'
-        raise GitHubRequestError(category, retry_seconds=delay) from None
-    except URLError as exc:
-        raise GitHubRequestError('timeout' if isinstance(exc.reason, TimeoutError) else 'network') from None
-    except TimeoutError:
-        raise GitHubRequestError('timeout') from None
-    except OSError:
-        raise GitHubRequestError('network') from None
-    except (ValueError, UnicodeError):
-        raise GitHubRequestError('invalid-data') from None
 
 
 def closed_version(issue, item):
@@ -127,10 +52,6 @@ def closed_version(issue, item):
         return None
     identity = [issue["number"], issue["node_id"], item, issue["comments"], *dates]
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-
-
-def _node(value):
-    return isinstance(value, str) and 0 < len(value) <= 256 and re.fullmatch(r"[^\s\x00-\x1f\x7f]+", value)
 
 
 class GitHub:
@@ -294,67 +215,24 @@ class GitHub:
         raise ValueError("Archived Project page limit")
 
     def _batch_done_items(self):
-        """Return only fully identified done cards; reject incomplete inventories."""
-        cursor, seen, values, missing, project_id, field_spec = None, set(), {}, set(), None, None
-        for _ in range(MAX_PAGES):
-            data = self._graphql(PROJECT_BATCH_QUERY, {"owner": self.project_owner,
-                                                       "number": self.project_number, "after": cursor})
-            project = (data.get("user") or {}).get("projectV2") or {}
-            field = project.get("statusField") or {}
-            options = field.get("options")
-            if (not _node(project.get("id")) or not _node(field.get("id"))
-                    or field.get("name") != "Status" or field.get("dataType") != "SINGLE_SELECT"
-                    or not isinstance(options, list)):
-                raise ValueError("Invalid batch Project field")
-            mapping = {option.get("name"): option.get("id") for option in options if isinstance(option, dict)}
-            if (len(mapping) != len(options) or not STATUSES.issubset(mapping)
-                    or any(not _node(value) for value in mapping.values())):
-                raise ValueError("Invalid batch Project options")
-            spec = (field["id"], tuple(sorted(mapping.items())))
-            if project_id is not None and (project["id"] != project_id or spec != field_spec):
-                raise ValueError("Batch Project changed")
-            project_id, field_spec = project["id"], spec
-            page = project.get("items") or {}
-            nodes, info = page.get("nodes"), page.get("pageInfo")
-            if not isinstance(nodes, list) or len(nodes) > 100 or not isinstance(info, dict):
-                raise ValueError("Invalid batch Project page")
-            for item in nodes:
-                if (not isinstance(item, dict) or not _node(item.get("id")) or item["id"] in values
-                        or type(item.get("isArchived")) is not bool):
-                    raise ValueError("Invalid batch Project item")
-                status = item.get("status")
-                if status is not None and (not isinstance(status, dict) or status.get("name") not in mapping
-                        or status.get("optionId") != mapping[status["name"]]
-                        or (status.get("field") or {}).get("id") != field["id"]):
-                    raise ValueError("Invalid batch Project status")
-                values[item["id"]] = not item["isArchived"] and status is not None and status["name"] == "done"
-                if not item["isArchived"] and status is None:
-                    missing.add(item["id"])
-            more, next_cursor = info.get("hasNextPage"), info.get("endCursor")
-            if type(more) is not bool:
-                raise ValueError("Invalid batch Project cursor")
-            if not more:
-                done = {key for key, present in values.items() if present}
-                if missing:
-                    numeric_field = self._project_status_field_id(field["id"])
-                    observed = set()
-                    for card in self._project_items(status_field_id=numeric_field):
-                        if not isinstance(card, dict) or not _node(card.get("node_id")):
-                            raise ValueError("Invalid REST Project item")
-                        card_id = card["node_id"]
-                        if card_id not in missing:
-                            continue
-                        if card_id in observed or "archived_at" not in card or card["archived_at"] is not None:
-                            raise ValueError("Batch REST Project item changed")
-                        observed.add(card_id)
-                        if card.get("content_type") == "Issue" and self._rest_status(card, numeric_field, mapping) == "done":
-                            done.add(card_id)
-                return done
-            if not _node(next_cursor) or next_cursor in seen:
-                raise ValueError("Invalid batch Project cursor")
-            cursor = next_cursor
-            seen.add(cursor)
-        raise ValueError("Batch Project page limit")
+        return read_done_items(self._graphql, self.project_owner, self.project_number, self._read_hidden_done)
+
+    def _read_hidden_done(self, field_id, mapping, missing):
+        done = set()
+        numeric_field = self._project_status_field_id(field_id)
+        observed = set()
+        for card in self._project_items(status_field_id=numeric_field):
+            if not isinstance(card, dict) or not _node(card.get("node_id")):
+                raise ValueError("Invalid REST Project item")
+            card_id = card["node_id"]
+            if card_id not in missing:
+                continue
+            if card_id in observed or "archived_at" not in card or card["archived_at"] is not None:
+                raise ValueError("Batch REST Project item changed")
+            observed.add(card_id)
+            if card.get("content_type") == "Issue" and self._rest_status(card, numeric_field, mapping) == "done":
+                done.add(card_id)
+        return done
 
     def reconciliation_candidates(self, enrolled_at, known_issues=None, *, proofs=None):
         """Collect existing cards and issues created after enrollment, without writes."""

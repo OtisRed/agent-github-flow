@@ -1,7 +1,7 @@
 """Repository-scoped GitHub adapter for Dependabot intake."""
 
 from dependabot_plan import BOT_ID, inspect_pr
-from mvp_github import request
+from agf.github.transport import request
 
 TO_DRAFT = "mutation($id:ID!){convertPullRequestToDraft(input:{pullRequestId:$id}){pullRequest{id isDraft}}}"
 UPDATE = "mutation($id:ID!,$base:String!,$body:String!){updatePullRequest(input:{pullRequestId:$id,baseRefName:$base,body:$body}){pullRequest{id}}}"

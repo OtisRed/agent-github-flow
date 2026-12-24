@@ -12,7 +12,8 @@ from mvp_decision import STATUSES
 from mvp_errors import GitHubRequestError, read_failure, format_read_failure
 from mvp_rate_limits import Credential, RateLimits
 from mvp_scan import collect_in_background
-from mvp_github import (PROJECT_BATCH_QUERY, PROJECT_ID_QUERY, PROJECT_QUERY, STATUS_MUTATION,
+from agf.github.projects import PROJECT_BATCH_QUERY
+from mvp_github import (PROJECT_ID_QUERY, PROJECT_QUERY, STATUS_MUTATION,
                         ARCHIVED_QUERY, UNARCHIVE_MUTATION, GitHub)
 
 
@@ -748,6 +749,42 @@ class GitHubTests(unittest.TestCase):
             return original(path, token, body=body)
         self.github.transport = paginated
         self.assertEqual(self.github.reconciliation_candidates("2026-11-01T00:00:00Z", set()), [8, 11])
+
+
+    def test_batch_status_field_drift_discards_partial_done_results_without_extra_reads(self):
+        node = self._historical_done()
+        original = self.transport
+        enrolled = "2026-11-01T00:00:00Z"
+        for field_changed, expected in ((False, [8, 11]), (True, [7, 8, 11])):
+            with self.subTest(field_changed=field_changed):
+                requests = []
+
+                def paginated(path, token, *, body=None):
+                    if path != "/graphql":
+                        self.assertIsNone(body)
+                        requests.append(path.split("?")[0])
+                        return original(path, token, body=body)
+                    self.assertEqual(body["query"], PROJECT_BATCH_QUERY)
+                    cursor = body["variables"]["after"]
+                    requests.append(cursor)
+                    result = copy.deepcopy(original.batch)
+                    project = result["data"]["user"]["projectV2"]
+                    page = project["items"]
+                    if cursor is None:
+                        page["nodes"] = [node]
+                        page["pageInfo"] = {"hasNextPage": True, "endCursor": "next"}
+                    else:
+                        self.assertEqual(cursor, "next")
+                        page["nodes"] = []
+                        if field_changed:
+                            project["statusField"]["id"] = "field2"
+                    return result, None
+
+                self.github.transport = paginated
+                self.assertEqual(self.github.reconciliation_candidates(enrolled, set()), expected)
+                self.assertEqual(requests, ["/repos/Owner/Project", "/users/Owner/projectsV2/3/items",
+                                            "/repos/Owner/Project/issues", "/repos/Owner/Project/issues",
+                                            None, "next"])
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import test_selective_promotion_candidate as candidate_fixture
 import test_selective_promotion_ci as ci_fixture
-from mvp_github import API
+from agf.github.transport import API
 from agf.promotion.candidate import _git, build_candidate
 from agf.promotion.executor import run_prepared_promotion
 from agf.promotion.flow import prepare_forward_sync, verify_and_squash

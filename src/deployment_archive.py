@@ -13,7 +13,7 @@ from deployment_attestation import attest
 from deployment_source import branch_head, deployment_checks, deployment_token_purpose, verify_head_and_ci
 from deployment_state import DeploymentState, _request
 from mvp_credentials import AppToken, read_private_file
-from mvp_github import request as github_request
+from agf.github.transport import request as github_request
 
 NAME = re.compile(r'^[A-Za-z0-9_.-]+$')
 MAX_ARCHIVE = 100 * 1024 * 1024

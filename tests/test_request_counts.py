@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mvp_github import request
+from agf.github.transport import request
 from mvp_errors import GitHubRequestError
 from mvp_rate_limits import Credential
 from request_counts import measure, report, request_scope
@@ -26,12 +26,12 @@ class Counters(unittest.TestCase):
         self.token = Credential("private-value", "app-installation")
 
     def test_denial_vs_sent_and_reset(self):
-        with request_scope("event", 7), patch("mvp_github._send") as send:
+        with request_scope("event", 7), patch("agf.github.transport._send") as send:
             request("/secret", self.token)
             send.side_effect = GitHubRequestError("http-403")
             with self.assertRaises(GitHubRequestError):
                 request("/secret", self.token)
-            with patch("mvp_github.rate_limits.attempt", side_effect=GitHubRequestError("rate-deferred")):
+            with patch("agf.github.transport.rate_limits.attempt", side_effect=GitHubRequestError("rate-deferred")):
                 with self.assertRaises(GitHubRequestError):
                     request("/secret", self.token)
             self.assertEqual(send.call_count, 2)

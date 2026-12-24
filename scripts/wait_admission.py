@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mvp_github import request
+from agf.github.transport import request
 from pr_admission import SHA
 from pr_admission_checks import tests_state
 
