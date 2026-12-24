@@ -141,7 +141,8 @@ def strict_candidate_matches(commit, sha, base, source, tree):
             and [p.get('sha') if isinstance(p, dict) else None for p in commit['parents']] == [base, source])
 
 
-def promoted_scope(transport, token, owner, repository, repository_id, commit, store, *, selective_state_path=None):
+def promoted_scope(transport, token, owner, repository, repository_id, commit, store, *, selective_state_path=None,
+                   historical_pin=None):
     """Confirm the exact promoted main and its approved deployment scope."""
     if type(repository_id) is not int or repository_id <= 0 or not isinstance(commit, str) or not SHA.fullmatch(commit):
         raise ValueError('Invalid deployment identity')
@@ -149,6 +150,13 @@ def promoted_scope(transport, token, owner, repository, repository_id, commit, s
     repo, _ = transport(root, token)
     if not isinstance(repo, dict) or repo.get('id') != repository_id:
         raise ValueError('Repository identity changed')
+    if historical_pin is not None:
+        from deployment_historical import historical_scope, validate_historical_pin
+        validate_historical_pin(historical_pin)
+        if historical_pin['main'] == commit:
+            if selective_state_path is not None:
+                raise ValueError('Historical pin requires prefix deployment')
+            return historical_scope(transport, token, owner, repository, repository_id, commit, historical_pin)
     if selective_state_path is not None:
         return _selective_scope(transport, token, owner, repository, repository_id, commit, selective_state_path)
     value, _ = transport(root + '/commits/' + commit, token)

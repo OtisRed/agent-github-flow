@@ -103,6 +103,11 @@ def validate_config(config):
                                                or project['admission_sync_bot_id'] <= 0)):
             raise ValueError("Invalid selective forward-sync configuration")
         source = project.get('deployment_promotion_source', 'prefix')
+        if 'deployment_historical_pin' in project:
+            from deployment_historical import validate_historical_pin
+            validate_historical_pin(project['deployment_historical_pin'])
+            if source != 'prefix' or project.get('deployment_enabled') is not True or project.get('deployment_guarded') is not True:
+                raise ValueError('Historical pin requires guarded prefix deployment')
         if source not in ('prefix', 'selective'):
             raise ValueError("Invalid deployment promotion source")
         if mode == 'selective' and project.get('deployment_guarded') is True and source != 'selective':

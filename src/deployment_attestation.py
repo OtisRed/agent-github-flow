@@ -37,7 +37,7 @@ def attest(config, candidate, token, store, transport=github_request, *, recover
     state_path = config['state_path'] if project.get('deployment_promotion_source') == 'selective' else None
     scope = promoted_scope(transport, token, project['owner'], project['repository'],
                            normalized['repository_id'], normalized['commit'], store,
-                           selective_state_path=state_path)
+                           selective_state_path=state_path, historical_pin=project.get('deployment_historical_pin'))
     return scope['changes'] == normalized['changes']
 
 
