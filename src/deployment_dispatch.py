@@ -30,7 +30,7 @@ def bootstrap_current_main(transport, token, owner, repository, repository_id, r
 
 
 def dispatch_current(transport, token, owner, repository, repository_id, target, required, store, execute,
-                     *, selective_state_path=None):
+                     *, selective_state_path=None, historical_pin=None):
     commit = branch_head(transport, token, owner, repository, target)
     if store.has_uncertain(repository_id):
         return 'blocked'
@@ -50,7 +50,7 @@ def dispatch_current(transport, token, owner, repository, repository_id, target,
         return 'succeeded'
     def main_scope():
         return promoted_scope(transport, token, owner, repository, repository_id, commit, store,
-                              selective_state_path=selective_state_path)
+                              selective_state_path=selective_state_path, historical_pin=historical_pin)
 
     scope = main_scope() if target == 'main' else {'changes': [], 'commits': []}
     request = {'id': f'{target}-{commit}', 'repository_id': repository_id, 'target': target,
