@@ -123,6 +123,11 @@ def validate_config(config):
         auto_retry = project.get('deployment_auto_retry_unstarted', False)
         if type(auto_retry) is not bool or (auto_retry and smoke_only is not True):
             raise ValueError("Automatic retry requires a smoke-only deployment")
+        if 'deployment_operator_retry_guard' in project:
+            guard = project['deployment_operator_retry_guard']
+            if (not isinstance(guard, str) or not os.path.isabs(guard) or smoke_only
+                    or project.get('deployment_enabled') is not True):
+                raise ValueError('Operator retry requires a fixed guard and a production deployment')
         main_only = project.get('deployment_main_only', False)
         if type(main_only) is not bool or (main_only and (
                 smoke_only or project.get('deployment_enabled') is not True)):

@@ -46,16 +46,17 @@ class DeploymentState:
                        "status TEXT NOT NULL CHECK(status IN ('reserved','running','succeeded','failed','unknown','superseded')), "
                        'result TEXT, UNIQUE(repository_id,deployment_id))')
 
-    def _connect(self):
+    def _connect(self, *, readonly=False):
         info = os.lstat(self.path)
         if not stat.S_ISREG(info.st_mode) or (os.name == 'posix' and (info.st_uid != os.geteuid() or info.st_mode & 0o077)):
             raise ValueError('Deployment state must be a private service-owned file')
-        db = sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=5)
+        db = sqlite3.connect(self.path.as_uri() + ('?mode=ro' if readonly else '?mode=rw'), uri=True, timeout=5)
         if (db.execute('PRAGMA application_id').fetchone()[0] != APPLICATION_ID
                 or db.execute('PRAGMA user_version').fetchone()[0] != 1):
             db.close()
             raise ValueError('Invalid deployment state')
-        db.execute('PRAGMA synchronous=FULL')
+        if not readonly:
+            db.execute('PRAGMA synchronous=FULL')
         return db
 
     def reserve(self, request):
@@ -100,6 +101,8 @@ class DeploymentState:
                              (new, result, request['repository_id'], request['id'], encoded, old))
             if cur.rowcount != 1:
                 raise ValueError('Deployment state changed')
+            if old == 'unknown':
+                self._invalidate_operator_retry(db, request['repository_id'], request['id'])
             return new
 
     def get(self, repository_id):
@@ -142,8 +145,89 @@ class DeploymentState:
                     return 'halted'
             elif self._retry_table_exists(db):
                 db.execute('UPDATE deployment_automatic_retry SET halted=0 WHERE repository_id=? AND deployment_id=?', key)
-            db.execute("UPDATE deployment SET status='reserved',result=NULL WHERE " + condition, params)
+            # A fresh dispatch gets a new sequence even when its wire identity
+            # is unchanged. Earlier copies and decisions describe the old attempt.
+            db.execute("UPDATE deployment SET status='reserved',result=NULL,"
+                       " sequence=(SELECT MAX(sequence)+1 FROM deployment) WHERE " + condition, params)
+            self._invalidate_operator_retry(db, *key)
         return 'reserved'
+
+    @staticmethod
+    def _operator_table_exists(db):
+        return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployment_operator_retry'").fetchone()
+
+    def _invalidate_operator_retry(self, db, repository_id, attempt_id):
+        if self._operator_table_exists(db):
+            db.execute("UPDATE deployment_operator_retry SET status='invalidated'"
+                       " WHERE repository_id=? AND deployment_id=? AND status='pending'",
+                       (repository_id, attempt_id))
+
+    def operator_retry_context(self, request, *, backup=False):
+        encoded = _request(request)
+        with closing(self._connect(readonly=backup)) as db:
+            if backup and db.execute("PRAGMA integrity_check").fetchall() != [('ok',)]:
+                raise ValueError('Deployment backup failed integrity check')
+            return self._operator_sequence(db, request, encoded)
+
+    @staticmethod
+    def _operator_sequence(db, request, encoded):
+        repo = request['repository_id']
+        row = db.execute(
+            "SELECT sequence FROM deployment WHERE repository_id=? AND deployment_id=? AND request=?"
+            " AND status='unknown' AND result IS NULL"
+            " AND sequence=(SELECT MAX(sequence) FROM deployment WHERE repository_id=?)"
+            " AND NOT EXISTS (SELECT 1 FROM deployment WHERE repository_id=? AND deployment_id<>?"
+            " AND status NOT IN ('succeeded','superseded'))",
+            (repo, request['id'], encoded, repo, repo, request['id'])).fetchone()
+        return row[0] if row else None
+
+    def authorize_operator_retry(self, request, sequence, proof, approval, backup):
+        encoded = _request(request)
+        with closing(self._connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            if self._operator_sequence(db, request, encoded) != sequence or type(sequence) is not int:
+                raise ValueError('Deployment is no longer eligible for operator retry')
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS deployment_operator_retry (repository_id INTEGER NOT NULL,"
+                " deployment_id TEXT NOT NULL, sequence INTEGER NOT NULL, request TEXT NOT NULL, proof TEXT NOT NULL,"
+                " approval TEXT NOT NULL, backup TEXT NOT NULL, previous_status TEXT NOT NULL CHECK(previous_status='unknown'),"
+                " authorized_at TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','used','invalidated')),"
+                " PRIMARY KEY(repository_id,deployment_id))")
+            written = db.execute(
+                "INSERT OR IGNORE INTO deployment_operator_retry VALUES(?,?,?,?,?,?,?,'unknown',CURRENT_TIMESTAMP,'pending')",
+                (request['repository_id'], request['id'], sequence, encoded, json.dumps(proof, sort_keys=True),
+                 approval, backup))
+            if written.rowcount != 1:
+                raise ValueError('An operator decision already exists for this deployment')
+
+    def pending_operator_retry(self, request):
+        encoded = _request(request)
+        with closing(self._connect()) as db:
+            if not self._operator_table_exists(db):
+                return None
+            row = db.execute(
+                "SELECT sequence,proof FROM deployment_operator_retry WHERE repository_id=? AND deployment_id=?"
+                " AND request=? AND status='pending'", (request['repository_id'], request['id'], encoded)).fetchone()
+            return (row[0], json.loads(row[1])) if row and row[0] == self._operator_sequence(db, request, encoded) else None
+
+    def finish_operator_retry(self, request, sequence, proof, *, start):
+        encoded = _request(request)
+        parameters = (request['repository_id'], request['id'], sequence, encoded)
+        with closing(self._connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            if self._operator_sequence(db, request, encoded) != sequence or type(start) is not bool:
+                raise ValueError('Deployment is no longer eligible for operator retry')
+            claimed = db.execute(
+                "UPDATE deployment_operator_retry SET status=? WHERE repository_id=? AND deployment_id=?"
+                " AND sequence=? AND request=? AND proof=? AND status='pending'",
+                ('used' if start else 'invalidated', *parameters, json.dumps(proof, sort_keys=True)))
+            if claimed.rowcount != 1:
+                raise ValueError('Operator decision changed')
+            if start:
+                changed = db.execute("UPDATE deployment SET status='running' WHERE repository_id=? AND deployment_id=?"
+                                     " AND sequence=? AND request=?", parameters)
+                if changed.rowcount != 1:
+                    raise ValueError('Deployment state changed during operator retry')
 
     def get_attempt(self, request):
         encoded = _request(request)
