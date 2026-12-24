@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pr_admission import evaluate, issue_requirement, pr_issue_number
+from agf.admission.policy import evaluate, issue_requirement, pr_issue_number
 
 
 class AdmissionTests(unittest.TestCase):

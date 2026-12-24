@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from dependabot_github import DependabotGitHub
-from dependabot_plan import BOT_ID
+from agf.dependabot.github import DependabotGitHub
+from agf.dependabot.plan import BOT_ID
 
 
 class Client:

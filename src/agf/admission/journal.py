@@ -6,7 +6,7 @@ import stat
 from contextlib import closing
 from pathlib import Path
 
-from pr_admission import SHA
+from agf.admission.policy import SHA
 from mvp_store import _positive
 
 

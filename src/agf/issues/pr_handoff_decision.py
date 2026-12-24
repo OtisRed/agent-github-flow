@@ -7,7 +7,7 @@ GitHub data and must verify the last handoff before publishing anything.
 import re
 
 from agf.issues.decision import _date, parse_flow
-from pr_admission import pr_issue_number
+from agf.admission.policy import pr_issue_number
 
 
 def draft_message(number):

@@ -9,8 +9,8 @@ from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agf.github.transport import request
-from pr_admission import SHA
-from pr_admission_checks import tests_state
+from agf.admission.policy import SHA
+from agf.admission.checks import tests_state
 
 
 def wait(repo, sha, app_id, token, *, transport=request, clock=time.monotonic, sleep=time.sleep, timeout=180):
