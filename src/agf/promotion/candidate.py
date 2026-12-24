@@ -7,7 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from mvp_decision import _id
+from agf.issues.decision import _id
 from agf.promotion.prefix_plan import SHA
 
 

@@ -3,9 +3,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pr_flow_github import read_candidates
+from agf.issues.pr_handoff_github import read_candidates
 from mvp_github import GitHub
-from pr_flow_decision import draft_message
+from agf.issues.pr_handoff_decision import draft_message
 
 
 class FakeClient:

@@ -1,7 +1,7 @@
 """Pure closed-prefix planning for the central promotion worker."""
 import re
 
-from mvp_decision import _date
+from agf.issues.decision import _date
 
 
 SHA = re.compile(r"^[0-9a-f]{40}$")

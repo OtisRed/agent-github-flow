@@ -1,6 +1,6 @@
 """Read candidate PRs for an issue; no writes or credential storage."""
 
-from mvp_decision import _date
+from agf.issues.decision import _date
 from agf.github.transport import API
 
 

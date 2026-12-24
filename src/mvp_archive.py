@@ -1,7 +1,7 @@
 """Evaluate and archive individual Project cards."""
 from datetime import datetime, timedelta, timezone
 
-from mvp_decision import _date
+from agf.issues.decision import _date
 from mvp_errors import GitHubRequestError
 from mvp_rate_limits import rate_limits
 from agf.github.projects import _node

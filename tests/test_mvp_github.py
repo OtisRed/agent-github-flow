@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mvp_decision import STATUSES
+from agf.issues.decision import STATUSES
 from mvp_errors import GitHubRequestError, read_failure, format_read_failure
 from mvp_rate_limits import Credential, RateLimits
 from mvp_scan import collect_in_background
@@ -506,7 +506,7 @@ class GitHubTests(unittest.TestCase):
     def test_incomplete_second_snapshot_defers_write_until_restart_reads_all_pages(self):
         import tempfile
         from mvp_store import Store
-        from mvp_worker import process_one
+        from agf.issues.worker import process_one
 
         self.transport.status = "review"
         second_pages = 0
@@ -564,7 +564,7 @@ class GitHubTests(unittest.TestCase):
     def test_full_worker_pass_then_restart_reduces_calls_without_skipping_nightly(self):
         import tempfile
         from mvp_store import Store
-        from mvp_worker import process_one
+        from agf.issues.worker import process_one
         self._historical_done()
         self.transport.status = "done"
         content = self.transport.item["content"]

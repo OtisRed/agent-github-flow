@@ -1,7 +1,7 @@
 """Publish and verify a GitHub App notice of a confirmed selective promotion."""
 import json
 
-from mvp_decision import _date
+from agf.issues.decision import _date
 from mvp_errors import GitHubRequestError
 from deployment_source import pull_request_merge_oid
 from agf.promotion.prefix_plan import SHA

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pr_flow_decision import decide_pr_handoff, draft_message, merged_message, select_pr_handoff
+from agf.issues.pr_handoff_decision import decide_pr_handoff, draft_message, merged_message, select_pr_handoff
 
 
 class PrFlowDecisionTests(unittest.TestCase):
