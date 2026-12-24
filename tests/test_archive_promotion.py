@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from archive_promotion import historical_merges, read_archive_promotion
-from mvp_store import APPLICATION_ID
+from agf.controller.store import APPLICATION_ID
 from agf.promotion.notice import notice_body
 
 

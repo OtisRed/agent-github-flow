@@ -6,7 +6,7 @@ must not retry status writes. Only a single worker may execute this function.
 """
 from agf.issues.decision import decide
 from mvp_errors import GitHubRequestError, read_failure
-from mvp_store import checkpoint_status
+from agf.controller.store import checkpoint_status
 
 
 def _defer_read(store, repository, issue, error):

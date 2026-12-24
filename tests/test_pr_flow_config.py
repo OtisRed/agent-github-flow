@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 if os.name != "posix":
     sys.modules.setdefault("fcntl", types.ModuleType("fcntl"))
-from mvp_service import validate_config
+from agf.controller.service import validate_config
 
 
 class ConfigurationTests(unittest.TestCase):

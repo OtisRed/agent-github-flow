@@ -10,7 +10,7 @@ from mvp_credentials import AppToken, read_private_file
 from agf.issues.decision import _id
 from mvp_errors import GitHubRequestError
 from agf.github.transport import request
-from mvp_store import APPLICATION_ID
+from agf.controller.store import APPLICATION_ID
 from agf.promotion.prefix_plan import SHA
 from agf.promotion.merge import _validated_manifest
 
@@ -97,7 +97,7 @@ def read_receipt(path, repository, repository_id, issue, read):
 
 
 def main():
-    from mvp_service import _load
+    from agf.controller.service import _load
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repository", help="Enrolled OWNER/REPO")

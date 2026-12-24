@@ -70,7 +70,7 @@ def main():
     if sys.argv[1:]:
         raise ValueError('invalid')
     sys.path.insert(0, str(controller_source(__file__)))
-    from mvp_service import validate_config
+    from agf.controller.service import validate_config
     from agf.admission.github import AdmissionReader
     validate_config(payload['config'])
     entry = payload['entry']

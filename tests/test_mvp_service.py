@@ -22,8 +22,8 @@ sys.path.insert(0, str(ROOT / "src"))
 @unittest.skipUnless(os.name == "posix" and importlib.util.find_spec("cryptography"), "POSIX and cryptography required")
 class ServiceTests(unittest.TestCase):
     def test_migration_requires_stopped_service_lock(self):
-        from mvp_service import _lock, initialize, migrate_v1
-        from mvp_store import Store
+        from agf.controller.service import _lock, initialize, migrate_v1
+        from agf.controller.store import Store
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / 'state.sqlite'
             config = {'state_path': str(state)}
@@ -45,8 +45,8 @@ class ServiceTests(unittest.TestCase):
 
     def test_incompatible_state_stops_before_credentials_and_releases_startup_lock(self):
         from unittest.mock import patch
-        from mvp_service import _lock, initialize, run
-        from mvp_store import Store
+        from agf.controller.service import _lock, initialize, run
+        from agf.controller.store import Store
 
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / "state.sqlite"
@@ -56,7 +56,7 @@ class ServiceTests(unittest.TestCase):
             with sqlite3.connect(state) as db:
                 version = db.execute("PRAGMA user_version").fetchone()[0]
                 db.execute("PRAGMA user_version=0")
-            with patch("mvp_service.read_private_file") as credentials:
+            with patch("agf.controller.service.read_private_file") as credentials:
                 with self.assertRaisesRegex(ValueError, "Unknown or incomplete MVP database"):
                     run(config)
                 credentials.assert_not_called()
@@ -70,7 +70,7 @@ class ServiceTests(unittest.TestCase):
     def test_private_service_single_owner_restart_and_signed_ping(self):
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
-        from mvp_service import initialize
+        from agf.controller.service import initialize
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             sock = socket.socket()
@@ -97,8 +97,8 @@ class ServiceTests(unittest.TestCase):
             # Keep this test completely offline: the production service has
             # no test switch, and the synthetic client scans no remote repos.
             script = ("import sys; sys.path.insert(0, " + repr(str(ROOT / "src")) + "); "
-                      "import mvp_service; mvp_service.GitHub.reconciliation_candidates=lambda *a, proofs=None: []; "
-                      "mvp_service.main()")
+                      "import agf.controller.service as mvp_service; mvp_service.GitHub.reconciliation_candidates=lambda *a, proofs=None: []; "
+                      "import runpy; runpy.run_path(" + repr(str(ROOT / "src/mvp_service.py")) + ", run_name='__main__')")
             command = [sys.executable, "-c", script, "run", str(config_path)]
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:

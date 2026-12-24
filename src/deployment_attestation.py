@@ -42,7 +42,7 @@ def attest(config, candidate, token, store, transport=github_request, *, recover
 
 
 def main():
-    from mvp_service import validate_config
+    from agf.controller.service import validate_config
     if len(sys.argv) != 2:
         raise ValueError('Missing controller configuration')
     with open(sys.argv[1], encoding='utf8') as source:

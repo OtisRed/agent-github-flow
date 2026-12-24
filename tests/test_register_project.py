@@ -29,7 +29,7 @@ class RegisterProjectTests(unittest.TestCase):
         validator_spec = importlib.util.spec_from_file_location('validate_registration_test', ROOT / 'scripts/validate_registration.py')
         self.validator = importlib.util.module_from_spec(validator_spec)
         validator_spec.loader.exec_module(self.validator)
-        from mvp_service import validate_config
+        from agf.controller.service import validate_config
         from agf.admission.github import AdmissionReader
         def local_validate(config, entry=None):
             validate_config(config)
@@ -42,7 +42,7 @@ class RegisterProjectTests(unittest.TestCase):
                                 sync_bot_id=entry.get('admission_sync_bot_id'),
                                 required_tests=tuple((x['context'], x['app_id']) for x in entry['admission_tests']),
                                 retry_targets=entry.get('admission_retry_targets'))
-        from mvp_store import Store
+        from agf.controller.store import Store
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.root.chmod(0o700)
@@ -525,7 +525,10 @@ class RegisterProjectTests(unittest.TestCase):
         validator = scripts / 'validate_registration.py'
         validator.write_bytes((ROOT / 'scripts/validate_registration.py').read_bytes())
         marker = self.root / 'imported-as-root'
-        (src / 'mvp_service.py').write_text(f"open({str(marker)!r}, 'w').write('bad')", encoding='utf-8')
+        packaged = src / 'agf' / 'controller'
+        packaged.mkdir(parents=True)
+        for service in (src / 'mvp_service.py', packaged / 'service.py'):
+            service.write_text(f"open({str(marker)!r}, 'w').write('bad')", encoding='utf-8')
         result = subprocess.run([sys.executable, '-I', str(validator)], input='{}',
                                 text=True, capture_output=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
