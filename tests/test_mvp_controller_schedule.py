@@ -109,7 +109,7 @@ class NightlyControllerTests(unittest.TestCase):
                     self.assertNotIn("FLOW attention: archive", err.getvalue())
 
     def run_night(self, interruption=None, *, report_due=False):
-        import mvp_archive
+        from agf.archive import policy as archive_policy
         from mvp_errors import GitHubRequestError
         import agf.controller.service as mvp_service
 
@@ -196,7 +196,7 @@ class NightlyControllerTests(unittest.TestCase):
             limits = SimpleNamespace(issue_reads_paused=lambda: tick == 2 or tick <= paused_until)
             clock = SimpleNamespace(monotonic=lambda: 60 if report_due and tick >= 2 else max(0, tick))
             threads = SimpleNamespace(Event=Mock(side_effect=[stop, Mock()]), Thread=Mock(return_value=thread))
-            with patch.object(mvp_archive, "rate_limits", limits), patch.multiple(mvp_service, time=clock, rate_limits=limits, datetime=SimpleNamespace(now=now), threading=threads,
+            with patch.object(archive_policy, "rate_limits", limits), patch.multiple(mvp_service, time=clock, rate_limits=limits, datetime=SimpleNamespace(now=now), threading=threads,
                                 signal=signal, Store=Mock(return_value=store), AppToken=Mock(),
                                 GitHub=Mock(), build_readers=Mock(return_value={}),
                                 read_private_file=Mock(return_value=b"synthetic-token"), load_app_private_key=Mock(),
