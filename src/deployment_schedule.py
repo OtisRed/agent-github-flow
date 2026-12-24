@@ -8,7 +8,7 @@ from pathlib import Path
 
 from deployment_dispatch import bootstrap_current_main, dispatch_current
 from deployment_executor import ProjectExecutor
-from deployment_source import branch_head, deployment_checks, deployment_targets
+from deployment_source import branch_head, deployment_checks, deployment_targets, deployment_token_purpose
 from deployment_state import DeploymentState
 from deployment_worker import reconcile_deployment, validate_unstarted_proof
 from mvp_credentials import AppToken
@@ -40,7 +40,7 @@ def run_deployments(stop, config, private_key, *, transport=request, executor_fa
     for project in config['projects']:
         if project.get('deployment_enabled') is True:
             token = AppToken(config['app_id'], config['installation_id'], project['repository_id'], private_key,
-                             purpose='deployment', transport=transport)
+                             purpose=deployment_token_purpose(project), transport=transport)
             projects.append((project, token))
     store = DeploymentState(config['deployment_state_path'])
     previous = {}
@@ -49,6 +49,8 @@ def run_deployments(stop, config, private_key, *, transport=request, executor_fa
             targets = deployment_targets(project)
             scope_options = ({'selective_state_path': config['state_path']}
                              if project.get('deployment_promotion_source') == 'selective' else {})
+            if project.get('deployment_historical_pin') is not None:
+                scope_options['historical_pin'] = project['deployment_historical_pin']
             try:
                 executor = executor_factory(project['deployment_executor'])
                 unresolved = store.unresolved(project['repository_id'])

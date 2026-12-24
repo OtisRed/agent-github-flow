@@ -1,0 +1,7 @@
+# Historyczna promocja przed rejestrem wdrożeń
+
+Domyślnie wdrożenie main wymaga oryginalnego potwierdzenia zapisanego przez kontroler przed scaleniem. Nie odtwarzaj go po fakcie. Dla pojedynczego, historycznego scalenia wykonanego poza tym mechanizmem operator może skonfigurować `deployment_historical_pin` w jednym projekcie, wyłącznie po niezależnym sprawdzeniu dowodów i skutków wdrożenia. Opcja działa tylko z `deployment_guarded: true`, źródłem `prefix` i włączonym wykonawcą.
+
+Obiekt wymaga pełnych SHA `main`, `base`, `candidate`, `tree` i `source`, oraz dodatnich identyfikatorów `issue`, `cycle`, `source_pr` i `promotion_pr`. Jest stosowany tylko do dokładnego `main`. Pozostałe wersje nadal wymagają standardowego rejestru. Kontroler i atestacja wykonawcy osobno odczytują repozytorium i potwierdzają zamknięty cykl, kompletny zestaw źródłowych PR dla cyklu, obecność źródła w smoke, tożsamość scalenia do main, rodziców, drzewo i zgodność plików kandydata z PR. Przypięcie nie zastępuje wymaganego CI, bieżącego heada ani rejestru próby wdrożenia. Brak lub zmiana dowodów blokuje wdrożenie.
+
+Przed włączeniem sprawdź obecny runtime i stan kolejki, skutki kolejnych wdrożeń oraz kopię i migracje danych projektu. Zmiana konfiguracji jest jawna i podlega normalnym procedurom kontrolera. Po potwierdzeniu wdrożenia usuń wyjątek z konfiguracji. Nie interpretuj zatwierdzenia historycznego scalenia jako zgody na promocję późniejszych zmian.

@@ -69,6 +69,21 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_config(self.config)
 
+    def test_historical_pin_requires_guarded_prefix_deployment(self):
+        self.config['deployment_state_path'] = os.path.abspath('deployment-state')
+        pin = {'main': 'a'*40, 'base': 'b'*40, 'candidate': 'c'*40, 'tree': 'd'*40,
+               'source': 'e'*40, 'issue': 1, 'cycle': 2, 'source_pr': 3, 'promotion_pr': 4}
+        self.project.update(deployment_enabled=True, promotion_enabled=True, deployment_guarded=True,
+                            deployment_historical_pin=pin,
+                            deployment_executor=os.path.abspath('synthetic-executor'),
+                            deployment_checks=[{'context': 'verify', 'app_id': 10}])
+        self.assertIs(validate_config(self.config), self.config)
+        self.project['deployment_guarded'] = False
+        with self.assertRaises(ValueError): validate_config(self.config)
+        self.project['deployment_guarded'] = True
+        self.project['deployment_historical_pin'] = {**pin, 'cycle': True}
+        with self.assertRaises(ValueError): validate_config(self.config)
+
 
     def test_guarded_selective_main_accepts_paused_but_not_prefix_or_shared_database(self):
         self.config['deployment_state_path'] = os.path.abspath('deployment-state')
