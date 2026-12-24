@@ -5,10 +5,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from deployment_source import approved_scope, verify_head_and_ci
-from deployment_state import DeploymentState
-from deployment_worker import run_deployment_once
-from deployment_dispatch import bootstrap_current_main, dispatch_current
+from agf.deployment.source import approved_scope, verify_head_and_ci
+from agf.deployment.state import DeploymentState
+from agf.deployment.worker import run_deployment_once
+from agf.deployment.dispatch import bootstrap_current_main, dispatch_current
 
 
 class IntegrationTests(unittest.TestCase):

@@ -7,7 +7,7 @@ import json
 import os
 import subprocess
 
-from deployment_state import _request
+from agf.deployment.state import _request
 
 
 class ProjectExecutor:

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from deployment_executor import ProjectExecutor
+from agf.deployment.client import ProjectExecutor
 
 
 class ProjectExecutorTests(unittest.TestCase):

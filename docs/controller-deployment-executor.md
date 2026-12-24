@@ -16,13 +16,12 @@ disconnected` i kończy pracę kodem 0. Sam kod zakończenia nie potwierdza
 wdrożenia. Sprawdź `status` tego samego żądania, pełny SHA procesu i gotowość.
 Nie ponawiaj wdrożenia z powodu utraconej odpowiedzi. Błąd zapisu stanu,
 nieudane wdrożenie i utrata odpowiedzi na `status` nie korzystają z tego wyjątku.
-Aktywacja poprawki wymaga przełączenia niezależnego wykonawcy na wydanie
-z nowym `agf_pilot_executor.py`.
+Aktywacja poprawki wymaga wydania niezależnego wykonawcy z poprawioną obsługą odpowiedzi w [module uruchomieniowym](../src/agf/deployment/release_runtime.py).
 
 ## Jednorazowa aktywacja po odbiorze
 
 1. Wybierz zrecenzowaną wersję zawierającą wersjonowanego wykonawcę i wspólny
-   moduł `src/agf_pilot_executor.py`. Przy promocji wybiórczej potwierdź, że
+   moduł [uruchomieniowy](../src/agf/deployment/release_runtime.py). Przy promocji wybiórczej potwierdź, że
    oba są w promowanej wersji. Zapisz kopię SQLite i aktualnego przypięcia.
    Sprawdź stan promocji i wdrożeń pod istniejącą blokadą AGF.
 2. Po weryfikacji pełnego SHA zainstaluj cały katalog `src/` w osobnym,
@@ -30,6 +29,8 @@ z nowym `agf_pilot_executor.py`.
    Katalogi i zawartość mają należeć do roota bez zapisu dla grupy i innych.
    Wskaźnik `/opt/agf-controller-executor/current` ustaw na to wydanie.
    Kolejne wdrożenia kontrolera nie wymieniają kodu wykonawcy.
+   Ścieżki poleceń systemd i skryptów pomocniczych w katalogu `src/`
+   pozostają stałe. Implementacja i importy są w `src/agf/deployment/`.
 3. Zainstaluj `deploy/agf-controller-executor-client` jako wykonywalny
    `/usr/local/libexec/agf-controller-executor-client`. Zainstaluj oba pliki
    systemd pod tą samą nazwą, wczytaj jednostki i uruchom gniazdo. Stan

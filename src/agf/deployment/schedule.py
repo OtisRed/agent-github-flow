@@ -6,11 +6,11 @@ import stat
 import sys
 from pathlib import Path
 
-from deployment_dispatch import bootstrap_current_main, dispatch_current
-from deployment_executor import ProjectExecutor
-from deployment_source import branch_head, deployment_checks, deployment_targets, deployment_token_purpose
-from deployment_state import DeploymentState
-from deployment_worker import reconcile_deployment, validate_unstarted_proof
+from agf.deployment.dispatch import bootstrap_current_main, dispatch_current
+from agf.deployment.client import ProjectExecutor
+from agf.deployment.source import branch_head, deployment_checks, deployment_targets, deployment_token_purpose
+from agf.deployment.state import DeploymentState
+from agf.deployment.worker import reconcile_deployment, validate_unstarted_proof
 from mvp_credentials import AppToken
 from agf.github.transport import request
 

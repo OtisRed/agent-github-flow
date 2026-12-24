@@ -4,7 +4,7 @@ import json
 import sqlite3
 
 from archive_cleanup import read_cleanup
-from deployment_source import pull_request_merge_oid
+from agf.deployment.source import pull_request_merge_oid
 from mvp_credentials import AppToken, read_private_file
 from agf.issues.decision import _date, _id
 from mvp_errors import GitHubRequestError
