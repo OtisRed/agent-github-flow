@@ -9,7 +9,7 @@ from pathlib import Path
 from mvp_credentials import AppToken, read_private_file
 from mvp_decision import _id
 from mvp_errors import GitHubRequestError
-from mvp_github import request
+from agf.github.transport import request
 from mvp_store import APPLICATION_ID
 from agf.promotion.prefix_plan import SHA
 from agf.promotion.merge import _validated_manifest

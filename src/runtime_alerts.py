@@ -15,7 +15,7 @@ from uuid import uuid4
 from alert_notes import annotate, validate
 from mvp_credentials import AppToken, read_private_file
 from mvp_errors import GitHubRequestError
-from mvp_github import request
+from agf.github.transport import request
 
 KIND = re.compile(r"[a-z][a-z0-9-]{0,63}")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")

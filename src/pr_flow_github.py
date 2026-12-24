@@ -1,7 +1,7 @@
 """Read candidate PRs for an issue; no writes or credential storage."""
 
 from mvp_decision import _date
-from mvp_github import API
+from agf.github.transport import API
 
 
 def read_candidates(client, issue_number, *, token=None):

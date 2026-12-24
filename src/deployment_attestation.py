@@ -9,7 +9,7 @@ import sys
 from deployment_source import deployment_checks, deployment_targets, deployment_token_purpose, promoted_scope, verify_head_and_ci
 from deployment_state import DeploymentState, _request
 from mvp_credentials import AppToken, read_private_file
-from mvp_github import request as github_request
+from agf.github.transport import request as github_request
 
 
 def attest(config, candidate, token, store, transport=github_request, *, recovery=False):
