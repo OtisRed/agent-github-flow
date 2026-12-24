@@ -1,7 +1,7 @@
 """Verify a narrowly pinned historical promotion against live GitHub evidence."""
 
 from deployment_source import SHA, branch_head, pull_request_merge_oid
-from mvp_decision import _date
+from agf.issues.decision import _date
 from agf.promotion.github import _pages, _merged_sources
 
 

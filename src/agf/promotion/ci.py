@@ -6,7 +6,7 @@ import subprocess
 from datetime import timedelta
 from pathlib import Path
 
-from mvp_decision import _date, _id
+from agf.issues.decision import _date, _id
 from agf.promotion.prefix_plan import SHA
 
 

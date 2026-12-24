@@ -11,7 +11,7 @@ from urllib.request import Request, build_opener
 
 from deployment_source import pull_request_merge_oid
 from mvp_credentials import read_private_file
-from mvp_decision import _id
+from agf.issues.decision import _id
 from mvp_errors import GitHubRequestError
 from agf.github.transport import API, MAX_RESPONSE, _NoRedirect
 from mvp_github import GitHub

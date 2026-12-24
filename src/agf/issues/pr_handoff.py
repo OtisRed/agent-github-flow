@@ -1,13 +1,13 @@
 """One PR-to-FLOW handoff, using the existing issue queue for recovery."""
 
-from mvp_decision import _date, has_flow_marker
-from pr_flow_decision import select_pr_handoff
+from agf.issues.decision import _date, has_flow_marker
+from agf.issues.pr_handoff_decision import select_pr_handoff
 
 
 def process_pr_handoff(store, gateway, row, snapshot, decision, *, enrolled_at, app_author_id, trusted_authors):
     """Recheck the complete input before one attempt to publish a handoff.
 
-    The caller first validates the issue and checkpoint using mvp_decision.
+    The caller first validates the issue and checkpoint using agf.issues.decision.
     The gateway reads the live issue and all candidate PRs; neither webhook
     payloads nor timeline references alone authorize a write.
     """
