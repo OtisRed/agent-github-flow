@@ -160,6 +160,53 @@ class IntegrationTests(unittest.TestCase):
                                                 (('verify', 7),), self.store, execute), 'succeeded')
         self.assertEqual(self.store.get(20)['request']['commit'], self.commit)
 
+    def _paged_check_runs(self, second_total):
+        filler = [{'id': 1000 + i, 'name': f'synthetic-{i}', 'app': {'id': 99}, 'head_sha': self.commit,
+                   'status': 'completed', 'conclusion': 'success'} for i in range(100)]
+        pages = {1: {'total_count': 101, 'check_runs': filler},
+                 2: {'total_count': second_total, 'check_runs': [self.run]}}
+        requested = []
+        def transport(path, token):
+            if '/branches/' in path:
+                return {'commit': {'sha': self.head}}, None
+            if '/check-runs?' in path:
+                page = int(path.rsplit('page=', 1)[1])
+                requested.append(page)
+                return pages[page], None
+            raise AssertionError(path)
+        verify = lambda req: verify_head_and_ci(transport, 'fixture', 'example', 'repo',
+                                                 req['target'], req['commit'], (('verify', 7),))
+        request = {'id': 'paged-smoke', 'repository_id': 20, 'target': 'smoke',
+                   'commit': self.commit, 'changes': []}
+        return request, verify, requested
+
+    def test_changing_total_across_check_run_pages_blocks_before_reservation(self):
+        request, verify, requested = self._paged_check_runs(102)
+        reserves, executed = [], []
+        real_reserve = self.store.reserve
+        def spy(req):
+            reserves.append(req); return real_reserve(req)
+        self.store.reserve = spy
+        with self.assertRaisesRegex(ValueError, '^Changing check-run listing$'):
+            run_deployment_once(self.store, request, verify, executed.append)
+        self.assertEqual(requested, [1, 2])
+        self.assertEqual(reserves, [])
+        self.assertEqual(executed, [])
+        self.assertIsNone(self.store.get(20))
+        self.assertIsNone(self.store.get_attempt(request))
+
+    def test_consistent_total_across_check_run_pages_deploys(self):
+        request, verify, requested = self._paged_check_runs(101)
+        executed = []
+        def execute(req):
+            executed.append(req)
+            return {'id': req['id'], 'target': req['target'], 'commit': req['commit'],
+                    'observed_commit': req['commit'], 'status': 'succeeded'}
+        self.assertEqual(run_deployment_once(self.store, request, verify, execute), 'succeeded')
+        self.assertEqual(requested, [1, 2, 1, 2])
+        self.assertEqual(executed, [request])
+        self.assertEqual(self.store.get_attempt(request)['status'], 'succeeded')
+
 
 class StableDispatchReadTests(unittest.TestCase):
     def setUp(self):
