@@ -1,4 +1,4 @@
-"""Socket-activated one-release executor for the AGF controller only."""
+"""Shared release runtime helpers for the AGF controller deployment executor."""
 import fcntl
 import json
 import os
@@ -19,8 +19,6 @@ REPOSITORY = 1441717950
 RELEASES = Path('/opt/agent-github-flow-mvp/releases')
 PIN = Path('/etc/systemd/system/agent-github-flow-mvp.service.d/60-release.conf')
 CONFIG = Path('/etc/agent-github-flow-mvp/config.json')
-PILOT = Path('/etc/agf-controller-pilot.json')
-STATE = Path('/var/lib/agf-controller-pilot')
 MAX_INPUT = 8192
 
 
@@ -105,11 +103,6 @@ def pin_text(sha):
             f'Environment=AGF_RELEASE_SHA={sha}\n').encode()
 
 
-def restart():
-    command('systemctl', 'daemon-reload')
-    command('systemctl', 'restart', UNIT, timeout=40)
-
-
 def check_release(sha):
     _trusted_path(str(entry(sha)))
     for directory, dirs, files in os.walk(release(sha), followlinks=False):
@@ -133,59 +126,6 @@ def result(request, status, observed):
     return {key: request[key] for key in ('id', 'target', 'commit')} | {
         'status': status, 'observed_commit': observed,
     }
-
-
-def execute(action, request, permit, *, port):
-    baseline = permit['baseline']
-    commit = request['commit']
-    if action == 'status' and request['id'] == 'bootstrap-main-' + baseline and request['changes'] == []:
-        if ready(baseline, port, 2):
-            return result(request, 'succeeded', baseline)
-        raise RuntimeError('Baseline is not running')
-    armed = target_request(permit['request'])
-    if request != armed or request['id'] != 'main-' + commit or commit == baseline:
-        raise ValueError('Request is outside the one-release permit')
-    receipt = STATE / 'receipt.json'
-    if receipt.exists():
-        saved = load_json(receipt)
-        choices = {'succeeded': commit, 'failed': baseline}
-        status = saved.get('status')
-        if (status not in choices or saved != result(request, status, choices[status])
-                or not ready(choices[status], port, 2)):
-            raise RuntimeError('Previous attempt still needs reconciliation')
-        return saved
-    if action != 'deploy':
-        raise RuntimeError('No confirmed attempt')
-
-    for sha in (baseline, commit):
-        check_release(sha)
-    attestation = release(baseline) / 'src/deployment_attestation.py'
-    _trusted_path(str(attestation))
-    _trusted_path(str(PIN))
-    if PIN.read_bytes() != pin_text(baseline) or not ready(baseline, port, 2):
-        raise RuntimeError('Baseline changed')
-    approved = command('runuser', '-u', 'agent-flow', '--', '/usr/bin/python3', '-B',
-                       str(attestation), str(CONFIG), input_data=_request(request).encode(), timeout=75)
-    if json.loads(approved) != {'confirmed': True}:
-        raise ValueError('Controller did not attest the running request')
-    if PIN.read_bytes() != pin_text(baseline) or not ready(baseline, port, 2):
-        raise RuntimeError('Baseline changed during attestation')
-    atomic_write(receipt, json.dumps(result(request, 'running', None)).encode())
-    try:
-        atomic_write(PIN, pin_text(commit))
-        restart()
-        if not ready(commit, port, 25):
-            raise RuntimeError('Candidate did not become ready')
-    except (RuntimeError, OSError, subprocess.SubprocessError):
-        atomic_write(PIN, pin_text(baseline))
-        restart()
-        if not ready(baseline, port, 25):
-            raise RuntimeError('Rollback could not be confirmed')
-        completed = result(request, 'failed', baseline)
-    else:
-        completed = result(request, 'succeeded', commit)
-    atomic_write(receipt, json.dumps(completed).encode())
-    return completed
 
 
 def send_reply(action, result):
@@ -230,22 +170,3 @@ def serve_request(state, handle):
         send_reply(envelope['action'], result_data)
     finally:
         os.close(fd)
-
-
-def serve():
-    def handle(action, request, *, port):
-        permit = load_json(PILOT)
-        if set(permit) != {'baseline', 'request'}:
-            raise ValueError('Invalid permit')
-        release(permit['baseline'])
-        return execute(action, request, permit, port=port)
-
-    serve_request(STATE, handle)
-
-
-if __name__ == '__main__':
-    try:
-        serve()
-    except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.SubprocessError):
-        # An empty response leaves the shared ledger unresolved. Do not retry a restart blindly.
-        sys.exit(1)
