@@ -50,7 +50,8 @@ class ForwardSyncTests(unittest.TestCase):
         self.assertTrue(all(not call.kwargs for call in transport.call_args_list))
 
     def publication(self, *, move_smoke=False, lose_pr_response=False, existing_tree=None,
-                    lose_auto_merge_response=False, refuse_auto_merge=False, fetcher=None):
+                    lose_auto_merge_response=False, refuse_auto_merge=False, fetcher=None,
+                    pull_rows=None, reads=None):
         root = "/repos/Owner/repo"
         branch = f"sync-main/{self.main}"
         head, tree = "c" * 40, "d" * 40
@@ -64,6 +65,8 @@ class ForwardSyncTests(unittest.TestCase):
         def request(path, token, *, body=None):
             nonlocal pull
             self.assertEqual(token, "fixture")
+            if reads is not None:
+                reads.append(path)
             if body is not None:
                 writes.append((path, body))
                 if path == root + "/git/commits":
@@ -106,6 +109,8 @@ class ForwardSyncTests(unittest.TestCase):
                 return {"sha": head, "tree": {"sha": tree if existing_tree is None else existing_tree},
                         "parents": [{"sha": self.smoke}, {"sha": self.main}]}, None
             if path.startswith(root + "/pulls?"):
+                if pull_rows is not None:
+                    return pull_rows, None
                 return ([pull] if pull else []), None
             if path == root + "/pulls/7":
                 return pull, None
@@ -256,3 +261,36 @@ class ForwardSyncTests(unittest.TestCase):
         self.assertEqual(publish(), "waiting-checks")
         self.assertEqual([path for path, _ in writes],
                          [root + "/git/commits", root + "/git/refs", root + "/pulls", "/graphql"])
+
+    def pr_row(self, number, state, sha):
+        return {"number": number, "state": state, "head": {"ref": f"sync-main/{self.main}", "sha": sha},
+                "base": {"ref": "smoke", "sha": self.smoke}}
+
+    def test_existing_sync_branch_with_two_relevant_prs_blocks_as_ambiguous(self):
+        head = "c" * 40
+        rows = [self.pr_row(41, "open", head), self.pr_row(40, "closed", head)]
+        reads = []
+        publish, writes, root, *_ = self.publication(existing_tree="d" * 40, pull_rows=rows, reads=reads)
+        with redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(publish(), "forward-sync-blocked")
+        self.assertEqual(log.getvalue().strip(),
+                         "FLOW attention: forward-sync-blocked stage=pull-request cause=ambiguous-pr")
+        self.assertEqual(writes, [])
+        self.assertNotIn("/graphql", reads)
+        self.assertFalse([path for path in reads if path.startswith(root + "/pulls/")])
+
+    def test_full_pr_page_blocks_before_filtering_to_one_relevant_row(self):
+        head = "c" * 40
+        rows = [self.pr_row(41, "open", head)] + [
+            self.pr_row(number, "closed", f"{number:040x}") for number in range(100, 199)]
+        self.assertEqual(len(rows), 100)
+        self.assertEqual(len([r for r in rows if r["state"] == "open" or r["head"]["sha"] == head]), 1)
+        reads = []
+        publish, writes, root, *_ = self.publication(existing_tree="d" * 40, pull_rows=rows, reads=reads)
+        with redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(publish(), "forward-sync-blocked")
+        self.assertEqual(log.getvalue().strip(),
+                         "FLOW attention: forward-sync-blocked stage=pull-request cause=pr-list-incomplete")
+        self.assertEqual(writes, [])
+        self.assertNotIn("/graphql", reads)
+        self.assertFalse([path for path in reads if path.startswith(root + "/pulls/")])
