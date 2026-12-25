@@ -142,6 +142,12 @@ Na Mikrusie katalogi wydania mają `root:root 0755`, a skrypt wejściowy
 nie potwierdza możliwości listowania i importu. Zachowujemy 0755 i 0644
 oraz umask 0022 wykonawcy. Nie rozszerzaj uprawnień katalogów prywatnych.
 
+Reguła Sonara S2612 wskazuje normalizację trybu katalogów podczas instalacji.
+W tym miejscu wykonawca przechodzi wyłącznie po drzewie wypakowanego kodu.
+Po publikacji sprawdza właściciela, brak zapisu dla grupy i pozostałych oraz
+typ każdego pliku. Test instalacji sprawdza tryb zagnieżdżonych katalogów,
+zachowanie trybu pliku i brak zmiany w sąsiednim prywatnym katalogu.
+
 [Próba wdrożenia](controller-deployment-pilot.md) startuje atrapę kontrolera
 jako `agent-flow`, a klient i wykonawca działają jako root. Uruchom skrypt
 bez argumentów z przejrzanego katalogu operatora. Argumenty są wewnętrzne.

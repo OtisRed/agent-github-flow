@@ -113,6 +113,29 @@ class ControllerExecutorTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.execute(first, 'status')
 
+    def test_install_grants_read_and_traverse_only_inside_the_release(self):
+        stage = self.root / 'stage'
+        nested = stage / 'src' / 'package'
+        nested.mkdir(parents=True)
+        for directory in (stage, nested.parent, nested):
+            directory.chmod(0o700)
+        entry = nested / '__init__.py'
+        entry.write_bytes(b'')
+        entry.chmod(0o644)
+        private = self.root / 'private'
+        private.mkdir(mode=0o700)
+        private.chmod(0o700)
+        sha = 'b' * 40
+
+        executor.install(stage, sha)
+
+        release = pilot.release(sha)
+        self.assertFalse(stage.exists())
+        for directory in (release, release / 'src', release / 'src' / 'package'):
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((release / entry.relative_to(stage)).stat().st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o700)
+
     def test_rollback_restores_the_most_recent_release(self):
         first, second = 'b' * 40, 'c' * 40
         self.execute(first)
