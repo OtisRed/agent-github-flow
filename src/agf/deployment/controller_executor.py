@@ -221,6 +221,8 @@ def sync_directory(path):
 
 def install(stage, commit):
     for directory, _, _ in os.walk(stage, topdown=False):
+        # The service account needs to list and traverse the published code.
+        # The verified root-owned release remains writable only by root.
         os.chmod(directory, 0o755)
         sync_directory(directory)
     os.rename(stage, runtime.release(commit))
