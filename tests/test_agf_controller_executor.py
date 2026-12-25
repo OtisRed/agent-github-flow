@@ -1,11 +1,13 @@
 import io
 import json
+import os
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -47,6 +49,66 @@ class ExecutorLayoutTests(unittest.TestCase):
                     command.assert_called_with('runuser', '-u', 'agent-flow', '--', '/usr/bin/python3',
                                                '-B', str(script), str(pilot.CONFIG),
                                                input_data=b'fixture', timeout=1)
+
+
+class RuntimeReadinessTests(unittest.TestCase):
+    def setUp(self):
+        self.sha = 'b' * 40
+        self.process_sha = self.sha
+        self.pid = 52
+        self.invocation = 'a' * 32
+        self.clock = 0.0
+        self.enterContext(patch.object(pilot, 'command', side_effect=self.service))
+        self.enterContext(patch.object(Path, 'read_bytes', autospec=True, side_effect=self.cmdline))
+        self.enterContext(patch.object(pilot.time, 'monotonic', side_effect=lambda: self.clock))
+        self.enterContext(patch.object(pilot.time, 'sleep', side_effect=self.advance_clock))
+        self.connect = self.enterContext(
+            patch.object(pilot.socket, 'create_connection', return_value=nullcontext())
+        )
+
+    def service(self, *args, timeout):
+        self.assertEqual(args[:3], ('systemctl', 'show', pilot.UNIT))
+        self.assertGreater(timeout, 0)
+        return f'MainPID={self.pid}\nActiveState=active\nInvocationID={self.invocation}\n'.encode()
+
+    def cmdline(self, path):
+        self.assertEqual(path, Path('/proc') / str(self.pid) / 'cmdline')
+        return b'\0'.join((b'/usr/bin/python3', os.fsencode(pilot.entry(self.process_sha)),
+                           b'run', os.fsencode(pilot.CONFIG), b''))
+
+    def advance_clock(self, seconds):
+        self.clock += seconds
+
+    def test_confirms_one_successful_probe_for_a_stable_matching_instance(self):
+        self.assertTrue(pilot.ready(self.sha, 4300, 1))
+        self.connect.assert_called_once_with(('127.0.0.1', 4300), timeout=1)
+
+    def test_retries_after_pid_or_invocation_changes_during_a_successful_probe(self):
+        for attribute, changed in (('pid', 53), ('invocation', 'c' * 32)):
+            with self.subTest(attribute=attribute):
+                original = getattr(self, attribute)
+                self.connect.reset_mock()
+                self.clock = 0.0
+
+                def connect(*_args, **_kwargs):
+                    setattr(self, attribute, changed)
+                    return nullcontext()
+
+                self.connect.side_effect = connect
+                try:
+                    self.assertTrue(pilot.ready(self.sha, 4300, 1))
+                    self.assertEqual(self.connect.call_count, 2)
+                finally:
+                    setattr(self, attribute, original)
+
+    def test_successful_port_probe_cannot_confirm_a_process_with_the_wrong_sha(self):
+        def connect(*_args, **_kwargs):
+            self.process_sha = 'c' * 40
+            return nullcontext()
+
+        self.connect.side_effect = connect
+        self.assertFalse(pilot.ready(self.sha, 4300, 1))
+        self.connect.assert_called_once_with(('127.0.0.1', 4300), timeout=1)
 
 
 class ControllerExecutorTests(unittest.TestCase):
@@ -171,13 +233,13 @@ class ControllerExecutorTests(unittest.TestCase):
     def test_readiness_does_not_confirm_a_probe_completed_after_its_deadline(self):
         clock = [0]
 
-        def running(sha, *, deadline):
+        def running_identity(sha, *, deadline):
             self.assertEqual(deadline, 25)
             clock[0] += 15
-            return True
+            return 52, 'a' * 32
 
         ready = self.ready
-        with patch.object(pilot, 'ready', wraps=original_ready), patch.object(pilot, 'running', side_effect=running), \
+        with patch.object(pilot, 'ready', wraps=original_ready), patch.object(pilot, 'running_identity', side_effect=running_identity), \
                 patch.object(pilot.time, 'monotonic', side_effect=lambda: clock[0]), \
                 patch.object(pilot.socket, 'create_connection') as connect, patch.object(pilot.time, 'sleep'):
             self.assertFalse(pilot.ready(self.baseline, 4300, 25))

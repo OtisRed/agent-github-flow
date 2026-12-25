@@ -45,7 +45,7 @@ def entry(sha):
     return release(sha) / 'src/mvp_service.py'
 
 
-def running(sha, *, deadline):
+def running_identity(sha, *, deadline):
     def service():
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -55,21 +55,27 @@ def running(sha, *, deadline):
     before = service()
     fields = dict(line.split('=', 1) for line in before.decode().splitlines())
     pid = int(fields['MainPID'])
-    if pid <= 0 or fields['ActiveState'] != 'active' or not fields['InvocationID']:
-        return False
+    invocation = fields['InvocationID']
+    if pid <= 0 or fields['ActiveState'] != 'active' or not invocation:
+        return None
     argv = (Path('/proc') / str(pid) / 'cmdline').read_bytes().split(b'\0')
-    return argv[1:5] == [os.fsencode(entry(sha)), b'run', os.fsencode(CONFIG), b''] and service() == before
+    expected = [os.fsencode(entry(sha)), b'run', os.fsencode(CONFIG), b'']
+    if argv[1:5] != expected or service() != before:
+        return None
+    return pid, invocation
+
 
 
 def ready(sha, port, timeout):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            if running(sha, deadline=deadline):
+            instance = running_identity(sha, deadline=deadline)
+            if instance is not None:
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
                     with socket.create_connection(('127.0.0.1', port), timeout=min(1, remaining)):
-                        if running(sha, deadline=deadline) and time.monotonic() < deadline:
+                        if running_identity(sha, deadline=deadline) == instance and time.monotonic() < deadline:
                             return True
         except (OSError, subprocess.SubprocessError):
             pass
