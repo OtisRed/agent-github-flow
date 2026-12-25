@@ -159,3 +159,66 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(bootstrap_current_main(self.transport, 'fixture', 'example', 'repo', 20,
                                                 (('verify', 7),), self.store, execute), 'succeeded')
         self.assertEqual(self.store.get(20)['request']['commit'], self.commit)
+
+
+class StableDispatchReadTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
+        self.store = DeploymentState(Path(temp.name) / 'state.sqlite'); self.store.initialize()
+        self.commit = 'f'*40
+        self.heads = []
+        self.reads = []
+        self.run = {'id': 1, 'name': 'verify', 'app': {'id': 7}, 'head_sha': self.commit,
+                    'status': 'completed', 'conclusion': 'success'}
+        self.baseline = {'id': 'smoke-' + self.commit, 'repository_id': 20, 'target': 'smoke',
+                         'commit': self.commit, 'changes': []}
+        self.store.reserve(self.baseline)
+        self.store.transition(self.baseline, 'reserved', 'running')
+        self.store.transition(self.baseline, 'running', 'succeeded')
+        self.statuses = []
+
+    def transport(self, path, token):
+        self.reads.append(path)
+        if path.endswith('/branches/smoke'):
+            return {'commit': {'sha': self.heads.pop(0)}}, None
+        if '/check-runs?' in path:
+            return {'total_count': 1, 'check_runs': [self.run]}, None
+        raise AssertionError(path)
+
+    def execute(self):
+        def execute(_): self.fail('must not deploy')
+        def status(req):
+            self.statuses.append(req)
+            return {'id': req['id'], 'target': req['target'], 'commit': req['commit'],
+                    'observed_commit': req['commit'], 'status': 'succeeded'}
+        execute.status = status
+        return execute
+
+    def dispatch(self):
+        return dispatch_current(self.transport, 'fixture', 'example', 'repo', 20, 'smoke',
+                                (('verify', 7),), self.store, self.execute())
+
+    def test_stable_uses_three_reads_and_one_runtime_status(self):
+        self.heads = [self.commit, self.commit]
+        self.assertEqual(self.dispatch(), 'succeeded')
+        self.assertEqual(len(self.reads), 3)
+        self.assertTrue(self.reads[0].endswith('/branches/smoke'))
+        self.assertIn('/check-runs?', self.reads[1])
+        self.assertTrue(self.reads[2].endswith('/branches/smoke'))
+        self.assertEqual(len(self.statuses), 1)
+        self.assertEqual(self.store.get(20)['status'], 'succeeded')
+
+    def test_stale_sha_after_successful_ci_read_is_not_verified(self):
+        self.heads = [self.commit, 'e'*40]
+        self.assertEqual(self.dispatch(), 'not-verified')
+        self.assertIn('/check-runs?', self.reads[1])
+        self.assertEqual(self.statuses, [])
+        self.assertEqual(self.store.get(20)['status'], 'succeeded')
+
+    def test_failed_ci_never_confirms_or_deploys(self):
+        self.heads = [self.commit]
+        self.run['conclusion'] = 'failure'
+        self.assertEqual(self.dispatch(), 'not-verified')
+        self.assertEqual(len(self.reads), 2)
+        self.assertEqual(self.statuses, [])
+        self.assertEqual(self.store.get(20)['status'], 'succeeded')
