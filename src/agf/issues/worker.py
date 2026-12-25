@@ -4,9 +4,11 @@ The adapter must authenticate and fully paginate the intended issue, comments,
 reopens and Project card, and bind the card to the configured repository. It
 must not retry status writes. Only a single worker may execute this function.
 """
+from contextlib import nullcontext
+
+from agf.controller.store import checkpoint_status
 from agf.issues.decision import decide
 from mvp_errors import GitHubRequestError, read_failure
-from agf.controller.store import checkpoint_status
 
 
 def _defer_read(store, repository, issue, error):
@@ -32,6 +34,14 @@ def _intent_intact(row, snapshot, trusted_authors):
 
 
 def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flow=None):
+    """Run one step; adapters may share repository verification for its duration."""
+    scope = getattr(github, "invocation_scope", None)
+    with (scope() if callable(scope) else nullcontext()):
+        return _process_one(store, github, enrolled_at=enrolled_at, trusted_authors=trusted_authors,
+                            row=row, pr_flow=pr_flow)
+
+
+def _process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flow=None):
     """Inspect and process one issue, recording intent before any status write.
 
     `github.read(repo_id, issue_number)` must supply the snapshot described by
