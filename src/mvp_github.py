@@ -4,6 +4,7 @@ The App token reads the repository; the user PAT reads and changes the personal
 Project. Each call has a fixed GitHub host, bounded response and no redirects.
 The caller provides the tokens and must protect their storage and access.
 """
+from contextlib import contextmanager
 import hashlib
 import json
 import re
@@ -75,6 +76,38 @@ class GitHub:
         self._status_field = None
         self.scan_locators = {}
         self.closed_scan_nodes = set()
+        self._invocation = None
+        self._verified_in = None
+
+    @contextmanager
+    def invocation_scope(self):
+        """Share one successful repository verification within one worker step.
+
+        Only GET repository metadata is reused; every other snapshot read stays
+        fresh. Outside a scope, or after it ends (including on exceptions), each
+        snapshot verifies the repository again. Nested scopes are independent.
+        """
+        previous, previous_verified = self._invocation, self._verified_in
+        scope = object()
+        self._invocation, self._verified_in = scope, None
+        try:
+            yield
+        finally:
+            self._invocation, self._verified_in = previous, previous_verified
+
+    def _verify_repository(self, token):
+        scope = self._invocation
+        name = f"{self.owner}/{self.repository}"
+        verified = (scope, self.repository_id, name.casefold())
+        if scope is not None and self._verified_in == verified:
+            return
+        repo, _ = self.transport(f"/repos/{name}", token)
+        if (not isinstance(repo, dict) or repo.get("id") != self.repository_id
+                or not isinstance(repo.get("full_name"), str)
+                or repo["full_name"].casefold() != name.casefold()):
+            raise ValueError("Repository identity changed")
+        if scope is not None:
+            self._verified_in = verified
 
     def read_pr_candidates(self, issue_number):
         if self.pr_flow_token is None:
@@ -516,12 +549,7 @@ class GitHub:
             rate_limits.check(self.project_token, 'core')
             rate_limits.check(self.project_token, 'graphql')
         token = self.app_token()
-        repo_path = f"/repos/{self.owner}/{self.repository}"
-        repo, _ = self.transport(repo_path, token)
-        if (not isinstance(repo, dict) or repo.get("id") != self.repository_id
-                or not isinstance(repo.get("full_name"), str)
-                or repo["full_name"].casefold() != f"{self.owner}/{self.repository}".casefold()):
-            raise ValueError("Repository identity changed")
+        self._verify_repository(token)
         path = f"/repos/{self.owner}/{self.repository}/issues/{issue_number}"
         issue = opening_card["content"] if opening_card else self.transport(path, token)[0]
         if (not isinstance(issue, dict) or issue.get("number") != issue_number or not _node(issue.get("node_id"))
