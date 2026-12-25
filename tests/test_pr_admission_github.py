@@ -342,6 +342,43 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(self.reader.rerun_blocked_ci(4), "rerun-requested")
         self.assertEqual(writes, [{}])
 
+    def test_shadowed_ci_rejects_same_workflow_jobs_with_different_skipped_runs(self):
+        writes = self.prepare_shadowed_ci()
+        self.reader.required_tests += (("canary", 15368),)
+        query = f"/actions/workflows/ci.yml/runs?event=pull_request&head_sha={self.sha}&per_page=100"
+        extra = copy.deepcopy(self.rows[query]["workflow_runs"][1])
+        extra["id"] = 21
+        self.rows[query]["workflow_runs"].append(extra)
+        self.rows[query]["total_count"] += 1
+        self.rows["/actions/runs/21/attempts/1/jobs?per_page=100"] = {"total_count": 0, "jobs": []}
+        path = f"/commits/{self.sha}/check-runs?per_page=100&page=1"
+        # Shared successful run 19; verify skipped in run 20, canary in run 21.
+        for check_id, run_id, result in ((99, 19, "success"), (102, 21, "skipped")):
+            self.rows[path]["check_runs"].append({"id": check_id, "name": "canary", "app": {"id": 15368},
+                "head_sha": self.sha, "status": "completed", "conclusion": result,
+                "details_url": f"https://github.com/owner/repo/actions/runs/{run_id}/job/{check_id}"})
+            jobs = self.rows[f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100"]
+            jobs["jobs"].append({"id": check_id, "name": "canary", "status": "completed", "conclusion": result,
+                                 "steps": [{"name": "Run tests", "conclusion": "success"}] if result == "success" else []})
+            jobs["total_count"] += 1
+        self.rows[path]["total_count"] += 2
+        from unittest import mock
+        posts = []
+        read = self.reader.transport
+        def transport(path, token, *, body=None):
+            if body is not None:
+                posts.append((path, body))
+                return {}, None
+            return read(path, token)
+        self.reader.transport = transport
+        journal = self.reader.ci_retry_journal
+        with mock.patch.object(journal, "reserve", wraps=journal.reserve) as reserve:
+            self.assertEqual(self.reader.rerun_blocked_ci(4), "shadow-unverified")
+        reserve.assert_not_called()
+        self.assertEqual(posts, [])
+        self.assertEqual(journal.keys, set())
+        self.assertEqual(writes, [])
+
     def test_shadowed_ci_also_handles_explicit_single_pr_metadata(self):
         writes = self.prepare_shadowed_ci()
         query = f"/actions/workflows/ci.yml/runs?event=pull_request&head_sha={self.sha}&per_page=100"

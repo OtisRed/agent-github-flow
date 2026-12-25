@@ -630,54 +630,18 @@ class AdmissionReader:
             runs = target_candidates[key]
             if any(run.get("status") != "completed" for run in runs):
                 return "shadow-ci-in-progress"
-            by_id = {run["id"]: run for run in runs}
-            if len(by_id) != len(runs):
-                return "shadow-unverified"
-            relevant = _checks_for_job(checks, name, required[name])
-            if not _checks_match_head(relevant, sha):
-                return "shadow-unverified"
-            relevant.sort(key=lambda check: check["id"], reverse=True)
-            latest = relevant[0]
-            if latest.get("status") != "completed":
-                return "shadow-ci-in-progress"
-            chosen = [latest]
-            if latest.get("conclusion") == "skipped":
-                if len(relevant) < 2:
-                    return "shadow-unverified"
-                chosen.append(relevant[1])
-            green = chosen[-1]
-            if green.get("status") != "completed" or green.get("conclusion") != "success":
-                return "shadow-unverified"
-            run_ids = []
-            for check in chosen:
-                run_id = _linked_run_id(check, self._job_url)
-                if run_id is None:
-                    return "shadow-unverified"
-                run = by_id.get(run_id)
-                if (not run or run.get("status") != "completed"
-                        or run.get("conclusion") != check.get("conclusion")):
-                    return "shadow-unverified"
-                run_ids.append(run_id)
-                selected.append((check, run))
-            green_id = run_ids[-1]
+            status, chosen, run_ids = _select_shadow_evidence(
+                _checks_for_job(checks, name, required[name]), runs, sha, self._job_url)
+            if status is not None:
+                return status
+            selected.extend(chosen)
             selected_ids[name] = (key, run_ids)
-            if len(run_ids) == 2 and run_ids[0] == green_id:
-                return "shadow-unverified"
-            if any(run["id"] > green_id and run.get("conclusion") not in ("success", "skipped") for run in runs):
-                return "shadow-unverified"
             if (name_workflow, event, name) == (workflow, workflow_event, gate_job) and len(chosen) == 2:
-                target_green = by_id[green_id]
+                target_green = chosen[-1][1]
         if target_green is None:
             return "shadow-unverified"
-        grouped = {}
-        for key, run_ids in selected_ids.values():
-            prior = grouped.setdefault(key, {"green": run_ids[-1], "skipped": None})
-            if run_ids[-1] != prior["green"]:
-                return "shadow-unverified"
-            if len(run_ids) == 2:
-                if prior["skipped"] is not None and prior["skipped"] != run_ids[0]:
-                    return "shadow-unverified"
-                prior["skipped"] = run_ids[0]
+        if not _shadow_groups_consistent(selected_ids.values()):
+            return "shadow-unverified"
         cached_jobs = {}
         for check, run in selected:
             identity = (run["id"], run["run_attempt"])
@@ -709,3 +673,61 @@ class AdmissionReader:
         self._requested_ci_attempts.add((run_id, attempt))
         self.transport(self.root + f"/actions/runs/{run_id}/rerun", token, body={})
         return "rerun-requested"
+
+
+def _select_shadow_evidence(relevant, runs, sha, job_url):
+    """Choose one target's skipped/green checks and their completed runs.
+
+    Pure decision over already-collected checks and workflow runs. Returns
+    ``(status, chosen, run_ids)`` where ``status`` is ``None`` on success,
+    ``chosen`` is a list of ``(check, run)`` pairs (newest first) and
+    ``run_ids`` the linked run ids in the same order.
+    """
+    by_id = {run["id"]: run for run in runs}
+    if len(by_id) != len(runs):
+        return "shadow-unverified", [], []
+    if not _checks_match_head(relevant, sha):
+        return "shadow-unverified", [], []
+    relevant = sorted(relevant, key=lambda check: check["id"], reverse=True)
+    latest = relevant[0]
+    if latest.get("status") != "completed":
+        return "shadow-ci-in-progress", [], []
+    checks = [latest]
+    if latest.get("conclusion") == "skipped":
+        if len(relevant) < 2:
+            return "shadow-unverified", [], []
+        checks.append(relevant[1])
+    green = checks[-1]
+    if green.get("status") != "completed" or green.get("conclusion") != "success":
+        return "shadow-unverified", [], []
+    chosen, run_ids = [], []
+    for check in checks:
+        run_id = _linked_run_id(check, job_url)
+        if run_id is None:
+            return "shadow-unverified", [], []
+        run = by_id.get(run_id)
+        if (not run or run.get("status") != "completed"
+                or run.get("conclusion") != check.get("conclusion")):
+            return "shadow-unverified", [], []
+        run_ids.append(run_id)
+        chosen.append((check, run))
+    green_id = run_ids[-1]
+    if len(run_ids) == 2 and run_ids[0] == green_id:
+        return "shadow-unverified", [], []
+    if any(run["id"] > green_id and run.get("conclusion") not in ("success", "skipped") for run in runs):
+        return "shadow-unverified", [], []
+    return None, chosen, run_ids
+
+
+def _shadow_groups_consistent(selections):
+    """Require one green run and at most one skipped run per (workflow, event)."""
+    grouped = {}
+    for key, run_ids in selections:
+        prior = grouped.setdefault(key, {"green": run_ids[-1], "skipped": None})
+        if run_ids[-1] != prior["green"]:
+            return False
+        if len(run_ids) == 2:
+            if prior["skipped"] is not None and prior["skipped"] != run_ids[0]:
+                return False
+            prior["skipped"] = run_ids[0]
+    return True
