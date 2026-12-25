@@ -1,17 +1,19 @@
 """Isolate operator decisions from the live deployment ledger and executor."""
+import io
+import json
 import sqlite3
 import sys
 import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from agf.deployment.client import ProjectExecutor
-from agf.deployment.operator_retry import authorize, run_authorized
+from agf.deployment.operator_retry import authorize, main, run_authorized
 from agf.deployment.schedule import run_deployments
 from agf.deployment.state import DeploymentState
 from agf.deployment.worker import reconcile_deployment
@@ -46,6 +48,71 @@ class OperatorRetryTests(unittest.TestCase):
 
     def approve(self, verify=lambda _: True, backup=None):
         authorize(self.store, backup or self.backup, 7, self.current['id'], self.approval, verify, self.guard)
+
+    def cli(self, *, backup=None, confirmed=True, approval=None):
+        root = self.store.path.parent
+        config = root / 'config.json'
+        project = {
+            'repository_id': 7, 'owner': 'example', 'repository': 'project',
+            'promotion_enabled': True, 'deployment_enabled': True, 'deployment_guarded': True,
+            'deployment_executor': str(root / 'normal'), 'deployment_operator_retry_guard': str(root / 'operator'),
+            'deployment_checks': [{'context': 'verify', 'app_id': 8}],
+            'trusted_author_ids': [9], 'enrolled_at': '2026-01-01T00:00:00Z',
+        }
+        config.write_text(json.dumps({
+            'app_id': 1, 'installation_id': 2, 'port': 4300,
+            'state_path': str(root / 'controller.sqlite'), 'deployment_state_path': str(self.store.path),
+            'webhook_secret_path': str(root / 'webhook'), 'project_token_path': str(root / 'project-token'),
+            'app_key_path': str(root / 'app-key'), 'projects': [project],
+        }), encoding='utf-8')
+        args = ['deployment_operator_retry.py', str(config), '7', self.current['id'],
+                '--approval', approval if approval is not None else self.approval,
+                '--backup', str(backup or self.backup.path)]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (patch.object(sys, 'argv', args),
+              patch('agf.deployment.schedule.trusted_executor', return_value=self.guard) as executor,
+              patch('agf.deployment.operator_retry.read_private_file', return_value=b'fixture'),
+              patch('agf.deployment.operator_retry.AppToken', return_value=lambda: 'fixture-token'),
+              patch('agf.deployment.operator_retry.attest', return_value=confirmed) as attest,
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            try:
+                main()
+            except SystemExit as error:
+                return error.code, stdout.getvalue(), stderr.getvalue()
+        executor.assert_called_once_with(project['deployment_operator_retry_guard'])
+        self.assertEqual(attest.call_args.args[1:3], (self.current, 'fixture-token'))
+        self.assertEqual(attest.call_args.kwargs, {'recovery': True})
+        return 0, stdout.getvalue(), stderr.getvalue()
+
+    def test_cli_records_only_the_pending_decision_for_the_exact_request(self):
+        code, stdout, stderr = self.cli()
+        self.assertEqual((code, stderr), (0, ''))
+        self.assertEqual(json.loads(stdout), {'id': self.current['id'], 'status': 'authorized'})
+        self.guard.operator_retry_proof.assert_called_once_with(self.current)
+        self.assertEqual(self.store.pending_operator_retry(self.current),
+                         (self.store.operator_retry_context(self.current), self.proof))
+        self.assertEqual(self.store.get(7)['status'], 'unknown')
+        self.guard.operator_retry_deploy.assert_not_called()
+
+    def assert_cli_refused_without_decision(self, **kwargs):
+        code, stdout, stderr = self.cli(**kwargs)
+        self.assertEqual((code, stdout), (1, ''))
+        self.assertIn('Operator retry was not authorized', stderr)
+        self.assertIsNone(self.store.pending_operator_retry(self.current))
+        self.assertEqual(self.store.get(7)['status'], 'unknown')
+        self.guard.operator_retry_deploy.assert_not_called()
+
+    def test_cli_rejects_missing_or_live_backup_and_unrecorded_approval(self):
+        for backup in (self.backup.path.with_suffix('.missing'), self.store.path):
+            with self.subTest(backup=backup):
+                self.assert_cli_refused_without_decision(backup=backup)
+        self.assert_cli_refused_without_decision(approval='unrecorded')
+        self.guard.operator_retry_proof.assert_not_called()
+
+    def test_cli_rejects_stale_attestation_and_mismatched_project_proof(self):
+        self.assert_cli_refused_without_decision(confirmed=False)
+        self.guard.operator_retry_proof.return_value = {**self.proof, 'request': self.previous}
+        self.assert_cli_refused_without_decision()
 
     def test_decision_is_distinct_from_historical_proof(self):
         self.approve()
