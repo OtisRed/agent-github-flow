@@ -73,8 +73,7 @@ def branch_head(transport, token, owner, repository, target):
     return head
 
 
-def verify_head_and_ci(transport, token, owner, repository, target, commit, required):
-    """Return False for stale or unready; raise on incomplete evidence."""
+def _validate_ci_inputs(commit, required):
     if not isinstance(commit, str) or not SHA.fullmatch(commit):
         raise ValueError('Invalid deployment commit')
     if (not isinstance(required, tuple) or not required
@@ -82,8 +81,13 @@ def verify_head_and_ci(transport, token, owner, repository, target, commit, requ
                    or not item[0] or type(item[1]) is not int or item[1] <= 0 for item in required)
             or len(set(required)) != len(required)):
         raise ValueError('Invalid required checks')
-    if branch_head(transport, token, owner, repository, target) != commit:
-        return False
+
+
+def _verify_ci_then_head(transport, token, owner, repository, target, commit, required):
+    """Read check runs fresh, then confirm the branch still points at commit.
+
+    Callers must already have validated inputs and observed the branch at commit.
+    """
     root = f'/repos/{owner}/{repository}'
     runs, expected = [], None
     for page in range(1, MAX_PAGES + 1):
@@ -111,6 +115,20 @@ def verify_head_and_ci(transport, token, owner, repository, target, commit, requ
         return False
     # The check listing can race a branch push; check the branch again.
     return branch_head(transport, token, owner, repository, target) == commit
+
+
+def verify_ci_after_observed_head(transport, token, owner, repository, target, commit, required):
+    """Like verify_head_and_ci, reusing a branch read the caller made in this call."""
+    _validate_ci_inputs(commit, required)
+    return _verify_ci_then_head(transport, token, owner, repository, target, commit, required)
+
+
+def verify_head_and_ci(transport, token, owner, repository, target, commit, required):
+    """Return False for stale or unready; raise on incomplete evidence."""
+    _validate_ci_inputs(commit, required)
+    if branch_head(transport, token, owner, repository, target) != commit:
+        return False
+    return _verify_ci_then_head(transport, token, owner, repository, target, commit, required)
 
 
 def approved_scope(entries, plan):

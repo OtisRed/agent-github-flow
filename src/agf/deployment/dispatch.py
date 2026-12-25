@@ -1,5 +1,6 @@
 """Derive and dispatch one current trusted-branch deployment."""
-from agf.deployment.source import branch_head, promoted_scope, verify_head_and_ci
+from agf.deployment.source import (branch_head, promoted_scope, verify_ci_after_observed_head,
+                                   verify_head_and_ci)
 from agf.deployment.worker import run_deployment_once
 from agf.deployment.worker import _result
 
@@ -39,7 +40,8 @@ def dispatch_current(transport, token, owner, repository, repository_id, target,
     if previous and previous['commit'] == commit:
         if latest and latest['status'] not in ('succeeded', 'superseded'):
             return 'blocked'
-        if not verify_head_and_ci(transport, token, owner, repository, target, commit, required):
+        # Reuse this call's branch observation; CI and the final branch read stay fresh.
+        if not verify_ci_after_observed_head(transport, token, owner, repository, target, commit, required):
             return 'not-verified'
         try:
             if not callable(getattr(execute, 'status', None)) or _result(previous, execute.status(previous)) != 'succeeded':
