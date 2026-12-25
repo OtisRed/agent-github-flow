@@ -32,12 +32,16 @@ def fetch_archive(config, candidate, ref, token, store, output, *, transport=git
             or not NAME.fullmatch(project['owner']) or not NAME.fullmatch(project['repository'])
             or project['owner'] in ('.', '..') or project['repository'] in ('.', '..')):
         raise ValueError('Invalid repository name')
-    required = deployment_checks(project, ref)
+    different_ref = ref != candidate['target']
+    required = deployment_checks(project, ref) if different_ref else None
     if not attest(config, candidate, token, store, transport, recovery=recovery):
         raise ValueError('Unconfirmed deployment')
-    commit = candidate['commit'] if ref == candidate['target'] else branch_head(transport, token, project['owner'], project['repository'], ref)
-    if not verify_head_and_ci(transport, token, project['owner'], project['repository'], ref, commit, required):
-        raise ValueError('Unconfirmed source')
+    # Attestation already validates the target head and its required checks.
+    commit = candidate['commit']
+    if different_ref:
+        commit = branch_head(transport, token, project['owner'], project['repository'], ref)
+        if not verify_head_and_ci(transport, token, project['owner'], project['repository'], ref, commit, required):
+            raise ValueError('Unconfirmed source')
     if not isinstance(token, str) or not token or re.search(r'[\x00-\x20\x7f]', token):
         raise ValueError('Invalid token')
     with tempfile.TemporaryDirectory(prefix='agf-deployment-source-') as temp:
@@ -59,7 +63,9 @@ def fetch_archive(config, candidate, ref, token, store, output, *, transport=git
             git(['--git-dir', repo, 'archive', '--format=tar', commit], stdout=target)
         if archive.stat().st_size > MAX_ARCHIVE:
             raise ValueError('Oversized archive')
-        if not attest(config, candidate, token, store, transport, recovery=recovery) or not verify_head_and_ci(transport, token, project['owner'], project['repository'], ref, commit, required):
+        if (not attest(config, candidate, token, store, transport, recovery=recovery)
+                or (different_ref and not verify_head_and_ci(transport, token, project['owner'],
+                                                            project['repository'], ref, commit, required))):
             raise ValueError('Source changed during fetch')
         output.write((commit + '\n').encode())
         with archive.open('rb') as source:
