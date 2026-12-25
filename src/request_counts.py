@@ -11,6 +11,44 @@ from mvp_rate_limits import Credential
 _scope = ContextVar("github_work", default=("other", 0))
 _lock = Lock()
 _counts = Counter()
+_step = ContextVar("worker_step", default=None)
+_steps = {}
+_OUTCOMES = frozenset({"completed", "rescan", "read-failed", "waiting", "blocked", "write-uncertain",
+                       "awaiting-card", "idle"})
+
+
+class _Step:
+    __slots__ = ("scope", "attempts", "deferred", "outcome")
+
+    def __init__(self, scope):
+        self.scope = scope
+        self.attempts = self.deferred = 0
+        self.outcome = "other"
+
+    def finish(self, result):
+        kind = result.get("kind") if isinstance(result, dict) else None
+        self.outcome = kind if isinstance(kind, str) and kind in _OUTCOMES else "other"
+
+
+@contextmanager
+def worker_step(work, repo):
+    """Record one finished worker step; exceptions are recorded as outcome=error and re-raised."""
+    work = work if work in ("event", "background") else "other"
+    repo = repo if type(repo) is int and repo > 0 else 0
+    step = _Step((work, repo))
+    saved = _step.set(step)
+    try:
+        with request_scope(work, repo):
+            yield step
+    except BaseException:
+        step.outcome = "error"
+        raise
+    finally:
+        _step.reset(saved)
+        with _lock:
+            key = (*step.scope, step.outcome)
+            count, attempts, deferred = _steps.get(key, (0, 0, 0))
+            _steps[key] = (count + 1, attempts + step.attempts, deferred + step.deferred)
 
 
 @contextmanager
@@ -35,16 +73,27 @@ def measure(token, resource):
         result = exc.category
         raise
     finally:
+        scope, step = _scope.get(), _step.get()
         with _lock:
-            _counts[(*_scope.get(), kind, resource, result)] += 1
+            _counts[(*scope, kind, resource, result)] += 1
+        if step is not None and step.scope == scope:
+            if result == "rate-deferred":
+                step.deferred += 1
+            else:
+                step.attempts += 1
 
 
 def report():
     with _lock:
         rows = _counts.copy()
         _counts.clear()
+        steps = dict(_steps)
+        _steps.clear()
     for (work, repo, kind, resource, result), count in sorted(rows.items()):
         deferred = result == "rate-deferred"
         print(f"FLOW requests: work={work} repo={repo} credential={kind} resource={resource} "
               f"result={result} attempts={0 if deferred else count} deferred={count if deferred else 0}",
               file=sys.stderr, flush=True)
+    for (work, repo, outcome), (count, attempts, deferred) in sorted(steps.items()):
+        print(f"FLOW worker-steps: work={work} repo={repo} outcome={outcome} "
+              f"steps={count} attempts={attempts} deferred={deferred}", file=sys.stderr, flush=True)
