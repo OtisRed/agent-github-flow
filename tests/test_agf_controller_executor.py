@@ -295,3 +295,11 @@ class ControllerExecutorTests(unittest.TestCase):
             self.assertEqual(self.execute(sha)['status'], 'failed')
             self.assertFalse(pilot.release(sha).exists())
         self.command.assert_not_called()
+
+
+class TargetRequestTests(unittest.TestCase):
+    def test_only_agf_main_is_in_scope(self):
+        good = request('b' * 40)
+        for bad in ({**good, 'repository_id': 5}, {**good, 'target': 'smoke'}):
+            with self.assertRaises(ValueError):
+                pilot.target_request(bad)
