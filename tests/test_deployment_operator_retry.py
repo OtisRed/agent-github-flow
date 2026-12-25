@@ -99,6 +99,10 @@ class OperatorRetryTests(unittest.TestCase):
         self.assertEqual((code, stdout), (1, ''))
         self.assertIn('Operator retry was not authorized', stderr)
         self.assertIsNone(self.store.pending_operator_retry(self.current))
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployment_operator_retry'"
+            ).fetchone())
         self.assertEqual(self.store.get(7)['status'], 'unknown')
         self.guard.operator_retry_deploy.assert_not_called()
 
