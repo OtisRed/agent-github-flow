@@ -1,6 +1,6 @@
 """Run one controller process on a private POSIX host; no implicit bootstrap."""
 import argparse
-from request_counts import request_scope, report
+from request_counts import report, worker_step
 import fcntl
 import json
 import os
@@ -444,9 +444,11 @@ def run(config):
             client, enrolled_at, authors, pr_flow = project
             print("FLOW worker: step started", flush=True)
             step_started = time.monotonic()
-            with request_scope('event' if row['foreground'] else 'background', row['repository_id']):
+            work = 'event' if row['foreground'] else 'background'
+            with worker_step(work, row['repository_id']) as step:
                 result = process_one(store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
                                      pr_flow=pr_flow)
+                step.finish(result)
             print("FLOW worker: step seconds=" + str(round(time.monotonic() - step_started, 1)), flush=True)
             if result["kind"] in ("read-failed", "blocked", "write-uncertain", "awaiting-card"):
                 # No issue IDs, response bodies, tokens or comment contents.
