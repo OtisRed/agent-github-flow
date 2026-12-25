@@ -1,6 +1,7 @@
 import copy
 import io
 import threading
+import tempfile
 import unittest
 from contextlib import redirect_stderr
 from unittest.mock import Mock, patch
@@ -9,6 +10,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agf.issues.decision import STATUSES
+from agf.controller.store import Store
+from agf.issues.worker import process_one
 from mvp_errors import GitHubRequestError, read_failure, format_read_failure
 from mvp_rate_limits import Credential, RateLimits
 from agf.controller.reconciliation import collect_in_background
@@ -504,9 +507,6 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual([c["id"] for c in self.github.read(20, 7)["comments"]], [1, 2])
 
     def test_incomplete_second_snapshot_defers_write_until_restart_reads_all_pages(self):
-        import tempfile
-        from agf.controller.store import Store
-        from agf.issues.worker import process_one
 
         self.transport.status = "review"
         second_pages = 0
@@ -562,9 +562,6 @@ class GitHubTests(unittest.TestCase):
         return node
 
     def test_full_worker_pass_then_restart_reduces_calls_without_skipping_nightly(self):
-        import tempfile
-        from agf.controller.store import Store
-        from agf.issues.worker import process_one
         self._historical_done()
         self.transport.status = "done"
         content = self.transport.item["content"]
@@ -785,6 +782,164 @@ class GitHubTests(unittest.TestCase):
                 self.assertEqual(requests, ["/repos/Owner/Project", "/users/Owner/projectsV2/3/items",
                                             "/repos/Owner/Project/issues", "/repos/Owner/Project/issues",
                                             None, "next"])
+
+
+class InvocationScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.transport = FakeTransport()
+        self.github = GitHub(repository_id=20, owner="Owner", repository="Project", project_owner="Owner",
+                             project_number=3, app_token=lambda: "synthetic-app-token",
+                             project_token="synthetic-project-token", transport=self.transport)
+
+    def repo_calls(self):
+        return sum(path == "/repos/Owner/Project" for path, _, _ in self.transport.calls)
+
+    def three_reads(self):
+        return [self.github.read(20, 7) for _ in range(3)]
+
+    def test_three_same_card_snapshots_cost_21_without_and_19_with_scope(self):
+        self.github.read(20, 7)  # Warm the card locator so each snapshot has equal cost.
+        self.transport.calls.clear()
+        plain = self.three_reads()
+        plain_calls = list(self.transport.calls)
+        self.assertEqual((len(self.transport.calls), self.repo_calls()), (21, 3))
+        self.transport.calls.clear()
+        with self.github.invocation_scope():
+            scoped = self.three_reads()
+        self.assertEqual((len(self.transport.calls), self.repo_calls()), (19, 1))
+        self.assertEqual(plain, scoped)
+        ordinary_reads = [call for call in plain_calls if call[0] != "/repos/Owner/Project"]
+        scoped_reads = [call for call in self.transport.calls if call[0] != "/repos/Owner/Project"]
+        self.assertEqual(scoped_reads, ordinary_reads)
+
+    def test_verification_is_not_reused_outside_or_across_scopes(self):
+        with self.github.invocation_scope():
+            self.github.read(20, 7)
+        self.transport.calls.clear()
+        self.github.read(20, 7)
+        with self.github.invocation_scope():
+            self.github.read(20, 7)
+        self.assertEqual(self.repo_calls(), 2)
+
+    def test_scope_is_cleared_after_exception(self):
+        with self.assertRaises(RuntimeError):
+            with self.github.invocation_scope():
+                self.github.read(20, 7)
+                raise RuntimeError("synthetic")
+        self.transport.calls.clear()
+        self.github.read(20, 7)
+        self.assertEqual(self.repo_calls(), 1)
+
+    def test_nested_scope_does_not_inherit_or_leak_verification(self):
+        with self.github.invocation_scope():
+            self.github.read(20, 7)
+            self.transport.calls.clear()
+            with self.github.invocation_scope():
+                self.github.read(20, 7)
+                self.github.read(20, 7)
+            self.assertEqual(self.repo_calls(), 1)
+            self.github.read(20, 7)
+            self.assertEqual(self.repo_calls(), 1)
+
+    def test_bad_identity_fails_closed_and_is_never_cached(self):
+        base = self.transport
+        bad = [{"id": 21, "full_name": "Owner/Project"}, {"id": 20, "full_name": "Other/Project"}, None]
+        for response in bad:
+            def transport(path, token, *, body=None, response=response):
+                if path == "/repos/Owner/Project":
+                    base.calls.append((path, token, body))
+                    return response, None
+                return base(path, token, body=body)
+            self.github.transport = transport
+            with self.github.invocation_scope():
+                for _ in range(2):
+                    with self.assertRaisesRegex(ValueError, "Repository identity changed"):
+                        self.github.read(20, 7)
+        self.github.transport = base
+        base.calls.clear()
+        with self.github.invocation_scope():
+            self.github.read(20, 7)
+        self.assertEqual(self.repo_calls(), 1)
+
+    def test_case_insensitive_name_is_accepted(self):
+        base = self.transport
+        def transport(path, token, *, body=None):
+            if path == "/repos/Owner/Project":
+                base.calls.append((path, token, body))
+                return {"id": 20, "full_name": "owner/PROJECT"}, None
+            return base(path, token, body=body)
+        self.github.transport = transport
+        with self.github.invocation_scope():
+            self.three_reads()
+        self.assertEqual(self.repo_calls(), 1)
+
+    def test_reconciliation_keeps_its_own_repository_check(self):
+        with self.github.invocation_scope():
+            self.github.read(20, 7)
+            self.transport.calls.clear()
+            self.github.reconciliation_candidates("2026-11-01T00:00:00Z")
+        self.assertGreaterEqual(self.repo_calls(), 1)
+
+    def worker(self, store):
+        return process_one(store, self.github, enrolled_at="2026-11-01T00:00:00Z", trusted_authors=frozenset({10}))
+
+    def store(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = Store(Path(directory.name) / "state.sqlite", clock=lambda: 1000.0)
+        store.initialize()
+        store.enqueue(20, 7)
+        return store
+
+    def test_process_one_status_write_uses_19_calls_for_three_snapshots(self):
+        self.github.read(20, 7)
+        base = self.transport
+        flow = {"id": 77, "user": {"id": 10}, "created_at": "2026-11-03T00:00:00Z",
+                "updated_at": "2026-11-03T00:00:00Z",
+                "body": "[FLOW]\nRola: Designer\nStan docelowy: audit\nWykonano: Projekt\nNastępny krok: Audyt"}
+        def transport(path, token, *, body=None):
+            result = base(path, token, body=body)
+            if "/issues/7/comments?" in path:
+                return [dict(flow)], None
+            if body and body.get("query") == STATUS_MUTATION:
+                base.status = "audit"
+            return result
+        self.github.transport = transport
+        store = self.store()
+        base.calls.clear()
+        self.assertEqual(self.worker(store), {"kind": "completed"})
+        mutations = [c for c in base.calls if c[0] == "/graphql" and c[2]["query"] == STATUS_MUTATION]
+        self.assertEqual(len(mutations), 1)
+        self.assertEqual(len(base.calls) - len(mutations), 19)
+        self.assertEqual(self.repo_calls(), 1)
+
+    def test_process_one_initial_mismatch_writes_nothing_and_next_run_revalidates(self):
+        base = self.transport
+        identity = {"id": 99, "full_name": "Owner/Project"}
+        def transport(path, token, *, body=None):
+            if path == "/repos/Owner/Project":
+                base.calls.append((path, token, body))
+                return dict(identity), None
+            return base(path, token, body=body)
+        self.github.transport = transport
+        store = self.store()
+        result = self.worker(store)
+        self.assertEqual(result["kind"], "read-failed")
+        self.assertFalse(any(c[0] == "/graphql" and c[2]["query"] == STATUS_MUTATION for c in base.calls))
+        self.assertEqual(self.repo_calls(), 1)
+        identity["id"] = 20
+        base.calls.clear()
+        result = process_one(store, self.github, enrolled_at="2026-11-01T00:00:00Z",
+                             trusted_authors=frozenset({10}), row=store.get(20, 7))
+        self.assertEqual(result, {"kind": "completed"})
+        self.assertEqual(self.repo_calls(), 1)
+
+        # The success must not carry over to another generation of the same card.
+        identity["full_name"] = "Owner/Replacement"
+        store.enqueue(20, 7)
+        base.calls.clear()
+        self.assertEqual(self.worker(store)["kind"], "read-failed")
+        self.assertEqual([path for path, _, _ in base.calls], ["/repos/Owner/Project"])
 
 
 if __name__ == "__main__":
