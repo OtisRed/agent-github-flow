@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_rate_limits import Credential, RateLimits
-from agf.controller.reconciliation import Rotation, ScanBacklog, collect_in_background, stage_one
+from agf.controller.reconciliation import Rotation, ScanBacklog, collect_in_background, record_candidates, stage_one
 from agf.controller.store import Store
 
 
@@ -114,6 +114,34 @@ class ScanQueueTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             stage_one(Failing(), backlog)
         self.assertEqual(backlog.peek(), (1, 2))
+
+    def test_overlapping_scan_epochs_stage_each_waiting_card_once(self):
+        from unittest.mock import Mock
+
+        backlog = ScanBacklog()
+        pending = {1, 2}
+        record_candidates(pending, backlog, collection_epoch=1, current_epoch=2,
+                          repository_id=1, candidates=[1, 2])
+        record_candidates(pending, backlog, collection_epoch=2, current_epoch=2,
+                          repository_id=2, candidates=[1, 6])
+        record_candidates(pending, backlog, collection_epoch=2, current_epoch=2,
+                          repository_id=1, candidates=[1, 2, 3])
+        self.assertEqual(backlog.pending_count(), 5)
+        store = Mock()
+        store.enqueue.side_effect = OSError("synthetic enqueue failure")
+        with self.assertRaises(OSError):
+            stage_one(store, backlog)
+        backlog.extend([(1, 1)])
+        self.assertEqual((backlog.peek(), backlog.pending_count()), ((1, 1), 5))
+
+        store.enqueue.side_effect = None
+        stage_one(store, backlog)
+        backlog.extend([(1, 1), (1, 2)])
+        while backlog:
+            stage_one(store, backlog)
+        self.assertEqual([entry.args for entry in store.enqueue.call_args_list],
+                         [(1, 1), (1, 1), (2, 1), (1, 2), (2, 6), (1, 3), (1, 1)])
+
 
 class QueueSchedulingTests(unittest.TestCase):
     def setUp(self):

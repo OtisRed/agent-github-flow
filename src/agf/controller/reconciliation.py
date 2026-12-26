@@ -77,6 +77,7 @@ class ScanBacklog:
     """One deque per repository, rotating only after a committed enqueue."""
     def __init__(self):
         self.groups = {}
+        self._queued = set()
 
     def pending_count(self):
         return sum(len(numbers) for numbers in self.groups.values())
@@ -86,7 +87,10 @@ class ScanBacklog:
 
     def extend(self, candidates):
         for repo, number in candidates:
+            if (repo, number) in self._queued:
+                continue
             self.groups.setdefault(repo, deque()).append(number)
+            self._queued.add((repo, number))
 
     def peek(self):
         repo = next(iter(self.groups))
@@ -95,7 +99,7 @@ class ScanBacklog:
     def popleft(self):
         repo = next(iter(self.groups))
         numbers = self.groups.pop(repo)
-        numbers.popleft()
+        self._queued.remove((repo, numbers.popleft()))
         if numbers:
             self.groups[repo] = numbers
 
