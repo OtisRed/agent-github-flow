@@ -1,11 +1,16 @@
 """Only the exact running attempt or explicit unknown-state recovery is attested."""
 import sys
+import io
+import json
+from contextlib import redirect_stdout
+from types import SimpleNamespace
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from agf.deployment import attestation
 from agf.deployment.attestation import attest
 from agf.deployment.state import DeploymentState
 
@@ -19,6 +24,33 @@ class AttestationTests(unittest.TestCase):
         self.req = {'id': 'main-1', 'repository_id': 42, 'target': 'main', 'commit': 'a' * 40, 'changes': ['issue-1']}
         self.store.reserve(self.req)
         self.store.transition(self.req, 'reserved', 'running')
+
+    @unittest.skipUnless(sys.platform != "win32", "deployment operator runs on POSIX")
+    def test_cli_preserves_request_and_explicit_recovery_mode(self):
+        config = {**self.config, "app_id": 1, "installation_id": 2, "app_key_path": "synthetic",
+                  "deployment_state_path": str(self.store.path)}
+        config_file = self.store.path.with_name("config.json")
+        config_file.write_text(json.dumps(config), encoding="utf-8")
+        with patch("agf.controller.service.validate_config", side_effect=lambda value: value), \
+                patch.object(attestation, "read_private_file", return_value=b"synthetic"), \
+                patch.object(attestation, "AppToken", return_value=lambda: "token") as token, \
+                patch.object(attestation, "attest", return_value=True) as verify, \
+                patch.object(sys, "argv", ["deployment_attestation", str(config_file)]):
+            for payload in ({"purpose": "unsupported", "request": self.req}, {**self.req, "commit": "invalid"}):
+                with self.subTest(payload=payload), patch.object(sys, "stdin", SimpleNamespace(
+                        buffer=io.BytesIO(json.dumps(payload).encode()))):
+                    with self.assertRaises(ValueError):
+                        attestation.main()
+            token.assert_not_called()
+            verify.assert_not_called()
+
+            for payload, recovery in ((self.req, False), ({"purpose": "recovery", "request": self.req}, True)):
+                with self.subTest(recovery=recovery), patch.object(sys, "stdin", SimpleNamespace(
+                        buffer=io.BytesIO(json.dumps(payload).encode()))), redirect_stdout(io.StringIO()) as out:
+                    attestation.main()
+                    self.assertEqual(json.loads(out.getvalue()), {"confirmed": True})
+                    self.assertEqual(verify.call_args.args[1:3], (self.req, "token"))
+                    self.assertEqual(verify.call_args.kwargs, {"recovery": recovery})
 
     def test_only_running_exact_request_and_scope_are_confirmed(self):
         with patch('agf.deployment.attestation.verify_head_and_ci', return_value=True), \
