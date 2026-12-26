@@ -83,73 +83,8 @@ def validate_config(config):
     for project in projects:
         if not isinstance(project, dict) or type(project.get("repository_id")) is not int or project["repository_id"] <= 0:
             raise ValueError("Invalid project")
-        mode = promotion_mode(project)
-        if "promotion_notice_since" in project:
-            _date(project["promotion_notice_since"])
-            bot = project.get("admission_sync_bot_id")
-            if type(bot) is not int or bot <= 0:
-                raise ValueError("Promotion notice requires an App bot identity")
-        if "archive_require_evidence" in project and type(project["archive_require_evidence"]) is not bool:
-            raise ValueError("Invalid archive evidence setting")
-        historical_merges(project)
-        if "archive_legacy_prefix_tip" in project:
-            tip = project["archive_legacy_prefix_tip"]
-            if not isinstance(tip, str) or not SHA.fullmatch(tip):
-                raise ValueError("Invalid historical prefix tip")
-        path = project.get('selective_request_path')
-        if 'selective_request_path' in project and (not isinstance(path, str) or not os.path.isabs(path)):
-            raise ValueError("Invalid selective promotion request path")
-        sync = project.get('selective_sync_enabled', False)
-        if type(sync) is not bool or (sync and (not path or type(project.get('admission_sync_bot_id')) is not int
-                                               or project['admission_sync_bot_id'] <= 0)):
-            raise ValueError("Invalid selective forward-sync configuration")
-        source = project.get('deployment_promotion_source', 'prefix')
-        if 'deployment_historical_pin' in project:
-            from agf.deployment.historical import validate_historical_pin
-            validate_historical_pin(project['deployment_historical_pin'])
-            if source != 'prefix' or project.get('deployment_enabled') is not True or project.get('deployment_guarded') is not True:
-                raise ValueError('Historical pin requires guarded prefix deployment')
-        if source not in ('prefix', 'selective'):
-            raise ValueError("Invalid deployment promotion source")
-        if mode == 'selective' and project.get('deployment_guarded') is True and source != 'selective':
-            raise ValueError("Selective promotion requires selective deployment evidence")
-        if 'deployment_guarded' in project and type(project['deployment_guarded']) is not bool:
-            raise ValueError("Invalid deployment guard setting")
-        if project.get('deployment_guarded') is True and ('deployment_state_path' not in config or project.get('promotion_enabled') is not True):
-            raise ValueError("Deployment guard requires promotion and deployment state")
-        if project.get('deployment_guarded') is True and project.get('deployment_enabled') is not True:
-            raise ValueError("Deployment guard requires the live version checker")
-        if 'deployment_enabled' in project and type(project['deployment_enabled']) is not bool:
-            raise ValueError("Invalid deployment setting")
-        smoke_only = project.get('deployment_smoke_only', False)
-        auto_retry = project.get('deployment_auto_retry_unstarted', False)
-        if type(auto_retry) is not bool or (auto_retry and smoke_only is not True):
-            raise ValueError("Automatic retry requires a smoke-only deployment")
-        if 'deployment_operator_retry_guard' in project:
-            guard = project['deployment_operator_retry_guard']
-            if (not isinstance(guard, str) or not os.path.isabs(guard) or smoke_only
-                    or project.get('deployment_enabled') is not True):
-                raise ValueError('Operator retry requires a fixed guard and a production deployment')
-        main_only = project.get('deployment_main_only', False)
-        if type(main_only) is not bool or (main_only and (
-                smoke_only or project.get('deployment_enabled') is not True)):
-            raise ValueError("Main-only deployment requires a production executor")
-        if source == 'selective' and (mode == 'prefix' or smoke_only or project.get('deployment_enabled') is not True):
-            raise ValueError("Selective deployment evidence requires a selective or paused production deployment")
-        if type(smoke_only) is not bool or (smoke_only and (
-                project.get('deployment_enabled') is not True or 'deployment_state_path' not in config
-                or project.get('deployment_guarded') is True)):
-            raise ValueError("Smoke-only deployment requires a ledger and cannot guard production promotion")
-        if project.get('deployment_enabled') is True:
-            checks = project.get('deployment_checks')
-            targets = set(deployment_targets(project))
-            if ((not smoke_only and project.get('deployment_guarded') is not True)
-                    or not isinstance(project.get('deployment_executor'), str)
-                    or not os.path.isabs(project['deployment_executor'])
-                    or (isinstance(checks, dict) and set(checks) != targets)):
-                raise ValueError("Invalid deployment configuration")
-            for target in targets:
-                deployment_checks(project, target)
+        mode = _validate_promotion_and_archive(project)
+        _validate_deployment(config, project, mode)
         if 'status_enabled' in project and type(project['status_enabled']) is not bool:
             raise ValueError("Invalid status setting")
         if 'admission_enabled' in project and type(project['admission_enabled']) is not bool:
@@ -161,20 +96,7 @@ def validate_config(config):
             raise ValueError("Dependabot requires the central status and admission owners")
         if 'pr_flow_enabled' in project and type(project['pr_flow_enabled']) is not bool:
             raise ValueError("Invalid PR handoff setting")
-        if project.get('admission_enabled') is True:
-            bot = project.get('admission_sync_bot_id')
-            if bot is not None and (type(bot) is not int or bot <= 0):
-                raise ValueError("Invalid admission sync bot")
-            if project.get('admission_workflow_event', 'pull_request') not in ('pull_request', 'pull_request_target'):
-                raise ValueError("Invalid admission workflow event")
-            checks = project.get('admission_tests')
-            if (not isinstance(checks, list) or not checks
-                    or any(not isinstance(c, dict) or not isinstance(c.get('context'), str) or not c['context']
-                           or type(c.get('app_id')) is not int or c['app_id'] <= 0 for c in checks)
-                    or len({(c['context'], c['app_id']) for c in checks}) != len(checks)):
-                raise ValueError("Invalid admission test checks")
-            normalize_retry_targets(project.get("admission_retry_targets"),
-                                    tuple((c["context"], c["app_id"]) for c in checks))
+        _validate_admission(project)
         ids.append(project["repository_id"])
         authors = project.get("trusted_author_ids")
         if (not isinstance(authors, list) or not authors or any(type(value) is not int or value <= 0 for value in authors)
@@ -190,6 +112,97 @@ def validate_config(config):
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate project")
     return config
+
+
+def _validate_promotion_and_archive(project):
+    mode = promotion_mode(project)
+    if "promotion_notice_since" in project:
+        _date(project["promotion_notice_since"])
+        bot = project.get("admission_sync_bot_id")
+        if type(bot) is not int or bot <= 0:
+            raise ValueError("Promotion notice requires an App bot identity")
+    if "archive_require_evidence" in project and type(project["archive_require_evidence"]) is not bool:
+        raise ValueError("Invalid archive evidence setting")
+    historical_merges(project)
+    if "archive_legacy_prefix_tip" in project:
+        tip = project["archive_legacy_prefix_tip"]
+        if not isinstance(tip, str) or not SHA.fullmatch(tip):
+            raise ValueError("Invalid historical prefix tip")
+    path = project.get('selective_request_path')
+    if 'selective_request_path' in project and (not isinstance(path, str) or not os.path.isabs(path)):
+        raise ValueError("Invalid selective promotion request path")
+    sync = project.get('selective_sync_enabled', False)
+    if type(sync) is not bool or (sync and (not path or type(project.get('admission_sync_bot_id')) is not int
+                                           or project['admission_sync_bot_id'] <= 0)):
+        raise ValueError("Invalid selective forward-sync configuration")
+    return mode
+
+
+def _validate_deployment(config, project, mode):
+    source = project.get('deployment_promotion_source', 'prefix')
+    if 'deployment_historical_pin' in project:
+        from agf.deployment.historical import validate_historical_pin
+        validate_historical_pin(project['deployment_historical_pin'])
+        if source != 'prefix' or project.get('deployment_enabled') is not True or project.get('deployment_guarded') is not True:
+            raise ValueError('Historical pin requires guarded prefix deployment')
+    if source not in ('prefix', 'selective'):
+        raise ValueError("Invalid deployment promotion source")
+    if mode == 'selective' and project.get('deployment_guarded') is True and source != 'selective':
+        raise ValueError("Selective promotion requires selective deployment evidence")
+    if 'deployment_guarded' in project and type(project['deployment_guarded']) is not bool:
+        raise ValueError("Invalid deployment guard setting")
+    if project.get('deployment_guarded') is True and ('deployment_state_path' not in config or project.get('promotion_enabled') is not True):
+        raise ValueError("Deployment guard requires promotion and deployment state")
+    if project.get('deployment_guarded') is True and project.get('deployment_enabled') is not True:
+        raise ValueError("Deployment guard requires the live version checker")
+    if 'deployment_enabled' in project and type(project['deployment_enabled']) is not bool:
+        raise ValueError("Invalid deployment setting")
+    smoke_only = project.get('deployment_smoke_only', False)
+    auto_retry = project.get('deployment_auto_retry_unstarted', False)
+    if type(auto_retry) is not bool or (auto_retry and smoke_only is not True):
+        raise ValueError("Automatic retry requires a smoke-only deployment")
+    if 'deployment_operator_retry_guard' in project:
+        guard = project['deployment_operator_retry_guard']
+        if (not isinstance(guard, str) or not os.path.isabs(guard) or smoke_only
+                or project.get('deployment_enabled') is not True):
+            raise ValueError('Operator retry requires a fixed guard and a production deployment')
+    main_only = project.get('deployment_main_only', False)
+    if type(main_only) is not bool or (main_only and (
+            smoke_only or project.get('deployment_enabled') is not True)):
+        raise ValueError("Main-only deployment requires a production executor")
+    if source == 'selective' and (mode == 'prefix' or smoke_only or project.get('deployment_enabled') is not True):
+        raise ValueError("Selective deployment evidence requires a selective or paused production deployment")
+    if type(smoke_only) is not bool or (smoke_only and (
+            project.get('deployment_enabled') is not True or 'deployment_state_path' not in config
+            or project.get('deployment_guarded') is True)):
+        raise ValueError("Smoke-only deployment requires a ledger and cannot guard production promotion")
+    if project.get('deployment_enabled') is True:
+        checks = project.get('deployment_checks')
+        targets = set(deployment_targets(project))
+        if ((not smoke_only and project.get('deployment_guarded') is not True)
+                or not isinstance(project.get('deployment_executor'), str)
+                or not os.path.isabs(project['deployment_executor'])
+                or (isinstance(checks, dict) and set(checks) != targets)):
+            raise ValueError("Invalid deployment configuration")
+        for target in targets:
+            deployment_checks(project, target)
+
+
+def _validate_admission(project):
+    if project.get('admission_enabled') is True:
+        bot = project.get('admission_sync_bot_id')
+        if bot is not None and (type(bot) is not int or bot <= 0):
+            raise ValueError("Invalid admission sync bot")
+        if project.get('admission_workflow_event', 'pull_request') not in ('pull_request', 'pull_request_target'):
+            raise ValueError("Invalid admission workflow event")
+        checks = project.get('admission_tests')
+        if (not isinstance(checks, list) or not checks
+                or any(not isinstance(c, dict) or not isinstance(c.get('context'), str) or not c['context']
+                       or type(c.get('app_id')) is not int or c['app_id'] <= 0 for c in checks)
+                or len({(c['context'], c['app_id']) for c in checks}) != len(checks)):
+            raise ValueError("Invalid admission test checks")
+        normalize_retry_targets(project.get("admission_retry_targets"),
+                                tuple((c["context"], c["app_id"]) for c in checks))
 
 
 def _load(path):

@@ -52,15 +52,11 @@ class DependabotGitHub:
         if not pr["draft"]:
             self._mutation(TO_DRAFT, {"id": pr["node_id"]}, "convertPullRequestToDraft")
         fresh = self.read_pr(number)
-        # Draft conversion is the only expected difference before we edit.
-        expected = dict(pr, draft=True)
-        if fresh != expected:
-            # GitHub can update timestamp and derived metadata during conversion;
-            # only the input-bearing fields are compared before the write.
-            keys = ("number", "state", "node_id", "body", "user", "head", "base")
-            if (not isinstance(fresh, dict) or fresh.get("draft") is not True
-                    or any(fresh.get(k) != pr.get(k) for k in keys)):
-                raise ValueError("PR changed during intake")
+        # GitHub may update derived metadata during draft conversion.
+        keys = ("number", "state", "node_id", "body", "user", "head", "base")
+        if (not isinstance(fresh, dict) or fresh.get("draft") is not True
+                or any(fresh.get(k) != pr.get(k) for k in keys)):
+            raise ValueError("PR changed during intake")
         state = inspect_pr(fresh, self.repository_id, number)
         body = fresh["body"]
         if state == "unlinked":

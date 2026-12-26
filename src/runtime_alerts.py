@@ -1,7 +1,6 @@
 """Create repository-scoped operational issues from trusted local services."""
 import argparse
 import json
-import os
 import re
 import socket
 import sqlite3
