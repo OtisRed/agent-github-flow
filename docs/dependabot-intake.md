@@ -28,3 +28,7 @@ issue i zatrzymaniem automatu. Kopia SQLite obejmuje także tę tabelę.
 Opis PR jest odczytywany tuż przed zapisem, ale GitHub nie oferuje warunkowego
 zapisu jego treści. Jednoczesna ręczna edycja w krótkim oknie między odczytem
 a zapisem może zostać nadpisana. Po normalizacji kontroler sprawdza wynik.
+
+## Koszt odczytu i normalizacji
+
+W próbie #856 użyto rzeczywistego adaptera REST/GraphQL i podstawionego transportu paginującego 203 zgłoszenia w trzech stronach. Nowy PR wymagał 13 wywołań (4 odczyty PR, 6 stron issues, 1 utworzenie issue, 2 edycje GraphQL). Gotowy, już powiązany PR wymagał 5 odczytów (2 PR i 3 strony issues). Utracona odpowiedź przy tworzeniu to 5 wywołań pierwszej próby i 9 przy odzyskaniu, łącznie z normalizacją; wykonano jeden POST tworzący issue. Nie uwzględniono mintowania tokenu ani kosztu przeglądania PR przez harmonogram. Cały katalog jest potrzebny do rozstrzygania unikatowości znacznika, a ponowne odczyty PR przed i po zapisie sprawdzają aktualność i efekt zmiany. Przed zmianą kontraktu należy osobno udowodnić równoważność krótszej ścieżki.

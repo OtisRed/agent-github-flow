@@ -1,10 +1,15 @@
 import copy
+import io
+import json
+import tempfile
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from agf.promotion.selective_plan import derive_receipts, plan_selective
+from agf.promotion.selective_plan import derive_receipts, main, plan_selective
 
 
 def sample():
@@ -28,6 +33,40 @@ def sample():
 class SelectivePlanTests(unittest.TestCase):
     def setUp(self):
         self.observation = sample()
+
+    def test_receipts_bind_only_exact_cycle_and_reject_duplicate_or_unreachable_sources(self):
+        source = self.observation["entries"][1]
+        old = dict(self.observation["entries"][2], cycle=10)
+        before = copy.deepcopy(self.observation)
+        commit = "d" * 40
+        result = derive_receipts(self.observation, [([source, old], commit)], lambda head, main: head == commit)
+        self.assertEqual(result["issues"]["2"]["published"], {
+            "cycle": 102, "main": before["before"]["main"], "commits": {"12": source["sha"]}})
+        self.assertIsNone(result["issues"]["3"]["published"])
+        self.assertEqual(self.observation, before)
+        for entries, reachable in (([source, source], True), ([source], False)):
+            with self.subTest(entries=entries, reachable=reachable), self.assertRaisesRegex(
+                    ValueError, "Cannot verify confirmed promotion history"):
+                derive_receipts(self.observation, [(entries, commit)], lambda *_: reachable)
+
+    def test_cli_withdraws_plan_when_refs_move_during_receipt_lookup(self):
+        refs = tuple(self.observation["before"][name] for name in ("main", "smoke"))
+        with tempfile.TemporaryDirectory() as directory:
+            inputs = Path(directory) / "observation.json"
+            inputs.write_text(json.dumps(self.observation), encoding="utf-8")
+            journal = Path(directory) / "journal.sqlite"
+            journal.touch()
+            with patch.object(sys, "argv", ["planner", str(inputs), "--journal", str(journal),
+                                           "--refs-repository", directory]), \
+                    patch("agf.promotion.candidate._read_refs", side_effect=[refs, ("c" * 40, refs[1])]), \
+                    patch("agf.promotion.merge.SelectiveMergeJournal") as ledger, \
+                    redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()) as out:
+                ledger.return_value.confirmed_sources.return_value = []
+                with self.assertRaises(SystemExit) as moved:
+                    main()
+        self.assertEqual(moved.exception.code, 2)
+        self.assertIn("branch heads changed while planning", err.getvalue())
+        self.assertEqual(out.getvalue(), "")
 
     def selected(self):
         return [item["issue"] for item in plan_selective(self.observation)["selected"]]

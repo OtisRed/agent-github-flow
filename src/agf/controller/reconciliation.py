@@ -130,12 +130,10 @@ class Rotation:
 
 
 def stage_one(store, backlog):
-    if not backlog:
-        return False
+    """Persist the head of a nonempty backlog before removing it."""
     repository_id, issue_number = backlog.peek()
     store.enqueue(repository_id, issue_number, scan=True)
     backlog.popleft()
-    return True
 
 
 def collect_in_background(store, clients, repository_ids, stop, *, startup=False):

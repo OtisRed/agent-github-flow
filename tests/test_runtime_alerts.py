@@ -113,6 +113,38 @@ class RuntimeAlertTests(unittest.TestCase):
             self.submit()
         self.assertEqual(self.github.writes, 0)
 
+    def test_recovery_page_limit_never_posts_again_and_can_find_later_page(self):
+        self.github.timeout = True
+        with self.assertRaises(GitHubRequestError):
+            self.submit()
+        existing = self.github.issues[1]
+        observed_pages = []
+        visible_from = 11
+        original = self.github
+
+        def paged(path, token, *, body=None):
+            if path.startswith(f"{ENDPOINT}/issues?state=all"):
+                page = int(path.rsplit("=", 1)[1])
+                observed_pages.append(page)
+                if page >= visible_from:
+                    return [existing], None
+                return [{"number": 100 + i, "state": "open", "body": "Unrelated"} for i in range(100)], None
+            return original(path, token, body=body)
+
+        with closing(sqlite3.connect(self.database)) as db:
+            with self.assertRaisesRegex(RuntimeError, "search exceeded limit"):
+                report_alert(db, self.peers[18001], KIND, "synthetic-token", transport=paged)
+        self.assertEqual(observed_pages, list(range(1, 11)))
+        self.assertEqual(original.writes, 1)
+
+        visible_from = 3
+        observed_pages.clear()
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(report_alert(db, self.peers[18001], KIND, "synthetic-token", transport=paged),
+                             {"status": "existing", "issue": 1})
+        self.assertEqual(observed_pages, [1, 2, 3])
+        self.assertEqual(original.writes, 1)
+
     def test_adopts_open_alert_from_legacy_sender(self):
         self.github.issues[1] = {"body": "<!-- old:queue-delay -->\n\nPrior alert", "number": 1, "state": "open"}
         self.assertEqual(self.submit(), {"status": "existing", "issue": 1})
