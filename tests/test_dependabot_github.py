@@ -14,7 +14,7 @@ class Client:
     def __init__(self, pr):
         self.pr = pr
 
-    def _rest_pages(self, path, token, **kwargs):
+    def read_rest_pages(self, path, token, **kwargs):
         return [copy.deepcopy(self.pr)] if path.endswith("/pulls") else []
 
 

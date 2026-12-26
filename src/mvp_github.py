@@ -137,7 +137,15 @@ class GitHub:
             raise ValueError("Invalid GraphQL response")
         return result["data"]
 
-    def _rest_pages(self, path, token, *, params=None):
+    def read_rest_pages(self, path, token, *, params=None):
+        """Read a complete page-numbered REST list using this repository's transport.
+
+        Callers supply a relative collection path, filters and their scoped
+        credential. The paginator validates page shape and consecutive links,
+        preserving filters when constructing each request. Failed or incomplete
+        pagination raises instead of returning a partial list. Callers interpret
+        the entries and apply their own domain rules.
+        """
         result = []
         for page in range(1, MAX_PAGES + 1):
             query = {**(params or {}), "per_page": 100, "page": page}
@@ -327,7 +335,7 @@ class GitHub:
                             historical[number] = item["node_id"]
                     except (TypeError, ValueError):
                         pass  # Missing or unparseable evidence requires the full read.
-        issues = self._rest_pages(repo_path + "/issues", token, params={"state": "all", "since": enrolled_at})
+        issues = self.read_rest_pages(repo_path + "/issues", token, params={"state": "all", "since": enrolled_at})
         for issue in issues:
             if not isinstance(issue, dict):
                 raise ValueError("Invalid issue listing")
@@ -351,7 +359,7 @@ class GitHub:
             recent = {n: item for n, item in recent.items() if matches.get(n)}
         # Also recover previously opened archived issues, including those last
         # updated before enrollment. Do not enqueue unrelated missing cards.
-        open_issues = self._rest_pages(repo_path + "/issues", token, params={"state": "open"})
+        open_issues = self.read_rest_pages(repo_path + "/issues", token, params={"state": "open"})
         for issue in open_issues:
             if not isinstance(issue, dict):
                 raise ValueError("Invalid issue listing")
@@ -559,8 +567,8 @@ class GitHub:
         if (not isinstance(issue, dict) or issue.get("number") != issue_number or not _node(issue.get("node_id"))
                 or issue.get("state") not in ("open", "closed") or "pull_request" in issue):
             raise ValueError("Invalid issue")
-        comments = self._rest_pages(path + "/comments", token)
-        events = self._rest_pages(path + "/events", token)
+        comments = self.read_rest_pages(path + "/comments", token)
+        events = self.read_rest_pages(path + "/events", token)
         records = []
         for item in comments:
             user = item.get("user") if isinstance(item, dict) else None
