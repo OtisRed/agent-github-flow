@@ -1,4 +1,7 @@
 import copy
+import io
+import os
+from contextlib import redirect_stdout
 from unittest.mock import patch
 import sys
 import unittest
@@ -8,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agf.archive.policy import ARCHIVE_MUTATION, archive_candidates, archive_one
 from agf.archive.policy import ArchiveProgress
+from agf.archive.nightly import NightlyArchive
 from mvp_errors import GitHubRequestError
 from agf.issues.decision import STATUSES
 from mvp_github import GitHub, PROJECT_QUERY, UNARCHIVE_MUTATION
@@ -78,6 +82,67 @@ class FakeGitHub:
             self.item["archived_at"] = None
             return {"unarchiveProjectV2Item": {"item": {"id": "item1"}}}
         raise AssertionError(query)
+
+
+class NightlyEvidenceTests(unittest.TestCase):
+    def test_paused_evidence_retries_first_card_without_archive_write(self):
+        github = FakeGitHub()
+        first, second = (7, 1, "item1"), (8, 2, "item2")
+        original_transport = github.transport
+        choices = []
+        limit = True
+
+        def evidence(candidate, _closed_at):
+            choices.append(candidate)
+            if limit:
+                return {"kind": "blocked", "reason": "evidence-unavailable"}
+            return {"kind": "confirmed"}
+
+        def snapshot(_client, candidate):
+            return {"state": "closed", "issue": f"issue{candidate[1]}", "closed_at": "2026-10-01T00:00:00Z",
+                    "status": "done", "project": "project1", "item": candidate[2], "archived": False}
+
+        def transport(path, token):
+            if path.endswith("/issues/8"):
+                return {"node_id": "issue2", "state": "closed", "closed_at": "2026-10-01T00:00:00Z"}, None
+            if path.endswith("/issues/7"):
+                return {"node_id": "issue1", "state": "closed", "closed_at": "2026-10-01T00:00:00Z"}, None
+            return original_transport(path, token)
+
+        writes = []
+
+        def graphql(query, variables):
+            if query == ARCHIVE_MUTATION:
+                writes.append(variables["item"])
+                return {"archiveProjectV2Item": {"item": {"id": variables["item"]}}}
+            self.assertEqual(query, PROJECT_QUERY)
+            return {"node": {"id": variables["item"], "isArchived": True}}
+
+        github.transport = transport
+        github._graphql = graphql
+        archive = NightlyArchive(
+            {20: github}, {20: evidence}, now=lambda: NOW,
+            lock=lambda: os.open(os.devnull, os.O_RDONLY),
+            enqueue=lambda *_: self.fail("unexpected enqueue"),
+            wait=lambda *_: self.fail("unexpected lock wait"))
+        with patch("agf.archive.nightly.archive_candidates", return_value=[first, second]), \
+                patch("agf.archive.policy._snapshot", side_effect=snapshot), \
+                patch("agf.archive.nightly.rate_limits.issue_reads_paused", side_effect=lambda: limit), \
+                redirect_stdout(io.StringIO()) as out:
+            archive.schedule()
+            self.assertTrue(archive.step())
+            self.assertEqual(list(archive.backlog), [(20, first), (20, second)])
+            self.assertEqual(writes, [])
+            limit = False
+            self.assertFalse(archive.step())
+            self.assertFalse(archive.step())
+
+        self.assertEqual(choices, [first, first, second])
+        self.assertEqual(writes, ["item1", "item2"])
+        self.assertFalse(archive.in_progress)
+        self.assertFalse(archive.failed)
+        self.assertEqual(out.getvalue().count("archive-deferred stage=evidence"), 1)
+        self.assertIn("nightly complete", out.getvalue())
 
 
 class ArchiveTests(unittest.TestCase):
