@@ -102,7 +102,7 @@ class WorkerTests(unittest.TestCase):
 
         first = {**self.github.snapshot, "status": "agent-ready", "comments": [self.handoff()]}
         repository = 1441717950
-        for number, case in enumerate(("edited-flow", "removed-flow", "reopen", "generation"), start=71):
+        for number, case in enumerate(("edited-flow", "removed-flow", "reopen", "status", "generation"), start=71):
             with self.subTest(case=case):
                 self.store.enable_scheduling()
                 self.store.enqueue(repository, number)
@@ -113,6 +113,8 @@ class WorkerTests(unittest.TestCase):
                     second["comments"] = []
                 elif case == "reopen":
                     second["latest_reopen"] = {"id": 80, "created_at": "2026-11-05T00:00:00Z"}
+                elif case == "status":
+                    second["status"] = "needs-design"
 
                 snapshots = iter((first, second))
 
@@ -137,6 +139,25 @@ class WorkerTests(unittest.TestCase):
                         "SELECT 1 FROM workspace_ready WHERE repository_id=? AND issue_number=?",
                         (repository, number),
                     ).fetchone())
+
+    def test_checkpoint_reader_only_handles_already_projected_background_status(self):
+        self.store.enable_scheduling()
+        for number, foreground, status, expected in (
+            (81, False, "agent-ready", 1),
+            (82, True, "agent-ready", 0),
+            (83, False, "needs-design", 0),
+        ):
+            with self.subTest(foreground=foreground, status=status):
+                self.store.enqueue(20, number, scan=not foreground)
+                self.github.snapshot.update(status=status, comments=[self.handoff()])
+                row = self.store.next_pending((0, 0, 0))
+                self.assertEqual((row["issue_number"], row["foreground"]), (number, int(foreground)))
+                with patch.object(self.github, "read_checkpoint", create=True,
+                                  side_effect=lambda repo, issue, previous: self.github.read(repo, issue)) as reader:
+                    result = process_one(self.store, self.github, row=row, enrolled_at=BOUNDARY,
+                                         trusted_authors=AUTHORS)
+                self.assertEqual(result["kind"], "completed")
+                self.assertEqual(reader.call_count, expected)
 
     def test_read_failure_reports_stage_and_preserves_retry(self):
         self.store.enqueue(20, 7)

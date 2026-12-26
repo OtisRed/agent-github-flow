@@ -154,7 +154,11 @@ def _process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_fl
     reason = "verify-checkpoint" if current.get("status") == target else "verify-status"
     try:
         with background_reread(reason):
-            fresh = github.read(repo, number)
+            checkpoint_reader = (getattr(github, "read_checkpoint", None)
+                                 if reason == "verify-checkpoint" and not recovering and row.get("foreground") == 0
+                                 else None)
+            fresh = (checkpoint_reader(repo, number, current) if callable(checkpoint_reader)
+                     else github.read(repo, number))
     except Exception as exc:
         _defer_read(store, repo, number, exc)
         return read_failure('verify-snapshot', exc)
