@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agf.issues.decision import decide
@@ -69,7 +70,10 @@ class RunnerTests(unittest.TestCase):
 
     def test_changed_issue_rescans_without_writing(self):
         self.gateway.snapshot = {**self.snapshot, "status": "audit"}
-        self.assertEqual(self.run_step(), "rescan")
+        with patch("agf.issues.pr_handoff.background_reread") as metric:
+            self.assertEqual(self.run_step(), "rescan")
+        self.assertEqual([call.args[0] for call in metric.call_args_list],
+                         ["verify-handoff-issue", "verify-handoff-prs"])
         self.assertEqual(self.gateway.posted, [])
 
     def test_ambiguous_prs_do_not_post(self):

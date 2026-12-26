@@ -3,6 +3,7 @@ from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Lock
+from time import monotonic_ns
 import sys
 
 from mvp_errors import GitHubRequestError
@@ -14,12 +15,17 @@ _counts = Counter()
 _step = ContextVar("worker_step", default=None)
 _steps = {}
 _background_steps = {}
+_background_rereads = {}
+_REREAD_REASONS = frozenset({
+    "verify-checkpoint", "verify-status", "confirm-status",
+    "verify-unarchive", "confirm-unarchive", "verify-handoff-issue", "verify-handoff-prs", "stale-scan-hint",
+})
 _OUTCOMES = frozenset({"completed", "rescan", "read-failed", "waiting", "blocked", "write-uncertain",
                        "awaiting-card", "idle"})
 
 
 class _Step:
-    __slots__ = ("scope", "attempts", "deferred", "outcome", "snapshots", "write_attempted")
+    __slots__ = ("scope", "attempts", "deferred", "outcome", "snapshots", "write_attempted", "rereads")
 
     def __init__(self, scope):
         self.scope = scope
@@ -27,6 +33,7 @@ class _Step:
         self.outcome = "other"
         self.snapshots = 0
         self.write_attempted = False
+        self.rereads = []
 
     def finish(self, result):
         kind = result.get("kind") if isinstance(result, dict) else None
@@ -58,6 +65,10 @@ def worker_step(work, repo):
                 _background_steps[key] = (
                     count + 1, attempts + step.attempts, deferred + step.deferred, snapshots + step.snapshots,
                 )
+                for reason, sent, postponed, elapsed in step.rereads:
+                    key = (repo, reason, step.outcome)
+                    count, attempts, deferred, elapsed_ns = _background_rereads.get(key, (0, 0, 0, 0))
+                    _background_rereads[key] = (count + 1, attempts + sent, deferred + postponed, elapsed_ns + elapsed)
 
 
 def _background_step():
@@ -65,6 +76,21 @@ def _background_step():
     if step is not None and step.scope[0] == "background" and step.scope == _scope.get():
         return step
     return None
+
+
+@contextmanager
+def background_reread(reason):
+    """Measure a non-nested repeat read within the current background step."""
+    step = _background_step()
+    if step is None or reason not in _REREAD_REASONS:
+        yield
+        return
+    attempts, deferred = step.attempts, step.deferred
+    started = monotonic_ns()
+    try:
+        yield
+    finally:
+        step.rereads.append((reason, step.attempts - attempts, step.deferred - deferred, monotonic_ns() - started))
 
 
 def record_snapshot_read():
@@ -121,6 +147,8 @@ def report():
         _steps.clear()
         background = _background_steps.copy()
         _background_steps.clear()
+        rereads = _background_rereads.copy()
+        _background_rereads.clear()
     for (work, repo, kind, resource, result), count in sorted(rows.items()):
         deferred = result == "rate-deferred"
         print(f"FLOW requests: work={work} repo={repo} credential={kind} resource={resource} "
@@ -134,4 +162,8 @@ def report():
         write = "attempted" if write_attempted else "none"
         print(f"FLOW background-steps: repo={repo} outcome={outcome} write={write} "
               f"steps={count} attempts={attempts} deferred={deferred} snapshots={snapshots}",
+              file=sys.stderr, flush=True)
+    for (repo, reason, outcome), (count, attempts, deferred, elapsed_ns) in sorted(rereads.items()):
+        print(f"FLOW background-rereads: repo={repo} reason={reason} outcome={outcome} "
+              f"reads={count} attempts={attempts} deferred={deferred} elapsed_ms={elapsed_ns / 1_000_000:.3f}",
               file=sys.stderr, flush=True)
