@@ -1,8 +1,9 @@
 import importlib.util
 import io
 import json
+import sqlite3
 import subprocess
-import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -12,6 +13,9 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills/github-flow/scripts"
 spec = importlib.util.spec_from_file_location("delivery_inventory", SCRIPTS / "delivery_inventory.py")
 d = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(d)
+spec = importlib.util.spec_from_file_location("controller_inventory", SCRIPTS / "controller_inventory.py")
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
 
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "mikrus",
        "sudo", "-n", "-u", "agent-flow", "python3", "-"]
@@ -90,6 +94,32 @@ class Main(unittest.TestCase):
         call.assert_called_once()
         self.assertEqual(call.call_args.args[0], SSH)
         self.assertEqual(out.getvalue(), "")
+
+
+class Ledger(unittest.TestCase):
+    def test_retained_receipts_and_unresolved_attempts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ledger.sqlite"
+            registered = dict(owner="owner", repository="repo", repository_id=42, project_owner="owner",
+                              project_number=1, deployment_enabled=True)
+            config = dict(projects=[registered], deployment_state_path=str(path))
+            self.assertIsNone(c.inventory(config)[0]["ledger"])
+            self.assertFalse(path.exists())
+            db = sqlite3.connect(path)
+            db.execute("pragma application_id=0x41474450")
+            db.execute("pragma user_version=1")
+            db.execute("create table deployment(sequence integer,repository_id integer,request text,status text)")
+            for seq, sha, status in [(1, "a", "succeeded"), (2, "b", "unknown")]:
+                db.execute("insert into deployment values(?,42,?,?)",
+                           (seq, json.dumps(dict(target="main", commit=sha)), status))
+            db.commit()
+            db.close()
+            entry = c.inventory(config)[0]["ledger"]["main"]
+        self.assertEqual((entry["last_success"], entry["requested"]), ("a", "b"))
+        self.assertEqual(d.assess(True, entry, "a")["state"], "latest-unknown")
+        self.assertEqual(d.assess(True, {}, "a")["state"], "no-recorded-success")
+        self.assertEqual(d.assess(True, RECEIPT, None)["state"], "branch-unverified")
+        self.assertEqual(d.assess(False, RECEIPT, "s1")["state"], "outside-central-deployment")
 
 
 if __name__ == "__main__":
