@@ -14,7 +14,7 @@ def read_candidates(client, issue_number, *, token=None):
         raise ValueError("Invalid issue number")
     root = f"/repos/{client.owner}/{client.repository}"
     token = client.app_token() if token is None else token
-    events = client._rest_pages(f"{root}/issues/{issue_number}/timeline", token)
+    events = client.read_rest_pages(f"{root}/issues/{issue_number}/timeline", token)
     numbers = set()
     for event in events:
         if not isinstance(event, dict):
