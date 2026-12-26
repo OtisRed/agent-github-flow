@@ -39,6 +39,23 @@ UNARCHIVE_MUTATION = """mutation($project:ID!,$item:ID!){
 """
 
 
+def _snapshot_history(comments, events):
+    records = []
+    for item in comments:
+        user = item.get("user") if isinstance(item, dict) else None
+        if not isinstance(user, dict):
+            raise ValueError("Invalid comment author")
+        records.append({"id": item.get("id"), "author_id": user.get("id"),
+                        "body": item.get("body"), "created_at": item.get("created_at"),
+                        "updated_at": item.get("updated_at")})
+    reopens = [{"id": event.get("id"), "created_at": event.get("created_at")}
+               for event in events if isinstance(event, dict) and event.get("event") == "reopened"]
+    if any(not isinstance(item["created_at"], str) or type(item["id"]) is not int for item in reopens):
+        raise ValueError("Invalid reopen event")
+    reopens.sort(key=lambda item: (item["created_at"], item["id"]))
+    return records, reopens[-1] if reopens else None
+
+
 def closed_version(issue, item):
     """Match the same closed cycle and card across App and Project reads."""
     if (issue.get("state") != "closed" or not _node(item) or not _node(issue.get("node_id"))
@@ -550,7 +567,34 @@ class GitHub:
     def read(self, repository_id, issue_number):
         return self._read_snapshot(repository_id, issue_number, None)
 
-    def _read_snapshot(self, repository_id, issue_number, opening_card):
+    def read_checkpoint(self, repository_id, issue_number, previous_snapshot):
+        """Try to confirm unchanged history using one complete timeline page."""
+        return self._read_snapshot(repository_id, issue_number, None, previous_snapshot=previous_snapshot)
+
+    def _checkpoint_history(self, path, token, issue, previous_snapshot):
+        if previous_snapshot is None:
+            return None
+        expected = previous_snapshot["comments"], previous_snapshot["latest_reopen"]
+        count = issue.get("comments")
+        if type(count) is not int or count != len(expected[0]) or count >= 100:
+            return None
+        try:
+            events, link = self.transport(path + "/timeline?per_page=100&page=1", token)
+        except GitHubRequestError as exc:
+            if exc.category == "http-404":
+                return None
+            raise
+        if (link or not isinstance(events, list) or len(events) >= 100
+                or any(not isinstance(event, dict) or not isinstance(event.get("event"), str)
+                       for event in events)):
+            return None
+        try:
+            observed = _snapshot_history([event for event in events if event["event"] == "commented"], events)
+        except ValueError:
+            return None
+        return observed if observed == expected else None
+
+    def _read_snapshot(self, repository_id, issue_number, opening_card, *, previous_snapshot=None):
         self._last = None
         if repository_id != self.repository_id or type(issue_number) is not int or issue_number <= 0:
             raise ValueError("Unknown issue")
@@ -567,21 +611,12 @@ class GitHub:
         if (not isinstance(issue, dict) or issue.get("number") != issue_number or not _node(issue.get("node_id"))
                 or issue.get("state") not in ("open", "closed") or "pull_request" in issue):
             raise ValueError("Invalid issue")
-        comments = self.read_rest_pages(path + "/comments", token)
-        events = self.read_rest_pages(path + "/events", token)
-        records = []
-        for item in comments:
-            user = item.get("user") if isinstance(item, dict) else None
-            if not isinstance(user, dict):
-                raise ValueError("Invalid comment author")
-            records.append({"id": item.get("id"), "author_id": user.get("id"),
-                            "body": item.get("body"), "created_at": item.get("created_at"),
-                            "updated_at": item.get("updated_at")})
-        reopens = [{"id": event.get("id"), "created_at": event.get("created_at")}
-                   for event in events if isinstance(event, dict) and event.get("event") == "reopened"]
-        if any(not isinstance(item["created_at"], str) or type(item["id"]) is not int for item in reopens):
-            raise ValueError("Invalid reopen event")
-        reopens.sort(key=lambda item: (item["created_at"], item["id"]))
+        history = self._checkpoint_history(path, token, issue, previous_snapshot)
+        if history is None:
+            comments = self.read_rest_pages(path + "/comments", token)
+            events = self.read_rest_pages(path + "/events", token)
+            history = _snapshot_history(comments, events)
+        records, latest_reopen = history
         card = opening_card or self._find_card(issue_number, issue["node_id"])
         variables = {"owner": self.project_owner, "number": self.project_number}
         if card is None:
@@ -615,7 +650,7 @@ class GitHub:
                       "state": issue["state"]}
         return {"complete": True, "state": issue["state"].upper(), "status": status,
                 "created_at": issue.get("created_at"), "updated_at": issue.get("updated_at"),
-                "comments": records, "latest_reopen": reopens[-1] if reopens else None,
+                "comments": records, "latest_reopen": latest_reopen,
                 "project_id": project_id, "item_id": item_id, "archived_card": archived,
                 "scan_version": closed_version(again, item_id) if status == "done" and not archived else None}
 

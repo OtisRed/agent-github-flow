@@ -158,6 +158,57 @@ class GitHubTests(unittest.TestCase):
                 self.assertEqual(sum((body or {}).get("query") == STATUS_MUTATION
                                      for _, _, body in backend.calls), expected_mutations)
 
+    def test_checkpoint_history_uses_one_page_and_preserves_canonical_fallback(self):
+        for case in ("match", "paginated", "missing-reopen", "edited", "deferred"):
+            with self.subTest(case=case):
+                paths = []
+                reads = FakeTransport()
+                comment = {"id": 77, "user": {"id": 10}, "body": "Original",
+                           "created_at": "2026-11-02T00:01:00Z", "updated_at": "2026-11-02T00:01:00Z"}
+                reopen = {"event": "reopened", "id": 78, "created_at": "2026-11-03T00:01:00Z"}
+
+                def transport(path, token, *, body=None):
+                    paths.append(path)
+                    if "/timeline?" in path:
+                        if case == "deferred":
+                            raise GitHubRequestError("rate-deferred")
+                        timeline = [{"event": "commented", **comment}]
+                        if case != "missing-reopen":
+                            timeline.append(reopen)
+                        return timeline, "next page" if case == "paginated" else None
+                    if "/comments?" in path:
+                        return [comment], None
+                    if "/events?" in path:
+                        return [reopen], None
+                    data, link = reads(path, token, body=body)
+                    if path.endswith("/issues/7"):
+                        data["comments"] = 1
+                    return data, link
+
+                github = GitHub(repository_id=20, owner="Owner", repository="Project", project_owner="Owner",
+                                project_number=3, app_token=lambda: "app", project_token="project", transport=transport)
+                with github.invocation_scope():
+                    current = github.read(20, 7)
+                    paths.clear()
+                    if case == "edited":
+                        comment["body"] = "Edited"
+                    if case == "deferred":
+                        with self.assertRaises(GitHubRequestError):
+                            github.read_checkpoint(20, 7, current)
+                        self.assertEqual(len(paths), 2)
+                        continue
+                    fresh = github.read_checkpoint(20, 7, current)
+                    self.assertEqual(fresh["latest_reopen"], current["latest_reopen"])
+                    if case == "match":
+                        self.assertEqual(fresh, current)
+                        self.assertEqual(len(paths), 5)
+                        self.assertFalse(any("/comments?" in path or "/events?" in path for path in paths))
+                    else:
+                        self.assertEqual(fresh["comments"][0]["body"], comment["body"])
+                        self.assertEqual(len(paths), 7)
+                        self.assertTrue(any("/comments?" in path for path in paths))
+                        self.assertTrue(any("/events?" in path for path in paths))
+
     def test_read_binds_repo_issue_card_and_separate_identities(self):
         snapshot = self.github.read(20, 7)
         self.assertEqual((snapshot["state"], snapshot["status"], snapshot["item_id"]), ("OPEN", "needs-design", "item1"))

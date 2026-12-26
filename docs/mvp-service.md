@@ -105,6 +105,12 @@ Czas obejmuje wykonanie oznaczonej operacji odczytu, w tym obsługę odpowiedzi.
 Pierwsze odczyty, zapisy i oczekiwanie w kolejce należą do innych pomiarów.
 Odczyt zakończony błędem nadal jest liczony, z końcowym wynikiem kroku.
 
+Ponowna kontrola zgodnego checkpointu w tle może porównać komentarze i
+ostatni reopen z jednej pełnej strony osi czasu. Przy innej historii,
+brakujących danych lub dalszych stronach wraca do pełnego odczytu komentarzy
+i zdarzeń. Kontrola nagłówka i tożsamości karty, odczyt statusu oraz ochrona
+generacji zachowują dotychczasowe zasady. Potwierdzony limit nadal odracza krok.
+
 ### Status karty w osobistym Projekcie
 
 GraphQL może zwrócić puste pole `Status` dla karty prywatnego issue, mimo że token `project` widzi kartę. Wtedy AGF odczytuje to pole przez REST, podając numeryczne ID powiązane z identyfikatorem GraphQL pola. Sprawdza projekt, kartę, powiązane issue i opcję. Puste pole w poprawnej odpowiedzi REST oznacza brak statusu. Niezgodność lub niekompletny odczyt blokuje dalszą zmianę statusu lub promocję. Mutacje i odczyty repozytorium pozostają na dotychczasowych poświadczeniach. Kontrola CI i potwierdzanie squasha nie zmieniają się.
