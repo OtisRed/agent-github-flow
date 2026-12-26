@@ -57,6 +57,9 @@ COVERAGE_FILE="$coverage_home/.coverage" run_coverage run -m unittest discover -
 cat "$coverage_home/.coverage" > "$AGF_SONAR_REPORTS/.coverage.ondemand"
 '@
 
+$revision = (& git -C $root rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0) { throw "Revision lookup exited with $LASTEXITCODE." }
+
 $previousWslEnv = $env:WSLENV
 $previousReports = $env:AGF_SONAR_REPORTS
 Push-Location -LiteralPath $root
@@ -81,7 +84,18 @@ try {
     if (!$executorClass -or -not $executorClass.SelectSingleNode("lines/line[@hits > 0]")) {
         throw 'Python coverage report contains no measured executor code.'
     }
+    foreach ($module in 'delivery_inventory', 'controller_inventory') {
+        $class = $pythonCoverage.SelectSingleNode("//class[@filename='github-flow/scripts/$module.py']")
+        if (!$class -or -not $class.SelectSingleNode("lines/line[@hits > 0]") -or
+            -not $class.SelectSingleNode("lines/line[@branch='true']")) {
+            throw "Python coverage report contains no measured $module lines and branches."
+        }
+    }
+    if ((& git -C $root rev-parse HEAD).Trim() -ne $revision) {
+        throw 'Revision changed during coverage.'
+    }
     $pythonTotals = [ordered]@{
+        Revision = $revision
         PythonLinesCovered = $totals.GetAttribute('lines-covered')
         PythonLinesTotal = $totals.GetAttribute('lines-valid')
         PythonBranchesCovered = $totals.GetAttribute('branches-covered')

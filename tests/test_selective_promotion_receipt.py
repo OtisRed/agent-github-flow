@@ -80,3 +80,32 @@ class ReceiptTests(unittest.TestCase):
         self.responses[self.commit]["tree"]["sha"] = "0" * 40
         with self.assertRaisesRegex(ValueError, "does not match"):
             self.report()
+
+    def corrupt(self, sql, params):
+        """Damage the stored ledger row directly, as a broken writer or manual edit would."""
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.path)) as db, db:
+            self.assertEqual(db.execute(sql, params).rowcount, 1)
+        return self.path.read_bytes()
+
+    def assert_rejected_without_writes(self, before, message):
+        reads = []
+        def tracing(path):
+            reads.append(path)
+            return self.read(path)
+        with self.assertRaisesRegex(ValueError, message):
+            self.report(read=tracing)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse([path for path in reads if "/git/commits/" in path or "/compare/" in path])
+
+    def test_corrupt_ledger_entries_never_confirm(self):
+        import json
+        self.confirm()
+        manifest = copy.deepcopy(self.manifest)
+        manifest["sources"].append({"issue": 264, "cycle": 7, "pr": 266, "sha": "c" * 40, "method": "merge"})
+        before = self.corrupt("UPDATE attempt SET manifest=? WHERE repo=1 AND pr=267", (json.dumps(manifest),))
+        self.assert_rejected_without_writes(before, "Invalid promotion cycle")
+        before = self.corrupt("UPDATE attempt SET manifest=?, result=? WHERE repo=1 AND pr=267",
+                              (json.dumps(self.manifest), "E" * 40))
+        self.assert_rejected_without_writes(before, "Invalid recorded squash")
