@@ -42,11 +42,11 @@ class _Step:
         self.outcome = kind if isinstance(kind, str) and kind in _OUTCOMES else "other"
 
 
-def _accumulate(table, key, *deltas):
+def _accumulate(table, key, attempts, deferred, extra=None):
     """Add one observation while the caller holds the lock."""
-    previous = table.get(key, (0,) * (len(deltas) + 1))
-    increments = (1, *deltas)
-    table[key] = tuple(value + delta for value, delta in zip(previous, increments, strict=True))
+    previous = table.get(key, (0, 0, 0, 0))
+    updated = (previous[0] + 1, previous[1] + attempts, previous[2] + deferred)
+    table[key] = updated if extra is None else (*updated, previous[3] + extra)
 
 
 @contextmanager
