@@ -1,4 +1,6 @@
 import tempfile
+from contextlib import closing
+import sqlite3
 import concurrent.futures
 import threading
 import unittest
@@ -31,6 +33,47 @@ class DeploymentStateTests(unittest.TestCase):
         self.store = DeploymentState(self.path)
         self.store.initialize()
         self.req = {'id': 'one', 'repository_id': 1, 'target': 'smoke', 'commit': 'a'*40, 'changes': ['A']}
+
+    def test_last_success_uses_newest_success_for_exact_repository_and_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = DeploymentState(Path(directory) / "state.sqlite")
+            store.initialize()
+            self.assertIsNone(store.last_success(1, "main"))
+
+            def record(repository, target, suffix, status="succeeded"):
+                request = {"id": f"{target}-{suffix}", "repository_id": repository,
+                           "target": target, "commit": suffix * 40, "changes": []}
+                self.assertEqual(store.reserve(request), "reserved")
+                if status != "superseded":
+                    store.transition(request, "reserved", "running")
+                    store.transition(request, "running", status)
+                else:
+                    store.transition(request, "reserved", status)
+                return request
+
+            record(1, "smoke", "a")
+            main = record(1, "main", "b")
+            other = record(2, "smoke", "c")
+            smoke = record(1, "smoke", "d")
+            record(1, "smoke", "e", "superseded")
+            record(2, "main", "f", "failed")
+
+            self.assertEqual(store.last_success(1, "smoke"), smoke)
+            self.assertEqual(store.last_success(1, "main"), main)
+            self.assertEqual(store.last_success(2, "smoke"), other)
+            self.assertIsNone(store.last_success(2, "main"))
+            self.assertIsNone(store.last_success(3, "main"))
+
+            def corrupt(request):
+                with closing(sqlite3.connect(store.path)) as db, db:
+                    db.execute("UPDATE deployment SET request=? WHERE repository_id=? AND deployment_id=?",
+                               ("{", request["repository_id"], request["id"]))
+
+            corrupt(main)
+            self.assertEqual(store.last_success(1, "smoke"), smoke)
+            corrupt(smoke)
+            with self.assertRaises(ValueError):
+                store.last_success(1, "main")
 
     def test_restart_and_duplicate_do_not_start_another_deployment(self):
         self.assertEqual(self.store.reserve(self.req), 'reserved')
