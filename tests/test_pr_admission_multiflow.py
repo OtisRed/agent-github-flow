@@ -175,6 +175,39 @@ class MultiWorkflowRetryTests(unittest.TestCase):
         self.assertEqual(self.reader.rerun_blocked_ci(4), 'already-requested')
         self.assertEqual(len(attempts), 1)
 
+    def test_incomplete_other_workflow_run_list_refuses_retry_without_writes(self):
+        self.prepare_admission_wait_failure()
+        # One promising green preflight run is listed, but GitHub reports a second, unseen run.
+        self.fixture.rows[self.query]['total_count'] = 2
+        previous = self.reader.transport
+        calls, writes = [], []
+
+        def trace(path, token, *, body=None):
+            calls.append(path)
+            if body is not None:
+                writes.append((path, body))
+                return None, None
+            return previous(path, token, body=body)
+
+        self.reader.transport = trace
+        journal = self.reader.ci_retry_journal
+        with patch.object(journal, 'reserve', wraps=journal.reserve) as reserve:
+            with self.assertRaisesRegex(ValueError, 'Incomplete workflow runs'):
+                self.reader.rerun_blocked_ci(4)
+            reserve.assert_not_called()
+        self.assertEqual(writes, [])
+        self.assertFalse(journal.keys)
+        self.assertFalse(self.reader._requested_ci_attempts)
+        # The refusal comes from the other-workflow run list, after the gate job was verified.
+        gate_jobs = calls.index('/repos/owner/repo/actions/runs/19/attempts/1/jobs?per_page=100')
+        self.assertEqual(calls[-1], '/repos/owner/repo' + self.query)
+        self.assertLess(gate_jobs, len(calls) - 1)
+        self.assertNotIn('/repos/owner/repo/actions/runs/30/attempts/1/jobs?per_page=100', calls)
+        # Control: the same evidence with a complete list is retried exactly once.
+        self.fixture.rows[self.query]['total_count'] = 1
+        self.assertEqual(self.reader.rerun_blocked_ci(4), 'rerun-requested')
+        self.assertEqual(writes, [('/repos/owner/repo/actions/runs/19/rerun-failed-jobs', {})])
+
     def test_default_single_workflow_still_rejects_another_green_run(self):
         self.reader.retry_targets = None
         query = f'/actions/workflows/ci.yml/runs?event=pull_request&head_sha={self.fixture.sha}&per_page=100'
