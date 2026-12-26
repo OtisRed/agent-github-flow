@@ -13,7 +13,60 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from agf.controller.reconciliation import initial_night, plan_maintenance, plan_work, record_candidates
+from agf.controller.reconciliation import (
+    ScanBacklog, drain_scan_results, initial_night, plan_maintenance, plan_work, record_candidates,
+)
+
+
+class DrainScanResultsTests(unittest.TestCase):
+    def setUp(self):
+        self.client = SimpleNamespace(scan_locators="old", closed_scan_nodes="old-closed")
+        self.clients = {"r": (self.client,)}
+        self.pending, self.backlog, self.q = {"r"}, ScanBacklog(), queue.SimpleQueue()
+
+    def drain(self, collection_epoch=1, current_epoch=1):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            out = drain_scan_results(self.q, self.clients, self.pending, self.backlog,
+                                     collection_epoch=collection_epoch, current_epoch=current_epoch)
+        return out, err.getvalue()
+
+    def test_stale_success_queues_without_hints_or_clearing_pending(self):
+        self.q.put(("r", [5, 6], 1.0, "new", "new-closed"))
+        out, err = self.drain(collection_epoch=1, current_epoch=2)
+        self.assertIs(out, self.q)
+        self.assertEqual(list(self.backlog.groups["r"]), [5, 6])
+        self.assertEqual((self.client.scan_locators, self.client.closed_scan_nodes), ("old", "old-closed"))
+        self.assertEqual(self.pending, {"r"})
+        self.assertIn("collection seconds=1.0", err)
+
+    def test_current_success_updates_hints_and_resolves_pending(self):
+        self.q.put(("r", [5], 2.0, "new", "new-closed"))
+        self.drain()
+        self.assertEqual((self.client.scan_locators, self.client.closed_scan_nodes), ("new", "new-closed"))
+        self.assertEqual(self.pending, set())
+
+    def test_failure_keeps_pending_and_logs(self):
+        self.q.put(("r", None, 3.0))
+        out, err = self.drain()
+        self.assertIs(out, self.q)
+        self.assertEqual(self.pending, {"r"})
+        self.assertFalse(self.backlog)
+        self.assertIn("FLOW attention: reconciliation-failed", err)
+        self.assertIn("collection seconds=3.0", err)
+
+    def test_empty_queue_preserves_collection(self):
+        out, err = self.drain()
+        self.assertIs(out, self.q)
+        self.assertEqual(err, "")
+
+    def test_sentinel_finishes_without_consuming_later_entries(self):
+        self.q.put(None)
+        self.q.put(("r", [9], 1.0))
+        out, _ = self.drain()
+        self.assertIsNone(out)
+        self.assertEqual(self.q.get_nowait(), ("r", [9], 1.0))
+        self.assertFalse(self.backlog)
 
 
 class ControllerScheduleTests(unittest.TestCase):
