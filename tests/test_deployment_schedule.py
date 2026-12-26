@@ -1,13 +1,16 @@
 import contextlib
+import posixpath
+import stat
 import io
 import sys
 import unittest
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from unittest.mock import patch, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from agf.deployment import schedule
 from agf.deployment.schedule import run_deployments
 from agf.deployment.state import DeploymentState
 from agf.promotion.schedule import run_promotions
@@ -17,6 +20,33 @@ class OneTurn:
     done = False
     def is_set(self): return self.done
     def wait(self, _): self.done = True
+
+
+class TrustedExecutorTests(unittest.TestCase):
+    def test_selects_timeout_and_rejects_untrusted_file_before_constructing_client(self):
+        controller = "/usr/local/libexec/agf-controller-executor-client"
+        other = "/opt/agf/project-executor"
+        directory = SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o755)
+        executable = SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o755)
+        records = {controller: executable, other: executable}
+        with patch.object(schedule, "Path", PurePosixPath), \
+                patch.object(schedule, "os", SimpleNamespace(
+                    path=SimpleNamespace(isabs=posixpath.isabs, realpath=lambda p: p),
+                    lstat=lambda p: records.get(str(p), directory), access=Mock(return_value=True), X_OK=1)), \
+                patch.object(schedule, "ProjectExecutor") as executor:
+            for path, timeout in ((controller, 1400), (other, 1200)):
+                with self.subTest(path=path):
+                    self.assertIs(schedule.trusted_executor(path), executor.return_value)
+                    executor.assert_called_with((path,), timeout=timeout)
+            executor.reset_mock()
+            records[other] = SimpleNamespace(st_uid=1, st_mode=executable.st_mode)
+            with self.assertRaisesRegex(ValueError, "root controlled"):
+                schedule.trusted_executor(other)
+            records[other] = executable
+            schedule.os.access.return_value = False
+            with self.assertRaisesRegex(ValueError, "not executable"):
+                schedule.trusted_executor(other)
+            executor.assert_not_called()
 
 
 class ScheduleTests(unittest.TestCase):
