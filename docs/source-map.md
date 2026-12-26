@@ -28,7 +28,7 @@ Warunki nocnej i ręcznej archiwizacji są w tym samym pakiecie.
 | Testy Pythona i monitor kopii | Workflow wykrywa `tests/test_*.py` i wykonuje [test PowerShell](../tests/test_backup_monitor.ps1). Testy wymagające roota mają osobny warunek pominięcia. |
 | Próba odbiornika webhooków | CI osobno wykrywa `test_*.py` w [spikes/mikrus-webhook](../spikes/mikrus-webhook/). |
 | Odłączony odbiór i odtwarzanie kolejki | [Test odbioru](../tests/test_webhook_ingress.py) i [test rejestru](../tests/test_worker_ledger.py) wywołują odpowiednio [scenariusz odbioru](../tests/ingress-resolver-integration.mjs) i [scenariusz odtwarzania](../tests/recovery-cycle-integration.mjs). CI przekazuje przypiętą rewizję jako `AGF_CONTROLLER_ROOT` i interpreter jako `AGF_NODE`. |
-| Próby uruchomieniowe | [Próba systemd](../scripts/rehearse-agf-deployment.py) i [próba Chef-test](../spikes/chef-test/README.md) są operatorskie. CI wykonuje [test funkcji próby systemd](../tests/test_agf_deployment_rehearsal.py). |
+| Próby uruchomieniowe | [Próba systemd](../scripts/rehearse-agf-deployment.py) jest operatorska. CI wykonuje [test funkcji próby systemd](../tests/test_agf_deployment_rehearsal.py). |
 
 Rejestr `worker_ledger.py` jest elementem odłączonej próby CI, która sprawdza odzyskiwanie po przerwanej operacji w przypiętej wersji cyklu. Produkcyjny kontroler używa rejestru `agf.controller.store`. Zachowujemy próbę dopóki jej zachowanie przy restarcie i odtworzeniu nie jest równoważnie zweryfikowane dla utrzymywanej ścieżki. Zob. [kontrakt roboczy](worker-import-draft.md).
 
