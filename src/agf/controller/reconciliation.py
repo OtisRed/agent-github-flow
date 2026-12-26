@@ -52,6 +52,27 @@ def record_candidates(pending, backlog, *, collection_epoch, current_epoch, repo
         pending.discard(repository_id)
 
 
+def drain_scan_results(results, clients, pending, backlog, *, collection_epoch, current_epoch):
+    """Drain available collection results without blocking; return None once the collection finished."""
+    while True:
+        try:
+            result = results.get_nowait()
+        except queue.Empty:
+            return results
+        if result is None:
+            return None
+        repository_id, candidates, elapsed, *hints = result
+        if hints and collection_epoch == current_epoch:
+            clients[repository_id][0].scan_locators = hints[0]
+            clients[repository_id][0].closed_scan_nodes = hints[1]
+        if candidates is None:
+            print("FLOW attention: reconciliation-failed", file=sys.stderr, flush=True)
+        else:
+            record_candidates(pending, backlog, collection_epoch=collection_epoch, current_epoch=current_epoch,
+                              repository_id=repository_id, candidates=candidates)
+        print("FLOW scan: collection seconds=" + str(round(elapsed, 1)), file=sys.stderr, flush=True)
+
+
 class ScanBacklog:
     """One deque per repository, rotating only after a committed enqueue."""
     def __init__(self):

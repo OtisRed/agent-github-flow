@@ -22,8 +22,10 @@ from mvp_rate_limits import Credential, rate_limits
 from mvp_errors import report_read_failure
 from mvp_github import GitHub
 from agf.controller.http import make_server
-from agf.controller.reconciliation import (Rotation, ScanBacklog, collect_in_background, initial_night, plan_maintenance, plan_work,
-                      queue_report, record_candidates, stage_one)
+from agf.controller.reconciliation import (
+    Rotation, ScanBacklog, collect_in_background, drain_scan_results, initial_night,
+    plan_maintenance, plan_work, queue_report, stage_one,
+)
 from agf.controller.store import Store
 from agf.issues.worker import process_one
 from agf.promotion.prefix_plan import SHA
@@ -392,25 +394,8 @@ def run(config):
             if maintenance.advance_deadline:
                 next_scan = time.monotonic() + 60
             if scan_results is not None:
-                while True:
-                    try:
-                        result = scan_results.get_nowait()
-                    except queue.Empty:
-                        break
-                    if result is None:
-                        scan_results = None
-                        break
-                    repository_id, candidates, elapsed, *hints = result
-                    if hints and scan_results_epoch == scan_epoch:
-                        clients[repository_id][0].scan_locators = hints[0]
-                        clients[repository_id][0].closed_scan_nodes = hints[1]
-                    if candidates is None:
-                        print("FLOW attention: reconciliation-failed", file=sys.stderr, flush=True)
-                    else:
-                        record_candidates(
-                            pending_scans, scan_backlog, collection_epoch=scan_results_epoch,
-                            current_epoch=scan_epoch, repository_id=repository_id, candidates=candidates)
-                    print("FLOW scan: collection seconds=" + str(round(elapsed, 1)), file=sys.stderr, flush=True)
+                scan_results = drain_scan_results(scan_results, clients, pending_scans, scan_backlog,
+                                                  collection_epoch=scan_results_epoch, current_epoch=scan_epoch)
             row = store.next_pending(rotation.selection())
 
             def work_plan():
