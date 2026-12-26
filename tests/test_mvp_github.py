@@ -122,6 +122,42 @@ class GitHubTests(unittest.TestCase):
         self.assertIn("FLOW background-steps: repo=20 outcome=completed write=attempted "
                       "steps=1 attempts=0 deferred=0 snapshots=2", log.getvalue())
 
+    def test_worker_checkpoint_and_write_transport_budgets(self):
+        for status, expected_calls, expected_mutations in (
+            ("agent-ready", 13, 0),
+            ("needs-design", 20, 1),
+        ):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                backend = FakeTransport()
+                backend.status = status
+
+                def transport(path, token, *, body=None):
+                    response = backend(path, token, body=body)
+                    if "/comments?" in path:
+                        return [{"id": 77, "user": {"id": 10},
+                                 "body": "[FLOW]\nRola: Designer\nStan docelowy: agent-ready\n"
+                                         "Wykonano: Projekt.\nNastępny krok: Kod.",
+                                 "created_at": "2026-11-02T00:01:00Z",
+                                 "updated_at": "2026-11-02T00:01:00Z"}], None
+                    if (body or {}).get("query") == STATUS_MUTATION:
+                        backend.status = "agent-ready"
+                    return response
+
+                github = GitHub(repository_id=20, owner="Owner", repository="Project",
+                                project_owner="Owner", project_number=3, app_token=lambda: "app",
+                                project_token="project", transport=transport)
+                store = Store(Path(directory) / "state.sqlite")
+                store.initialize()
+                store.enqueue(20, 7)
+                result = process_one(store, github, enrolled_at="2026-11-01T00:00:00Z",
+                                     trusted_authors=frozenset({10}))
+                self.assertEqual(result["kind"], "completed")
+                self.assertEqual(backend.status, "agent-ready")
+                self.assertEqual(store.get(20, 7)["comment_id"], 77)
+                self.assertEqual(len(backend.calls), expected_calls)
+                self.assertEqual(sum((body or {}).get("query") == STATUS_MUTATION
+                                     for _, _, body in backend.calls), expected_mutations)
+
     def test_read_binds_repo_issue_card_and_separate_identities(self):
         snapshot = self.github.read(20, 7)
         self.assertEqual((snapshot["state"], snapshot["status"], snapshot["item_id"]), ("OPEN", "needs-design", "item1"))
@@ -195,9 +231,11 @@ class GitHubTests(unittest.TestCase):
             self.assertTrue(any(endpoint in call[0] for call in self.transport.calls))
         self.github.transport = self.transport  # App now sees an open issue.
         self.github.scan_locators = {7: ("issue1", 41, "item1", self.transport.item["project_url"])}
-        with patch("mvp_github.background_reread") as metric:
+        self.transport.calls.clear()
+        with self.github.invocation_scope(), patch("mvp_github.background_reread") as metric:
             self.assertEqual(self.github.read_background(20, 7)["state"], "OPEN")
         metric.assert_called_once_with("stale-scan-hint")
+        self.assertEqual(len(self.transport.calls), 12)
 
     def test_scan_locator_reads_live_card_without_relisting_three_pages(self):
         def transport(path, token, *, body=None):
