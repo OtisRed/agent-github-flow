@@ -13,9 +13,11 @@ _scope = ContextVar("github_work", default=("other", 0))
 _lock = Lock()
 _counts = Counter()
 _step = ContextVar("worker_step", default=None)
+_checkpoint_read = ContextVar("checkpoint_read", default=None)
 _steps = {}
 _background_steps = {}
 _background_rereads = {}
+_checkpoint_reads = {}
 _REREAD_REASONS = frozenset({
     "verify-checkpoint", "verify-status", "confirm-status",
     "verify-unarchive", "confirm-unarchive", "verify-handoff-issue", "verify-handoff-prs", "stale-scan-hint",
@@ -65,10 +67,15 @@ def worker_step(work, repo):
                 _background_steps[key] = (
                     count + 1, attempts + step.attempts, deferred + step.deferred, snapshots + step.snapshots,
                 )
-                for reason, sent, postponed, elapsed in step.rereads:
+                for reason, path, sent, postponed, elapsed in step.rereads:
                     key = (repo, reason, step.outcome)
                     count, attempts, deferred, elapsed_ns = _background_rereads.get(key, (0, 0, 0, 0))
                     _background_rereads[key] = (count + 1, attempts + sent, deferred + postponed, elapsed_ns + elapsed)
+                    if path is not None:
+                        key = (repo, path, step.outcome)
+                        count, attempts, deferred, elapsed_ns = _checkpoint_reads.get(key, (0, 0, 0, 0))
+                        _checkpoint_reads[key] = (count + 1, attempts + sent, deferred + postponed,
+                                                  elapsed_ns + elapsed)
 
 
 def _background_step():
@@ -87,10 +94,24 @@ def background_reread(reason):
         return
     attempts, deferred = step.attempts, step.deferred
     started = monotonic_ns()
+    path = None
+    saved = _checkpoint_read.set("unknown" if reason == "verify-checkpoint" else None)
     try:
         yield
+        path = _checkpoint_read.get()
+    except BaseException:
+        if reason == "verify-checkpoint":
+            path = "incomplete"
+        raise
     finally:
-        step.rereads.append((reason, step.attempts - attempts, step.deferred - deferred, monotonic_ns() - started))
+        _checkpoint_read.reset(saved)
+        step.rereads.append((reason, path, step.attempts - attempts, step.deferred - deferred,
+                             monotonic_ns() - started))
+
+
+def record_checkpoint_path(path):
+    if _checkpoint_read.get() is not None and _background_step() is not None:
+        _checkpoint_read.set(path)
 
 
 def record_snapshot_read():
@@ -149,6 +170,8 @@ def report():
         _background_steps.clear()
         rereads = _background_rereads.copy()
         _background_rereads.clear()
+        checkpoint = _checkpoint_reads.copy()
+        _checkpoint_reads.clear()
     for (work, repo, kind, resource, result), count in sorted(rows.items()):
         deferred = result == "rate-deferred"
         print(f"FLOW requests: work={work} repo={repo} credential={kind} resource={resource} "
@@ -165,5 +188,9 @@ def report():
               file=sys.stderr, flush=True)
     for (repo, reason, outcome), (count, attempts, deferred, elapsed_ns) in sorted(rereads.items()):
         print(f"FLOW background-rereads: repo={repo} reason={reason} outcome={outcome} "
+              f"reads={count} attempts={attempts} deferred={deferred} elapsed_ms={elapsed_ns / 1_000_000:.3f}",
+              file=sys.stderr, flush=True)
+    for (repo, path, outcome), (count, attempts, deferred, elapsed_ns) in sorted(checkpoint.items()):
+        print(f"FLOW checkpoint-reads: repo={repo} path={path} outcome={outcome} "
               f"reads={count} attempts={attempts} deferred={deferred} elapsed_ms={elapsed_ns / 1_000_000:.3f}",
               file=sys.stderr, flush=True)

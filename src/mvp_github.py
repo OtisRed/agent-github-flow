@@ -17,7 +17,7 @@ from agf.github.transport import API, request
 from agf.issues.decision import STATUSES, _date, _id
 from mvp_errors import GitHubRequestError, read_failure
 from mvp_rate_limits import is_confirmed_rate_limit, rate_limits
-from request_counts import background_reread, record_snapshot_read, record_write_attempt
+from request_counts import background_reread, record_checkpoint_path, record_snapshot_read, record_write_attempt
 
 PROJECT_QUERY = """query($owner:String!,$number:Int!,$item:ID!){
  user(login:$owner){projectV2(number:$number){id}}
@@ -578,6 +578,7 @@ class GitHub:
         count = issue.get("comments")
         if type(count) is not int or count != len(expected[0]) or count >= 100:
             return None
+        record_checkpoint_path("timeline-fallback")
         try:
             events, link = self.transport(path + "/timeline?per_page=100&page=1", token)
         except GitHubRequestError as exc:
@@ -592,7 +593,10 @@ class GitHub:
             observed = _snapshot_history([event for event in events if event["event"] == "commented"], events)
         except ValueError:
             return None
-        return observed if observed == expected else None
+        if observed != expected:
+            return None
+        record_checkpoint_path("timeline-match")
+        return observed
 
     def _read_snapshot(self, repository_id, issue_number, opening_card, *, previous_snapshot=None):
         self._last = None
@@ -611,6 +615,7 @@ class GitHub:
         if (not isinstance(issue, dict) or issue.get("number") != issue_number or not _node(issue.get("node_id"))
                 or issue.get("state") not in ("open", "closed") or "pull_request" in issue):
             raise ValueError("Invalid issue")
+        record_checkpoint_path("full-direct")
         history = self._checkpoint_history(path, token, issue, previous_snapshot)
         if history is None:
             comments = self.read_rest_pages(path + "/comments", token)

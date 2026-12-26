@@ -159,7 +159,18 @@ class GitHubTests(unittest.TestCase):
                                      for _, _, body in backend.calls), expected_mutations)
 
     def test_checkpoint_history_uses_one_page_and_preserves_canonical_fallback(self):
-        for case in ("match", "paginated", "missing-reopen", "edited", "deferred"):
+        import request_counts
+        paths_by_case = {
+            "match": ("timeline-match", 5, 0),
+            "paginated": ("timeline-fallback", 7, 0),
+            "missing-reopen": ("timeline-fallback", 7, 0),
+            "edited": ("timeline-fallback", 7, 0),
+            "404": ("timeline-fallback", 7, 0),
+            "skip": ("full-direct", 6, 0),
+            "direct": ("full-direct", 6, 0),
+            "deferred": ("incomplete", 1, 1),
+        }
+        for case, (expected_path, attempts, deferred) in paths_by_case.items():
             with self.subTest(case=case):
                 paths = []
                 reads = FakeTransport()
@@ -172,6 +183,8 @@ class GitHubTests(unittest.TestCase):
                     if "/timeline?" in path:
                         if case == "deferred":
                             raise GitHubRequestError("rate-deferred")
+                        if case == "404":
+                            raise GitHubRequestError("http-404")
                         timeline = [{"event": "commented", **comment}]
                         if case != "missing-reopen":
                             timeline.append(reopen)
@@ -182,22 +195,45 @@ class GitHubTests(unittest.TestCase):
                         return [reopen], None
                     data, link = reads(path, token, body=body)
                     if path.endswith("/issues/7"):
-                        data["comments"] = 1
+                        data["comments"] = 2 if case == "skip" else 1
                     return data, link
 
+                def measured_transport(path, token, *, body=None):
+                    with request_counts.measure(token, "core"):
+                        return transport(path, token, body=body)
+
                 github = GitHub(repository_id=20, owner="Owner", repository="Project", project_owner="Owner",
-                                project_number=3, app_token=lambda: "app", project_token="project", transport=transport)
+                                project_number=3, app_token=lambda: "app", project_token="project",
+                                transport=measured_transport)
+                with redirect_stderr(io.StringIO()):
+                    request_counts.report()
                 with github.invocation_scope():
                     current = github.read(20, 7)
                     paths.clear()
                     if case == "edited":
                         comment["body"] = "Edited"
+                    with request_counts.worker_step("background", 20) as step:
+                        try:
+                            with request_counts.background_reread("verify-checkpoint"):
+                                fresh = (github.read(20, 7) if case == "direct"
+                                         else github.read_checkpoint(20, 7, current))
+                        except GitHubRequestError:
+                            if case != "deferred":
+                                raise
+                            fresh = None
+                        step.finish({"kind": "completed" if fresh else "read-failed"})
+                    with redirect_stderr(io.StringIO()) as log:
+                        request_counts.report()
+                    outcome = "read-failed" if case == "deferred" else "completed"
+                    budget = f"outcome={outcome} reads=1 attempts={attempts} deferred={deferred}"
+                    self.assertIn(f"FLOW checkpoint-reads: repo=20 path={expected_path} {budget}", log.getvalue())
+                    self.assertIn(f"FLOW background-rereads: repo=20 reason=verify-checkpoint {budget}",
+                                  log.getvalue())
+                    self.assertEqual(len(paths), attempts + deferred)
                     if case == "deferred":
-                        with self.assertRaises(GitHubRequestError):
-                            github.read_checkpoint(20, 7, current)
-                        self.assertEqual(len(paths), 2)
+                        self.assertIsNone(fresh)
                         continue
-                    fresh = github.read_checkpoint(20, 7, current)
+                    self.assertIsNotNone(fresh)
                     self.assertEqual(fresh["latest_reopen"], current["latest_reopen"])
                     if case == "match":
                         self.assertEqual(fresh, current)
@@ -205,7 +241,7 @@ class GitHubTests(unittest.TestCase):
                         self.assertFalse(any("/comments?" in path or "/events?" in path for path in paths))
                     else:
                         self.assertEqual(fresh["comments"][0]["body"], comment["body"])
-                        self.assertEqual(len(paths), 7)
+                        self.assertEqual(any("/timeline?" in path for path in paths), case not in ("skip", "direct"))
                         self.assertTrue(any("/comments?" in path for path in paths))
                         self.assertTrue(any("/events?" in path for path in paths))
 
