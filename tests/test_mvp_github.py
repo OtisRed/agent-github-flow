@@ -108,6 +108,20 @@ class GitHubTests(unittest.TestCase):
                              project_number=3, app_token=lambda: "synthetic-app-token",
                              project_token="synthetic-project-token", transport=self.transport)
 
+    def test_snapshot_and_real_status_attempt_reach_background_metrics(self):
+        import request_counts
+        with redirect_stderr(io.StringIO()):
+            request_counts.report()
+        with request_counts.worker_step("background", 20) as step:
+            self.github.read(20, 7)
+            self.github.set_status(20, 7, "review")
+            self.github.read(20, 7)
+            step.finish({"kind": "completed"})
+        with redirect_stderr(io.StringIO()) as log:
+            request_counts.report()
+        self.assertIn("FLOW background-steps: repo=20 outcome=completed write=attempted "
+                      "steps=1 attempts=0 deferred=0 snapshots=2", log.getvalue())
+
     def test_read_binds_repo_issue_card_and_separate_identities(self):
         snapshot = self.github.read(20, 7)
         self.assertEqual((snapshot["state"], snapshot["status"], snapshot["item_id"]), ("OPEN", "needs-design", "item1"))
