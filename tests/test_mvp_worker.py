@@ -96,6 +96,48 @@ class WorkerTests(unittest.TestCase):
                     self.assertEqual(self.github.writes, writes)
                     self.assertEqual(self.store.get(20, 7)["comment_id"], 77)
 
+    def test_already_projected_flow_keeps_checkpoint_unwritten_when_snapshot_changes(self):
+        import sqlite3
+        from contextlib import closing
+
+        first = {**self.github.snapshot, "status": "agent-ready", "comments": [self.handoff()]}
+        repository = 1441717950
+        for number, case in enumerate(("edited-flow", "removed-flow", "reopen", "generation"), start=71):
+            with self.subTest(case=case):
+                self.store.enable_scheduling()
+                self.store.enqueue(repository, number)
+                second = copy.deepcopy(first)
+                if case == "edited-flow":
+                    second["comments"][0]["body"] += " Zmieniono."
+                elif case == "removed-flow":
+                    second["comments"] = []
+                elif case == "reopen":
+                    second["latest_reopen"] = {"id": 80, "created_at": "2026-11-05T00:00:00Z"}
+
+                snapshots = iter((first, second))
+
+                def read_snapshot(*_):
+                    snapshot = next(snapshots)
+                    if snapshot is second and case == "generation":
+                        self.store.enqueue(repository, number)
+                    return snapshot
+
+                row = self.store.get(repository, number)
+                with patch.object(self.github, "read", side_effect=read_snapshot) as read:
+                    result = process_one(self.store, self.github, row=row, enrolled_at=BOUNDARY,
+                                         trusted_authors=AUTHORS)
+                self.assertEqual(result["kind"], "rescan")
+                self.assertEqual(read.call_count, 2)
+                self.assertEqual(self.github.writes, [])
+                row = self.store.get(repository, number)
+                self.assertIsNone(row["comment_id"])
+                self.assertEqual(row["completed_generation"], 0)
+                with closing(sqlite3.connect(self.store.path)) as db:
+                    self.assertIsNone(db.execute(
+                        "SELECT 1 FROM workspace_ready WHERE repository_id=? AND issue_number=?",
+                        (repository, number),
+                    ).fetchone())
+
     def test_read_failure_reports_stage_and_preserves_retry(self):
         self.store.enqueue(20, 7)
         def fail(*_args):
