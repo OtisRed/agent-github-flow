@@ -48,6 +48,13 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(self.mutations[1]["base"], "smoke")
         self.assertEqual(self.mutations[1]["body"], "Dependabot notes\n\nRefs #13\n")
 
+    def test_derived_metadata_change_preserves_accepted_input(self):
+        original = copy.deepcopy(self.pr)
+        self.pr["updated_at"] = "2026-12-01T10:00:00Z"
+        self.gateway.normalize(original, 13)
+        self.assertEqual(self.mutations[0], "draft")
+        self.assertEqual(self.mutations[1]["base"], "smoke")
+
     def test_changed_body_stops_before_update(self):
         original = copy.deepcopy(self.pr)
         original["draft"] = True

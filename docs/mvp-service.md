@@ -120,3 +120,7 @@ generacji zachowują dotychczasowe zasady. Potwierdzony limit nadal odracza krok
 ### Status karty w osobistym Projekcie
 
 GraphQL może zwrócić puste pole `Status` dla karty prywatnego issue, mimo że token `project` widzi kartę. Wtedy AGF odczytuje to pole przez REST, podając numeryczne ID powiązane z identyfikatorem GraphQL pola. Sprawdza projekt, kartę, powiązane issue i opcję. Puste pole w poprawnej odpowiedzi REST oznacza brak statusu. Niezgodność lub niekompletny odczyt blokuje dalszą zmianę statusu lub promocję. Mutacje i odczyty repozytorium pozostają na dotychczasowych poświadczeniach. Kontrola CI i potwierdzanie squasha nie zmieniają się.
+
+### Koszt bezczynnego workera SQLite
+
+Próba syntetyczna na tej samej pustej bazie z włączonym harmonogramem wykonała 120 sprawdzeń. W obu trybach zarejestrowano 120 połączeń i 120 zapytań wybierających. Bez rotacji mediana wyniosła 0,986 ms, z rotacją 1,429 ms; czas CPU całej serii wyniósł odpowiednio 125 i 141 ms. Dopisany element został zwrócony podczas następnego sprawdzenia. W produkcji pętla bez gotowej pracy czeka na kolejny obrót do 1 s; pomiar nie obejmuje czasu dostarczenia webhooka ani obciążenia Mikrusa. Ten wynik nie uzasadnia zmiany harmonogramu ani wprowadzania sygnału budzącego. Dowód w #855.
