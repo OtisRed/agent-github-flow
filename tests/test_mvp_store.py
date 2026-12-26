@@ -5,6 +5,7 @@ import subprocess
 from contextlib import closing
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 import sys
 
@@ -262,6 +263,30 @@ os._exit(74)
         self.assertEqual(backup.next_pending()["generation"], 1)
         self.assertEqual(self.store.next_pending()["generation"], 2)
         backup.register_boundary(1, "2026-11-01T00:00:00Z")
+
+    def test_failed_backup_replace_keeps_previous_snapshot_and_can_retry(self):
+        self.store.register_boundary(1, "2026-11-01T00:00:00Z")
+        self.store.enqueue(1, 2)
+        self.store.backup()
+        target = self.path.with_name(self.path.name + ".backup")
+        previous = target.read_bytes()
+        self.store.enqueue(1, 2)
+
+        with patch("agf.controller.store.os.replace", side_effect=OSError("synthetic replace failure")) as replace:
+            with self.assertRaisesRegex(OSError, "synthetic replace failure"):
+                self.store.backup()
+
+        replace.assert_called_once()
+        scratch, destination = replace.call_args.args
+        self.assertEqual(destination, target)
+        self.assertFalse(Path(scratch).exists())
+        self.assertEqual(list(self.path.parent.glob(".flow-backup-*")), [])
+        self.assertEqual(target.read_bytes(), previous)
+        self.assertEqual(Store(target).next_pending()["generation"], 1)
+
+        self.store.backup()
+        self.assertEqual(Store(target).next_pending()["generation"], 2)
+        self.assertEqual(list(self.path.parent.glob(".flow-backup-*")), [])
 
     def test_failed_checkpoint_does_not_acknowledge_work(self):
         self.store.enqueue(1, 2)
