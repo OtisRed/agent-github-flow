@@ -42,6 +42,13 @@ class _Step:
         self.outcome = kind if isinstance(kind, str) and kind in _OUTCOMES else "other"
 
 
+def _accumulate(table, key, *deltas):
+    """Add one observation while the caller holds the lock."""
+    previous = table.get(key, (0,) * (len(deltas) + 1))
+    increments = (1, *deltas)
+    table[key] = tuple(value + delta for value, delta in zip(previous, increments, strict=True))
+
+
 @contextmanager
 def worker_step(work, repo):
     """Record one finished worker step; exceptions are recorded as outcome=error and re-raised."""
@@ -58,24 +65,14 @@ def worker_step(work, repo):
     finally:
         _step.reset(saved)
         with _lock:
-            key = (*step.scope, step.outcome)
-            count, attempts, deferred = _steps.get(key, (0, 0, 0))
-            _steps[key] = (count + 1, attempts + step.attempts, deferred + step.deferred)
+            _accumulate(_steps, (*step.scope, step.outcome), step.attempts, step.deferred)
             if work == "background":
-                key = (repo, step.outcome, step.write_attempted)
-                count, attempts, deferred, snapshots = _background_steps.get(key, (0, 0, 0, 0))
-                _background_steps[key] = (
-                    count + 1, attempts + step.attempts, deferred + step.deferred, snapshots + step.snapshots,
-                )
+                _accumulate(_background_steps, (repo, step.outcome, step.write_attempted),
+                            step.attempts, step.deferred, step.snapshots)
                 for reason, path, sent, postponed, elapsed in step.rereads:
-                    key = (repo, reason, step.outcome)
-                    count, attempts, deferred, elapsed_ns = _background_rereads.get(key, (0, 0, 0, 0))
-                    _background_rereads[key] = (count + 1, attempts + sent, deferred + postponed, elapsed_ns + elapsed)
+                    _accumulate(_background_rereads, (repo, reason, step.outcome), sent, postponed, elapsed)
                     if path is not None:
-                        key = (repo, path, step.outcome)
-                        count, attempts, deferred, elapsed_ns = _checkpoint_reads.get(key, (0, 0, 0, 0))
-                        _checkpoint_reads[key] = (count + 1, attempts + sent, deferred + postponed,
-                                                  elapsed_ns + elapsed)
+                        _accumulate(_checkpoint_reads, (repo, path, step.outcome), sent, postponed, elapsed)
 
 
 def _background_step():
