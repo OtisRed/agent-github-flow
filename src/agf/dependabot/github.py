@@ -15,7 +15,7 @@ class DependabotGitHub:
 
     def candidates(self, rows=None):
         if rows is None:
-            rows = self.client._rest_pages(self.path + "/pulls", self.token(), params={"state": "open"})
+            rows = self.client.read_rest_pages(self.path + "/pulls", self.token(), params={"state": "open"})
         numbers = []
         for pr in rows:
             if (not isinstance(pr, dict) or not isinstance(pr.get("user"), dict)
@@ -34,7 +34,7 @@ class DependabotGitHub:
         return value
 
     def list_issues(self):
-        return self.client._rest_pages(self.path + "/issues", self.token(), params={"state": "all"})
+        return self.client.read_rest_pages(self.path + "/issues", self.token(), params={"state": "all"})
 
     def create_issue(self, number, body):
         self.transport(self.path + "/issues", self.token(),

@@ -150,6 +150,19 @@ class GitHubTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "projectsV2/4/fields"):
                 self.github._project_status_field_id("field1")
 
+    def test_read_rest_pages_preserves_filters_and_rejects_an_incomplete_second_page(self):
+        path = "/repos/Owner/Project/issues"
+        token = "synthetic-app-token"
+        link = '<https://api.github.com/repositories/20/issues?page=2>; rel="next"'
+        transport = Mock(side_effect=[([{"number": 7}], link), ({"incomplete": True}, None)])
+        self.github.transport = transport
+        with self.assertRaisesRegex(ValueError, "Invalid GitHub page"):
+            self.github.read_rest_pages(path, token, params={"state": "open"})
+        self.assertEqual([call.args for call in transport.call_args_list], [
+            (path + "?state=open&per_page=100&page=1", token),
+            (path + "?state=open&per_page=100&page=2", token),
+        ])
+
     def test_known_card_skips_project_pagination_but_reads_new_status(self):
         self.github.read(20, 7)
         self.transport.calls.clear()
