@@ -4,6 +4,7 @@ import unittest
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import request_counts as rc
 from mvp_errors import GitHubRequestError
@@ -118,6 +119,34 @@ class WorkerStepMetrics(unittest.TestCase):
         ])
         self.assertEqual(flush(), [])
 
+
+    @patch("request_counts.monotonic_ns", side_effect=[0, 3_000_000, 5_000_000, 9_000_000, 12_000_000, 17_000_000])
+    def test_repeat_reads_count_only_marked_cost_even_when_deferred(self, clock):
+        with rc.worker_step("background", 7) as step:
+            call()
+            with rc.background_reread("verify-checkpoint"):
+                call()
+                with rc.request_scope("scan", 7):
+                    call()
+            with rc.background_reread("verify-checkpoint"):
+                call()
+                swallow("rate-deferred")
+            step.finish({"kind": "completed"})
+        with rc.worker_step("background", 7) as step:
+            with self.assertRaises(GitHubRequestError):
+                with rc.background_reread("verify-status"):
+                    call("rate-deferred")
+            step.finish({"kind": "read-failed"})
+        with rc.worker_step("event", 7):
+            with rc.background_reread("verify-status"):
+                call()
+        self.assertEqual([line for line in flush() if line.startswith("FLOW background-rereads:")], [
+            "FLOW background-rereads: repo=7 reason=verify-checkpoint outcome=completed "
+            "reads=2 attempts=2 deferred=1 elapsed_ms=7.000",
+            "FLOW background-rereads: repo=7 reason=verify-status outcome=read-failed "
+            "reads=1 attempts=0 deferred=1 elapsed_ms=5.000",
+        ])
+        self.assertEqual(flush(), [])
 
 if __name__ == "__main__":
     unittest.main()

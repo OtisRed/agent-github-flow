@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from agf.controller.store import checkpoint_status
 from agf.issues.decision import decide
 from mvp_errors import GitHubRequestError, read_failure
+from request_counts import background_reread
 
 
 def _defer_read(store, repository, issue, error):
@@ -82,14 +83,16 @@ def _process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_fl
             store.block(repo, number, generation, "archived-card-uncertain")
             return {"kind": "blocked", "reason": "archived-card-uncertain"}
         try:
-            fresh = github.read(repo, number)
+            with background_reread("verify-unarchive"):
+                fresh = github.read(repo, number)
             latest = store.get(repo, number)
             if fresh != current or latest is None or latest["generation"] != generation:
                 if latest is not None:
                     store.yield_turn(repo, number)
                 return {"kind": "rescan"}
             github.unarchive(repo, number)
-            observed = github.read(repo, number)
+            with background_reread("confirm-unarchive"):
+                observed = github.read(repo, number)
         except Exception as exc:
             _defer_read(store, repo, number, exc)
             return read_failure('unarchive', exc)
@@ -147,8 +150,11 @@ def _process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_fl
 
     # Two complete reads reduce stale decisions; GitHub offers no conditional
     # status write, so the documented residual concurrent-write risk remains.
+    target = decision["status"]
+    reason = "verify-checkpoint" if current.get("status") == target else "verify-status"
     try:
-        fresh = github.read(repo, number)
+        with background_reread(reason):
+            fresh = github.read(repo, number)
     except Exception as exc:
         _defer_read(store, repo, number, exc)
         return read_failure('verify-snapshot', exc)
@@ -157,7 +163,6 @@ def _process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_fl
         if latest is not None:
             store.yield_turn(repo, number)
         return {"kind": "rescan"}
-    target = decision["status"]
     if current["status"] != target:
         store.begin_status_write(repo, number, generation, target, comment_id=decision.get("comment_id"),
                                  comment_digest=decision.get("comment_digest"))
@@ -166,7 +171,8 @@ def _process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_fl
         except Exception:
             return {"kind": "write-uncertain"}
         try:
-            observed = github.read(repo, number)
+            with background_reread("confirm-status"):
+                observed = github.read(repo, number)
         except Exception:
             return {"kind": "write-uncertain"}
         pending = store.get(repo, number)
