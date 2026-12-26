@@ -272,5 +272,88 @@ class NightlyControllerTests(unittest.TestCase):
         return actions
 
 
+@unittest.skipUnless(os.name == "posix" and importlib.util.find_spec("cryptography"),
+                     "POSIX and cryptography required")
+class ForegroundLatencyDuringScanTests(unittest.TestCase):
+    STEP_SECONDS = 5
+    ELAPSED_AT_ARRIVAL = 2
+
+    def test_fresh_event_at_loop_boundary_does_not_wait_behind_scan(self):
+        for size in (0, 1200):
+            with self.subTest(size=size):
+                self.assertEqual(self.measure(size), (0, 0))
+
+    def test_fresh_event_waits_only_for_running_step_to_finish(self):
+        for size in (1, 1200):
+            with self.subTest(size=size):
+                self.assertEqual(self.measure(size, during_step=True),
+                                 (self.STEP_SECONDS - self.ELAPSED_AT_ARRIVAL, 1))
+
+    def measure(self, candidates, *, during_step=False):
+        import agf.controller.service as mvp_service
+        from agf.controller.store import Store
+
+        clock = [0.0]
+        steps, fresh = [], {}
+        stop = Mock()
+        stop.is_set.side_effect = lambda: "latency" in fresh or stop.is_set.call_count > 100
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.sqlite"
+            Store(state).initialize()
+            store = Store(state, clock=lambda: clock[0])
+
+            def collect(*_args, **_kwargs):
+                results = queue.SimpleQueue()
+                results.put((20, list(range(1000, 1000 + candidates)), 0))
+                results.put(None)
+                return results
+
+            def inject():
+                store.enqueue(20, 7)
+                fresh.update(at=clock[0], prior=len(steps))
+
+            def process_one(store_, _client, *, row, **_kwargs):
+                duration = self.STEP_SECONDS
+                if row["issue_number"] == 7:
+                    fresh.update(latency=clock[0] - fresh["at"], prior_steps=len(steps) - fresh["prior"])
+                elif during_step and "at" not in fresh:
+                    clock[0] += self.ELAPSED_AT_ARRIVAL
+                    duration -= self.ELAPSED_AT_ARRIVAL
+                    inject()
+                steps.append(row["issue_number"])
+                clock[0] += duration
+                store_.complete(row["repository_id"], row["issue_number"], row["generation"])
+                return {"kind": "completed"}
+
+            stop.wait.return_value = False
+            real_next = store.next_pending
+
+            def next_pending(rotation=None):
+                if not during_step and "at" not in fresh and len(steps) == min(3, candidates):
+                    inject()
+                return real_next(rotation)
+
+            store.next_pending = next_pending
+            config = dict(state_path=str(state), webhook_secret_path="s", project_token_path="s", app_key_path="s",
+                          port=1, app_id=9, installation_id=10,
+                          projects=[dict(repository_id=20, owner="O", repository="P", project_owner="O",
+                                         project_number=3, trusted_author_ids=[10],
+                                         enrolled_at="2026-11-01T00:00:00Z", promotion_mode="paused")])
+            limits = SimpleNamespace(issue_reads_paused=lambda: False)
+            threads = SimpleNamespace(Event=Mock(side_effect=[stop, Mock()]), Thread=Mock())
+            with (redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+                  patch.multiple(mvp_service, time=SimpleNamespace(monotonic=lambda: clock[0]),
+                                 rate_limits=limits, threading=threads, signal=Mock(),
+                                 Store=Mock(return_value=store), AppToken=Mock(), GitHub=Mock(),
+                                 build_readers=Mock(return_value={}), read_private_file=Mock(return_value=b"t"),
+                                 load_app_private_key=Mock(), make_server=Mock(), collect_in_background=collect,
+                                 process_one=process_one)):
+                mvp_service.run(config)
+
+        self.assertIn("latency", fresh, "fresh event never served")
+        return fresh["latency"], fresh["prior_steps"]
+
+
 if __name__ == "__main__":
     unittest.main()
