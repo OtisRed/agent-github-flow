@@ -89,6 +89,12 @@ przez transport. `elapsed_ms` to łączny czas tych odczytów z zegara
 monotonicznego. Średnią można obliczyć jako `elapsed_ms / reads`.
 Agregaty mają to samo okno raportowania co `FLOW background-steps`.
 Nie zawierają numerów issue, treści zdarzeń ani czasów pojedynczej karty.
+`FLOW checkpoint-reads` rozbija ten sam pomiar dla `verify-checkpoint` według
+ścieżki i wyniku kroku. `timeline-match` potwierdza historię jedną stroną osi
+czasu, `timeline-fallback` wykonuje po próbie osi czasu pełny odczyt, a
+`full-direct` zaczyna od pełnej historii. `incomplete` oznacza przerwany odczyt,
+a `unknown` brak etykiety ścieżki. Wiersze stanowią rozbicie istniejącego
+agregatu i nie należy ich do niego dodawać.
 
 - `verify-checkpoint` oraz `verify-status` rozróżniają drugi odczyt przy już
   zgodnym statusie od kontroli przed planowaną zmianą. `confirm-status`
