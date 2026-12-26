@@ -82,6 +82,61 @@ def _only_admission_wait_failed(steps):
     return len(failures) == 1 and failures[0].get("name") == "Wait for flow admission"
 
 
+def _latest_other_check(relevant, sha):
+    """Return the latest completed check for another required job, if it may allow a retry."""
+    if not _checks_match_head(relevant, sha):
+        return None
+    latest = max(relevant, key=lambda check: check["id"])
+    if latest.get("status") != "completed" or latest.get("conclusion") not in ("success", "skipped", "failure"):
+        return None
+    return latest
+
+
+def _other_linked_run(candidates, linked_run_id, latest, gate):
+    """Select the single completed run behind a check; skipped-after-gate is the only mismatch allowed."""
+    _gate_job, gate_run_id, gate_attempt, _gate_job_id = gate
+    matches = [run for run in candidates if run.get("id") == linked_run_id]
+    if len(matches) != 1 or matches[0].get("status") != "completed":
+        return None, False
+    run = matches[0]
+    skipped_after_gate = (latest.get("conclusion") == "skipped" and run.get("conclusion") == "failure"
+                          and run.get("id") == gate_run_id and run.get("run_attempt") == gate_attempt)
+    if run.get("conclusion") != latest.get("conclusion") and not skipped_after_gate:
+        return None, False
+    return run, skipped_after_gate
+
+
+def _completed_step(step):
+    return (isinstance(step, dict) and step.get("status") == "completed"
+            and step.get("conclusion") in ("success", "skipped", "failure"))
+
+
+def _other_jobs_allow_gate_retry(jobs, name, latest, skipped_after_gate, gate):
+    """Judge the complete job list of another workflow without performing any reads."""
+    gate_job, _gate_run_id, _gate_attempt, gate_job_id = gate
+    if jobs is None:
+        return False
+    selected = [job for job in jobs if isinstance(job, dict) and job.get("name") == name]
+    if (len(selected) != 1 or selected[0].get("id") != latest["id"]
+            or selected[0].get("status") != "completed"
+            or selected[0].get("conclusion") != latest.get("conclusion")):
+        return False
+    steps = selected[0].get("steps")
+    if latest["conclusion"] == "failure":
+        return isinstance(steps, list) and _only_admission_wait_failed(steps)
+    if latest["conclusion"] == "success" and (not isinstance(steps, list) or not steps):
+        return False
+    if not skipped_after_gate:
+        return True
+    if not all(_completed_step(job) for job in jobs):
+        return False
+    failures = [job for job in jobs if job.get("conclusion") == "failure"]
+    return (len(failures) == 1 and failures[0].get("name") == gate_job and failures[0].get("id") == gate_job_id
+            and isinstance(failures[0].get("steps"), list)
+            and all(_completed_step(step) for step in failures[0]["steps"])
+            and _only_admission_wait_failed(failures[0]["steps"]))
+
+
 def _linked_run_id(check, url_pattern):
     url = check.get("details_url")
     if not isinstance(url, str):
@@ -544,62 +599,27 @@ class AdmissionReader:
 
     def _other_checks_allow_gate_retry(self, number, pr, sha, token, gate_job, gate_run_id,
                                        gate_attempt, gate_job_id, checks):
-        """Allow only green, skipped, or admission-only failures in other workflows."""
+        """Allow only green, skipped, or admission-only failures in other workflows.
+
+        This method only gathers evidence; each decision is made by a pure helper,
+        and every read happens only after the evidence before it was accepted.
+        """
         app_by_name = {name: app for name, app in self.required_tests}
+        gate = (gate_job, gate_run_id, gate_attempt, gate_job_id)
         for workflow, event, name in self.retry_targets:
             if name == gate_job:
                 continue
-            relevant = _checks_for_job(checks, name, app_by_name[name])
-            if not _checks_match_head(relevant, sha):
-                return False
-            latest = max(relevant, key=lambda check: check["id"])
-            if latest.get("status") != "completed":
-                return False
-            if latest.get("conclusion") not in ("success", "skipped", "failure"):
-                return False
-            linked_run_id = _linked_run_id(latest, self._job_url)
+            latest = _latest_other_check(_checks_for_job(checks, name, app_by_name[name]), sha)
+            linked_run_id = None if latest is None else _linked_run_id(latest, self._job_url)
             if linked_run_id is None:
                 return False
             candidates = self._workflow_candidates(number, pr, sha, token, workflow, event)
-            matches = [run for run in candidates if run.get("id") == linked_run_id]
-            if len(matches) != 1 or matches[0].get("status") != "completed":
-                return False
-            run = matches[0]
-            skipped_after_gate = (latest.get("conclusion") == "skipped" and run.get("conclusion") == "failure"
-                                  and run.get("id") == gate_run_id and run.get("run_attempt") == gate_attempt)
-            if run.get("conclusion") != latest.get("conclusion") and not skipped_after_gate:
+            run, skipped_after_gate = _other_linked_run(candidates, linked_run_id, latest, gate)
+            if run is None:
                 return False
             path = f"/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"
-            jobs = _complete_jobs(self._get(path, token))
-            if jobs is None:
-                return False
-            selected = [job for job in jobs if isinstance(job, dict) and job.get("name") == name]
-            if (len(selected) != 1 or selected[0].get("id") != latest["id"]
-                    or selected[0].get("status") != "completed"
-                    or selected[0].get("conclusion") != latest.get("conclusion")):
-                return False
-            if latest.get("conclusion") in ("success", "skipped"):
-                if latest["conclusion"] == "success" and (not isinstance(selected[0].get("steps"), list)
-                                                          or not selected[0]["steps"]):
-                    return False
-                if skipped_after_gate:
-                    if any(not isinstance(job, dict) or job.get("status") != "completed"
-                           or job.get("conclusion") not in ("success", "skipped", "failure") for job in jobs):
-                        return False
-                    failures = [job for job in jobs if job.get("conclusion") == "failure"]
-                    if (len(failures) != 1 or failures[0].get("name") != gate_job
-                            or failures[0].get("id") != gate_job_id or not isinstance(failures[0].get("steps"), list)):
-                        return False
-                    if any(not isinstance(step, dict) or step.get("status") != "completed"
-                           or step.get("conclusion") not in ("success", "skipped", "failure")
-                           for step in failures[0]["steps"]):
-                        return False
-                    if not _only_admission_wait_failed(failures[0]["steps"]):
-                        return False
-                continue
-            if not isinstance(selected[0].get("steps"), list):
-                return False
-            if not _only_admission_wait_failed(selected[0]["steps"]):
+            if not _other_jobs_allow_gate_retry(_complete_jobs(self._get(path, token)), name, latest,
+                                                skipped_after_gate, gate):
                 return False
         return True
 
