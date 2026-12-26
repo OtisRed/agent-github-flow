@@ -68,6 +68,26 @@ class ReleaseRetentionTest(unittest.TestCase):
         self.assertEqual(self.verify(3)["deleted"], [])
         self.assertTrue(moved.exists())
 
+    def test_active_release_change_after_planning_refuses_before_first_deletion(self):
+        for index in range(4):
+            self.verify(index, managed=True)
+        (self.root / ".release-retention-enable").touch()
+        planned = []
+
+        def switch_current(plan):
+            planned.extend(plan)
+            self.current.unlink()
+            self.current.symlink_to(self.release(self.commits[2]), target_is_directory=True)
+            return set()
+
+        with patch.object(retention, "referenced", side_effect=switch_current), \
+                patch.object(retention.shutil, "rmtree", wraps=retention.shutil.rmtree) as remove:
+            with self.assertRaisesRegex(ValueError, "Active release changed during retention"):
+                retention.run(self.root, "main-", self.commits[3])
+        self.assertEqual(planned, self.commits[:1])
+        remove.assert_not_called()
+        self.assertTrue(all(self.release(commit).is_dir() for commit in self.commits[:4]))
+
     def test_bootstrap_inspection_writes_nothing(self):
         result = self.verify(2, seed=[self.commits[1], self.commits[0]], inspect=True)
         self.assertEqual(result["rollback"], [self.commits[1], self.commits[0]])
