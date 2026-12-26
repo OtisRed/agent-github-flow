@@ -23,6 +23,11 @@ def archive_candidates(github, now):
 
 def done_inventory(github):
     """Return current done cards with closure timestamps, without applying retention."""
+    return [(candidate, closed) for candidate, closed, _ in done_items(github)]
+
+
+def done_items(github):
+    """Like done_inventory, but also keep the raw REST Project item for revision checks."""
     done = github._batch_done_items()
     items = github._project_items()
     result, seen = [], set()
@@ -45,7 +50,7 @@ def done_inventory(github):
         seen.add(number)
         if node not in done or content.get("state") != "closed":
             continue
-        result.append(((number, item_id, node), content.get("closed_at")))
+        result.append(((number, item_id, node), content.get("closed_at"), item))
     return result
 
 
