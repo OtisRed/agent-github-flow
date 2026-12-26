@@ -67,6 +67,15 @@ Sprawdzaj `journalctl -u agf-cleanup-report.service`. Wycofanie przez
 `systemctl disable --now agf-cleanup-report.timer` i odczekanie na koniec
 bieżącej próby. Zachowaj cleanup-report.sqlite obok bazy kontrolera.
 
+Nocny raport zapisuje w tej bazie wyniki ukończonych kart. Przy następnym
+przebiegu wykorzystuje dane z tego samego cyklu, o ile identyfikatory i czasy
+aktualizacji się zgadzają i wynik ma mniej niż sześć dni. Przed zapisem alertu
+powtarza odczyt tablicy. Gdy budżet 200 odczytów się wyczerpie, tablica się
+zmieni albo zabraknie metadanych, zachowuje dotychczasową listę do kolejnej
+próby. Nie odtwarza poprzedniej listy po utracie odpowiedzi. Kolejna próba
+wylicza bieżący wynik, a istniejący komentarz o tej treści potwierdza zapis.
+Karta, której sprawdzenie samo przekracza budżet, wymaga osobnego rozpoznania.
+
 Od 7 dni App publikuje jedno zbiorcze zgłoszenie i dopisuje tylko zmiany
 listy oraz ustąpienie zaległości. Zamknięcie pozostaje decyzją właściciela.
 Po ponownym otwarciu zadania jego dawny cykl nie obciąża raportu.
