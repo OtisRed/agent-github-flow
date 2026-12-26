@@ -195,7 +195,9 @@ class GitHubTests(unittest.TestCase):
             self.assertTrue(any(endpoint in call[0] for call in self.transport.calls))
         self.github.transport = self.transport  # App now sees an open issue.
         self.github.scan_locators = {7: ("issue1", 41, "item1", self.transport.item["project_url"])}
-        self.assertEqual(self.github.read_background(20, 7)["state"], "OPEN")
+        with patch("mvp_github.background_reread") as metric:
+            self.assertEqual(self.github.read_background(20, 7)["state"], "OPEN")
+        metric.assert_called_once_with("stale-scan-hint")
 
     def test_scan_locator_reads_live_card_without_relisting_three_pages(self):
         def transport(path, token, *, body=None):

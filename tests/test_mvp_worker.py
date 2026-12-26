@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agf.controller.store import Store, comment_digest
 from agf.issues.worker import process_one
 from mvp_errors import GitHubRequestError
+from request_counts import background_reread, worker_step
 from unittest.mock import patch
 
 FLOW = "[FLOW]\nRola: Designer\nStan docelowy: agent-ready\nWykonano: Projekt\nNastępny krok: Kod"
@@ -76,6 +77,25 @@ class WorkerTests(unittest.TestCase):
                     enrolled_at=BOUNDARY, trusted_authors=AUTHORS)
         self.assertEqual(self.github.writes, ["needs-design"])
 
+    def test_background_read_reasons_follow_checkpoint_and_status_paths(self):
+        for status, expected, reads, writes in (
+            ("agent-ready", ["verify-checkpoint"], 2, []),
+            ("needs-design", ["verify-status", "confirm-status"], 3, ["agent-ready"]),
+        ):
+            with self.subTest(status=status):
+                self.store.enqueue(20, 7)
+                self.github.snapshot.update(status=status, comments=[self.handoff()])
+                with patch.object(self.github, "read", wraps=self.github.read) as read, \
+                        patch("agf.issues.worker.background_reread", wraps=background_reread) as metric:
+                    with worker_step("background", 20) as step:
+                        result = self.run_worker()
+                        step.finish(result)
+                    self.assertEqual(result["kind"], "completed")
+                    self.assertEqual(read.call_count, reads)
+                    self.assertEqual([call.args[0] for call in metric.call_args_list], expected)
+                    self.assertEqual(self.github.writes, writes)
+                    self.assertEqual(self.store.get(20, 7)["comment_id"], 77)
+
     def test_read_failure_reports_stage_and_preserves_retry(self):
         self.store.enqueue(20, 7)
         def fail(*_args):
@@ -107,7 +127,10 @@ class WorkerTests(unittest.TestCase):
                                      "item_id": "same-card", "project_id": "project",
                                      "latest_reopen": {"id": 90, "created_at": "2026-11-02T00:00:00Z"}})
         self.store.enqueue(20, 7)
-        self.assertEqual(self.run_worker()["kind"], "rescan")
+        with patch("agf.issues.worker.background_reread", wraps=background_reread) as metric:
+            self.assertEqual(self.run_worker()["kind"], "rescan")
+        self.assertEqual([call.args[0] for call in metric.call_args_list],
+                         ["verify-unarchive", "confirm-unarchive"])
         self.assertFalse(self.github.snapshot["archived_card"])
         self.assertEqual(self.run_worker()["kind"], "completed")
         self.assertEqual(self.github.writes, ["needs-design"])

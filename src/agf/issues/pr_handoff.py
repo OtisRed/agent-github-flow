@@ -2,6 +2,7 @@
 
 from agf.issues.decision import _date, has_flow_marker
 from agf.issues.pr_handoff_decision import select_pr_handoff
+from request_counts import background_reread
 
 
 def process_pr_handoff(store, gateway, row, snapshot, decision, *, enrolled_at, app_author_id, trusted_authors):
@@ -42,9 +43,11 @@ def process_pr_handoff(store, gateway, row, snapshot, decision, *, enrolled_at, 
                for comment in comments):
             store.block(repo, number, generation, "legacy-comment-edited")
             return "legacy-comment-edited"
-    fresh = gateway.read(repo, number)
+    with background_reread("verify-handoff-issue"):
+        fresh = gateway.read(repo, number)
     current = store.get(repo, number)
-    fresh_candidates = gateway.read_pr_candidates(number)
+    with background_reread("verify-handoff-prs"):
+        fresh_candidates = gateway.read_pr_candidates(number)
     if (fresh != snapshot or fresh_candidates != candidates or current is None
             or current["generation"] != generation):
         store.yield_turn(repo, number)
