@@ -6,8 +6,9 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -218,6 +219,89 @@ class LostResponse(unittest.TestCase):
 
 
 class Cli(unittest.TestCase):
+    def test_publish_cli_preserves_alert_on_budget_stop_and_publishes_after_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cleanup-report.sqlite"
+            rid = 1441717950
+            project = dict(PROJECT, owner="OtisRed", repository="agent-github-flow",
+                           repository_id=rid, archive_require_evidence=True)
+            config = dict(CONFIG, archive_enabled=True, app_key_path="synthetic-key",
+                          state_path=str(path.with_name("controller.sqlite")), projects=[project])
+            seeded = [(rid, "cleanup-backlog", "seed", 42), (rid, "other-kind", "keep", 9)]
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TABLE alerts (repository_id INTEGER, kind TEXT, attempt TEXT NOT NULL, "
+                           "number INTEGER, PRIMARY KEY (repository_id, kind))")
+                db.executemany("INSERT INTO alerts VALUES (?, ?, ?, ?)", seeded)
+
+            board = Board([1, 2, 3])
+            root = "/repos/OtisRed/agent-github-flow"
+            alert_path = root + "/issues/42"
+            alert = dict(number=42, state="open", user=BOT,
+                         body="<!-- agf-runtime-alert:v1:cleanup-backlog -->")
+            old_comment = dict(body=report.MARKER + "\nPrevious report", user=BOT)
+            comments = [old_comment]
+            writes = []
+
+            def transport(url, token, *, body=None):
+                if body is not None:
+                    writes.append((url, body))
+                    self.assertEqual(url, alert_path + "/comments")
+                    comments.append(dict(**body, user=BOT))
+                    return comments[-1], None
+                if url == "/inventory":
+                    return [], None
+                if url == root:
+                    return {"id": rid}, None
+                if url == alert_path:
+                    return alert, None
+                if url.startswith(alert_path + "/comments?"):
+                    return list(comments), None
+                self.assertTrue(url.startswith(root + "/issues/"), url)
+                return board.request(url, token)
+
+            def items(client):
+                client.transport("/inventory", "synthetic-token")
+                return board.items()
+
+            def run(budget, out):
+                publish = partial(report.publish, transport=transport)
+                with patch.object(sys, "argv", ["report", "--publish"]), \
+                        patch("agf.controller.service._load", return_value=config), \
+                        patch.object(report, "READ_BUDGET", budget), \
+                        patch.object(report, "datetime", wraps=datetime) as clock, \
+                        patch.object(report, "AppToken", return_value=lambda: "synthetic-token"), \
+                        patch.object(report, "read_private_file", return_value=b"synthetic"), \
+                        patch.object(report, "done_items", side_effect=items), \
+                        patch.object(report, "request", side_effect=transport), \
+                        patch.object(report, "publish", side_effect=publish), redirect_stdout(out):
+                    clock.now.return_value = NOW
+                    report.main()
+
+            def alerts():
+                with closing(sqlite3.connect(path)) as db:
+                    return db.execute("SELECT * FROM alerts ORDER BY kind").fetchall()
+
+            first_out = io.StringIO()
+            with self.assertRaisesRegex(report.ReadBudgetExceeded, "read-budget"):
+                run(4, first_out)
+            first = json.loads(first_out.getvalue())
+            self.assertEqual((first["complete"], first["reads"], first["inspected"]), (False, 4, 1))
+            self.assertEqual(alerts(), seeded)
+            self.assertEqual(writes, [])
+            self.assertEqual(comments, [old_comment])
+
+            second_out = io.StringIO()
+            run(report.READ_BUDGET, second_out)
+            scan_json, outcome = second_out.getvalue().splitlines()
+            second = json.loads(scan_json)
+            self.assertEqual((second["complete"], second["reused"], outcome), (True, 1, "updated"))
+            expected = {number: ("cleanup-missing", number, True) for number in (1, 2, 3)}
+            self.assertEqual(second["pending"], {str(number): list(item) for number, item in expected.items()})
+            body = report.summary(expected)
+            self.assertEqual(writes, [(alert_path + "/comments", {"body": body})])
+            self.assertEqual(comments, [old_comment, dict(body=body, user=BOT)])
+            self.assertEqual(alerts(), seeded)
+
     def test_read_only_cli_unchanged_and_creates_no_state(self):
         with tempfile.TemporaryDirectory() as directory:
             config = dict(CONFIG, archive_enabled=True, app_key_path="k",
