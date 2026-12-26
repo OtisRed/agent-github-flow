@@ -68,6 +68,26 @@ class ReleaseRetentionTest(unittest.TestCase):
         self.assertEqual(self.verify(3)["deleted"], [])
         self.assertTrue(moved.exists())
 
+    def test_active_release_change_after_planning_refuses_before_first_deletion(self):
+        for index in range(4):
+            self.verify(index, managed=True)
+        (self.root / ".release-retention-enable").touch()
+        planned = []
+
+        def switch_current(plan):
+            planned.extend(plan)
+            self.current.unlink()
+            self.current.symlink_to(self.release(self.commits[2]), target_is_directory=True)
+            return set()
+
+        with patch.object(retention, "referenced", side_effect=switch_current), \
+                patch.object(retention.shutil, "rmtree", wraps=retention.shutil.rmtree) as remove:
+            with self.assertRaisesRegex(ValueError, "Active release changed during retention"):
+                retention.run(self.root, "main-", self.commits[3])
+        self.assertEqual(planned, self.commits[:1])
+        remove.assert_not_called()
+        self.assertTrue(all(self.release(commit).is_dir() for commit in self.commits[:4]))
+
     def test_bootstrap_inspection_writes_nothing(self):
         result = self.verify(2, seed=[self.commits[1], self.commits[0]], inspect=True)
         self.assertEqual(result["rollback"], [self.commits[1], self.commits[0]])
@@ -148,3 +168,27 @@ class ReleaseRetentionTest(unittest.TestCase):
         check = self.verify(0, inspect=True)
         self.assertEqual(check["pin_details"][self.commits[3]], {"reason": "legacy-schema-pin"})
         self.assertEqual(json.loads(state_file.read_text()), previous)
+
+    def test_directory_swapped_after_planning_with_stable_current_is_not_deleted(self):
+        for index in range(4):
+            self.verify(index, managed=True)
+        (self.root / ".release-retention-enable").touch()
+        original = self.root / "original"
+
+        def swap_directory(plan):
+            self.assertEqual(list(plan), self.commits[:1])
+            self.release(self.commits[0]).rename(original)  # keeps the planned inode alive
+            self.release(self.commits[0]).mkdir()
+            (self.release(self.commits[0]) / "marker").write_text("replacement")
+            return set()
+
+        with patch.object(retention, "referenced", side_effect=swap_directory), \
+                patch.object(retention.shutil, "rmtree", wraps=retention.shutil.rmtree) as remove:
+            with self.assertRaisesRegex(ValueError, "Release changed during retention"):
+                self.verify(3)
+        remove.assert_not_called()
+        self.assertEqual((self.release(self.commits[0]) / "marker").read_text(), "replacement")
+        self.assertTrue(original.is_dir())
+        state = json.loads((self.root / ".release-retention.json").read_text())
+        self.assertIn(self.commits[0], state["managed"])
+        self.assertEqual(self.verify(3)["deleted"], [])

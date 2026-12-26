@@ -52,6 +52,25 @@ class ArchiveTests(unittest.TestCase):
                 fetch_archive(self.config, self.req, 'smoke', 'token', object(), output, run=self.run_git)
         self.assertEqual(output.getvalue(), b'')
 
+    def test_archive_size_limit_is_inclusive_and_oversize_leaves_no_output(self):
+        size = len(b'synthetic tar')
+        for limit, accepted in ((size, True), (size - 1, False)):
+            with self.subTest(limit=limit):
+                self.calls.clear()
+                output = io.BytesIO()
+                with patch('agf.deployment.archive.MAX_ARCHIVE', limit), \
+                        patch('agf.deployment.archive.attest', return_value=True) as attest:
+                    if accepted:
+                        fetch_archive(self.config, self.req, 'smoke', 'token', object(), output, run=self.run_git)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'Oversized archive'):
+                            fetch_archive(self.config, self.req, 'smoke', 'token', object(), output, run=self.run_git)
+                self.assertEqual(output.getvalue(), ('a' * 40 + '\n').encode() + b'synthetic tar' if accepted else b'')
+                self.assertEqual(attest.call_count, 2 if accepted else 1)
+                temp = Path(self.calls[0][1]['HOME'])
+                self.assertTrue(temp.name.startswith('agf-deployment-source-'))
+                self.assertFalse(temp.exists())
+
     def fetch_smoke_with_ci(self, output, *, changed_head=False, changed_ci=False):
         sha = self.req['commit']
         requests = Counter()
