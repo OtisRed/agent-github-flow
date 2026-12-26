@@ -30,6 +30,8 @@ Warunki nocnej i ręcznej archiwizacji są w tym samym pakiecie.
 | Odłączony odbiór i odtwarzanie kolejki | [Test odbioru](../tests/test_webhook_ingress.py) i [test rejestru](../tests/test_worker_ledger.py) wywołują odpowiednio [scenariusz odbioru](../tests/ingress-resolver-integration.mjs) i [scenariusz odtwarzania](../tests/recovery-cycle-integration.mjs). CI przekazuje przypiętą rewizję jako `AGF_CONTROLLER_ROOT` i interpreter jako `AGF_NODE`. |
 | Próby uruchomieniowe | [Próba systemd](../scripts/rehearse-agf-deployment.py) i [próba Chef-test](../spikes/chef-test/README.md) są operatorskie. CI wykonuje [test funkcji próby systemd](../tests/test_agf_deployment_rehearsal.py). |
 
+Rejestr `worker_ledger.py` jest elementem odłączonej próby CI, która sprawdza odzyskiwanie po przerwanej operacji w przypiętej wersji cyklu. Produkcyjny kontroler używa rejestru `agf.controller.store`. Zachowujemy próbę dopóki jej zachowanie przy restarcie i odtworzeniu nie jest równoważnie zweryfikowane dla utrzymywanej ścieżki. Zob. [kontrakt roboczy](worker-import-draft.md).
+
 Wykaz komend utrzymują [Repository CI](../.github/workflows/ci.yml) i
 [zaufane CI promocji](../.github/workflows/promotion-trusted.yml).
 Wynik CI potwierdza testy konkretnego commita. Uruchomione wydanie oraz

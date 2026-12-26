@@ -105,6 +105,22 @@ class ScanQueueTests(unittest.TestCase):
             store.complete(2, 4, current["generation"])
             self.assertEqual(store.next_pending()["issue_number"], 2)
 
+    def test_stages_head_then_removes_it_after_successful_write(self):
+        from unittest.mock import Mock
+
+        backlog = ScanBacklog()
+        backlog.extend([(1, 2), (2, 1)])
+
+        def persist(repo, number, *, scan):
+            self.assertTrue(scan)
+            self.assertEqual(backlog.peek(), (repo, number))
+
+        store = Mock()
+        store.enqueue.side_effect = persist
+        stage_one(store, backlog)
+        store.enqueue.assert_called_once_with(1, 2, scan=True)
+        self.assertEqual(backlog.peek(), (2, 1))
+
     def test_failed_enqueue_keeps_candidate_for_retry(self):
         class Failing:
             def enqueue(self, *_args, **kwargs):
