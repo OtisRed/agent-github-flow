@@ -17,7 +17,7 @@ from agf.github.transport import API, request
 from agf.issues.decision import STATUSES, _date, _id
 from mvp_errors import GitHubRequestError, read_failure
 from mvp_rate_limits import is_confirmed_rate_limit, rate_limits
-from request_counts import record_snapshot_read, record_write_attempt
+from request_counts import background_reread, record_snapshot_read, record_write_attempt
 
 PROJECT_QUERY = """query($owner:String!,$number:Int!,$item:ID!){
  user(login:$owner){projectV2(number:$number){id}}
@@ -602,7 +602,8 @@ class GitHub:
         if opening_card and (again.get("closed_at") != issue["closed_at"]
                              or again.get("number") != issue_number or "pull_request" in again
                              or any(issue.get(k) != again.get(k) for k in ("node_id", "state", "created_at", "updated_at"))):
-            return self.read(repository_id, issue_number)
+            with background_reread("stale-scan-hint"):
+                return self.read(repository_id, issue_number)
         if any(issue.get(key) != again.get(key) for key in ("node_id", "state", "created_at", "updated_at")):
             raise ValueError("Issue changed during read")
         numeric_id = card.get("id")
