@@ -83,26 +83,7 @@ def validate_config(config):
     for project in projects:
         if not isinstance(project, dict) or type(project.get("repository_id")) is not int or project["repository_id"] <= 0:
             raise ValueError("Invalid project")
-        mode = promotion_mode(project)
-        if "promotion_notice_since" in project:
-            _date(project["promotion_notice_since"])
-            bot = project.get("admission_sync_bot_id")
-            if type(bot) is not int or bot <= 0:
-                raise ValueError("Promotion notice requires an App bot identity")
-        if "archive_require_evidence" in project and type(project["archive_require_evidence"]) is not bool:
-            raise ValueError("Invalid archive evidence setting")
-        historical_merges(project)
-        if "archive_legacy_prefix_tip" in project:
-            tip = project["archive_legacy_prefix_tip"]
-            if not isinstance(tip, str) or not SHA.fullmatch(tip):
-                raise ValueError("Invalid historical prefix tip")
-        path = project.get('selective_request_path')
-        if 'selective_request_path' in project and (not isinstance(path, str) or not os.path.isabs(path)):
-            raise ValueError("Invalid selective promotion request path")
-        sync = project.get('selective_sync_enabled', False)
-        if type(sync) is not bool or (sync and (not path or type(project.get('admission_sync_bot_id')) is not int
-                                               or project['admission_sync_bot_id'] <= 0)):
-            raise ValueError("Invalid selective forward-sync configuration")
+        mode = _validate_promotion_and_archive(project)
         _validate_deployment(config, project, mode)
         if 'status_enabled' in project and type(project['status_enabled']) is not bool:
             raise ValueError("Invalid status setting")
@@ -131,6 +112,30 @@ def validate_config(config):
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate project")
     return config
+
+
+def _validate_promotion_and_archive(project):
+    mode = promotion_mode(project)
+    if "promotion_notice_since" in project:
+        _date(project["promotion_notice_since"])
+        bot = project.get("admission_sync_bot_id")
+        if type(bot) is not int or bot <= 0:
+            raise ValueError("Promotion notice requires an App bot identity")
+    if "archive_require_evidence" in project and type(project["archive_require_evidence"]) is not bool:
+        raise ValueError("Invalid archive evidence setting")
+    historical_merges(project)
+    if "archive_legacy_prefix_tip" in project:
+        tip = project["archive_legacy_prefix_tip"]
+        if not isinstance(tip, str) or not SHA.fullmatch(tip):
+            raise ValueError("Invalid historical prefix tip")
+    path = project.get('selective_request_path')
+    if 'selective_request_path' in project and (not isinstance(path, str) or not os.path.isabs(path)):
+        raise ValueError("Invalid selective promotion request path")
+    sync = project.get('selective_sync_enabled', False)
+    if type(sync) is not bool or (sync and (not path or type(project.get('admission_sync_bot_id')) is not int
+                                           or project['admission_sync_bot_id'] <= 0)):
+        raise ValueError("Invalid selective forward-sync configuration")
+    return mode
 
 
 def _validate_deployment(config, project, mode):
