@@ -249,11 +249,12 @@ class DeploymentState:
         if type(repository_id) is not int or repository_id <= 0 or target not in ('smoke', 'main'):
             raise ValueError('Invalid deployment lookup')
         with closing(self._connect()) as db:
-            rows = db.execute("SELECT request FROM deployment WHERE repository_id=? AND status='succeeded' ORDER BY sequence DESC", (repository_id,)).fetchall()
-        for row in rows:
-            request = json.loads(row[0])
-            if request['target'] == target:
-                return request
+            rows = db.execute("SELECT request FROM deployment WHERE repository_id=? AND status='succeeded' "
+                              "ORDER BY sequence DESC", (repository_id,))
+            for (encoded,) in rows:
+                request = json.loads(encoded)
+                if request['target'] == target:
+                    return request
         return None
 
     def has_uncertain(self, repository_id):
