@@ -87,5 +87,37 @@ class WorkerStepMetrics(unittest.TestCase):
             "FLOW worker-steps: work=event repo=5 outcome=rescan steps=1 attempts=1 deferred=0"]))
 
 
+    def test_completed_background_cost_splits_reads_and_attempted_writes(self):
+        with rc.worker_step("background", 7) as step:
+            rc.record_snapshot_read()
+            call()
+            with rc.request_scope("scan", 7):
+                rc.record_snapshot_read()
+                rc.record_write_attempt()
+                call()
+            step.finish({"kind": "completed"})
+        with rc.worker_step("background", 7) as step:
+            rc.record_snapshot_read()
+            call()
+            rc.record_write_attempt()
+            swallow("rate-deferred")
+            rc.record_snapshot_read()
+            call()
+            step.finish({"kind": "completed"})
+        with rc.worker_step("event", 7) as step:
+            rc.record_snapshot_read()
+            rc.record_write_attempt()
+            call()
+            step.finish({"kind": "completed"})
+        lines = flush()
+        self.assertIn("FLOW worker-steps: work=background repo=7 outcome=completed "
+                      "steps=2 attempts=3 deferred=1", lines)
+        self.assertEqual([line for line in lines if line.startswith("FLOW background-steps:")], [
+            "FLOW background-steps: repo=7 outcome=completed write=none steps=1 attempts=1 deferred=0 snapshots=1",
+            "FLOW background-steps: repo=7 outcome=completed write=attempted steps=1 attempts=2 deferred=1 snapshots=2",
+        ])
+        self.assertEqual(flush(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
