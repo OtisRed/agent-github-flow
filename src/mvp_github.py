@@ -17,6 +17,7 @@ from agf.github.transport import API, request
 from agf.issues.decision import STATUSES, _date, _id
 from mvp_errors import GitHubRequestError, read_failure
 from mvp_rate_limits import is_confirmed_rate_limit, rate_limits
+from request_counts import record_snapshot_read, record_write_attempt
 
 PROJECT_QUERY = """query($owner:String!,$number:Int!,$item:ID!){
  user(login:$owner){projectV2(number:$number){id}}
@@ -123,8 +124,10 @@ class GitHub:
         from agf.issues.decision import parse_flow
         if parse_flow(text) not in ("review", "smoke"):
             raise ValueError("Invalid PR handoff")
+        token = self.pr_flow_token()
+        record_write_attempt()
         result, _ = self.transport(f"/repos/{self.owner}/{self.repository}/issues/{issue_number}/comments",
-                                   self.pr_flow_token(), body={"body": text})
+                                   token, body={"body": text})
         if not isinstance(result, dict) or type(result.get("id")) is not int or result["id"] <= 0:
             raise ValueError("Unconfirmed handoff")
 
@@ -543,6 +546,7 @@ class GitHub:
         self._last = None
         if repository_id != self.repository_id or type(issue_number) is not int or issue_number <= 0:
             raise ValueError("Unknown issue")
+        record_snapshot_read()
         if self.transport is request:
             # Every complete snapshot requires the personal Project. Check its
             # cooldown before spending installation requests on the same issue.
@@ -612,6 +616,7 @@ class GitHub:
         if (not isinstance(last, dict) or last.get("repo") != repository_id or last.get("number") != issue_number
                 or last.get("archived") is not True or last.get("state") != "open"):
             raise ValueError("Unverified archived Project item")
+        record_write_attempt()
         data = self._graphql(UNARCHIVE_MUTATION, {"project": last["project"], "item": last["item"]})
         if ((data.get("unarchiveProjectV2Item") or {}).get("item") or {}).get("id") != last["item"]:
             raise ValueError("Invalid unarchive response")
@@ -621,6 +626,7 @@ class GitHub:
         if (not last or last.get("missing") or last.get("archived") or last["repo"] != repository_id or last["number"] != issue_number
                 or status not in STATUSES):
             raise ValueError("Unverified write target")
+        record_write_attempt()
         result = self._graphql(STATUS_MUTATION, {"project": last["project"], "item": last["item"],
             "field": last["field"], "value": {"singleSelectOptionId": last["options"][status]}})
         if ((result.get("updateProjectV2ItemFieldValue") or {}).get("projectV2Item") or {}).get("id") != last["item"]:
