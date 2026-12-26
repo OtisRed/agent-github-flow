@@ -1,7 +1,6 @@
 """Fetch an exact verified branch using a short-lived read-only App token."""
 import base64
 import json
-import os
 import re
 import shutil
 import subprocess
