@@ -18,7 +18,7 @@ class FakeClient:
     def app_token(self):
         return "synthetic"
 
-    def _rest_pages(self, path, token):
+    def read_rest_pages(self, path, token):
         self.requests.append(path)
         return self.events
 
