@@ -1,17 +1,21 @@
 import importlib.util
 import json
+import os
 import socket
 import sqlite3
 import sys
 import tempfile
 import unittest
 from contextlib import closing
+from functools import partial
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_credentials import AppToken
 from mvp_errors import GitHubRequestError
+import runtime_alerts
 from runtime_alerts import handle, parse_config, report_alert
 
 
@@ -174,3 +178,57 @@ class RuntimeAlertTests(unittest.TestCase):
         remote_permissions["contents"] = "read"
         with self.assertRaisesRegex(ValueError, "Unexpected App token permissions"):
             provider()()
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "flock and SO_PEERCRED path requires Linux")
+class RuntimeAlertLockTests(unittest.TestCase):
+    """Drive main() twice for one service uid while the first client holds alerts.lock."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = Path(folder.name)
+        config = json.loads(json.dumps(CONFIG))
+        config["services"][0]["uid"] = os.getuid()
+        self.files = {"routes.json": json.dumps(config),
+                      "app.json": json.dumps({"app_id": 9, "installation_id": 10, "app_key_path": "key.pem"}),
+                      "key.pem": "synthetic-key"}
+        self.github = FixtureGitHub()
+        self.replies = []
+
+    def run_client(self):
+        client, server = socket.socketpair()
+        with client, server:
+            client.sendall(b'{"kind":"queue-delay"}\n')
+            argv = ["runtime_alerts", "--routes", "routes.json", "--app-config", "app.json",
+                    "--state", str(self.state)]
+            with mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(sys, "stdin", mock.Mock(fileno=server.fileno)):
+                runtime_alerts.main()
+            client.settimeout(3)
+            return json.loads(client.recv(512))
+
+    def test_second_client_gets_busy_and_only_one_issue_is_written(self):
+        fixture = self.github
+
+        def transport(path, token, *, body=None):
+            if body is not None:
+                # First client is inside the locked section; a concurrent client must be refused.
+                self.replies.append(self.run_client())
+            return fixture(path, token, body=body)
+
+        token = mock.Mock(return_value=mock.Mock(return_value="synthetic-token"))
+        with mock.patch.object(runtime_alerts, "read_private_file", self.files.__getitem__), \
+                mock.patch.object(runtime_alerts, "AppToken", token), \
+                mock.patch.object(runtime_alerts, "report_alert", partial(report_alert, transport=transport)):
+            first = self.run_client()
+
+        self.assertEqual(self.replies, [{"status": "busy"}])
+        self.assertEqual(first, {"status": "created", "issue": 1})
+        self.assertEqual(fixture.writes, 1)
+        self.assertEqual(len(fixture.issues), 1)
+        import fcntl
+        with (self.state / "alerts.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises BlockingIOError if still held
+        with closing(sqlite3.connect(self.state / "alerts.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT number FROM alerts").fetchall(), [(1,)])
