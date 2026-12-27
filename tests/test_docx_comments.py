@@ -48,7 +48,7 @@ def make_docx(path):
 
 def run(*args):
     return subprocess.run(
-        [sys.executable, '-B', str(SCRIPT), *map(str, args)],
+        [sys.executable, '-B', '-X', 'utf8', str(SCRIPT), *map(str, args)],
         capture_output=True, encoding='utf-8', timeout=30,
     )
 
@@ -78,6 +78,38 @@ class DocxCommentsTest(unittest.TestCase):
         self.assertEqual(listed[1]['paragraphs'], ['Do this'])
         self.assertTrue(listed[0]['resolved'])
         self.assertFalse(listed[1]['resolved'])
+
+
+    def test_apply_adds_comment_preserving_body_and_unrelated_parts(self):
+        out = self.dir / 'out.docx'
+        plan = self.plan({'author': 'Example Editor', 'initials': 'EE', 'delete_guest_ids': ['1'],
+                          'comments': [{'anchor_contains': 'Alpha target', 'paragraphs': ['PYTANIE: Why?', 'WĄTKI: Gamma old note'],
+                                        'remove_paragraphs': ['Gamma old note']}]})
+        before = self.src.read_bytes()
+        result = run('apply', self.src, plan, '--out', out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.src.read_bytes(), before)
+        with ZipFile(out) as archive:
+            self.assertIsNone(archive.testzip())
+            for name, data in EXTRA.items():
+                self.assertEqual(archive.read(name), data)
+            self.assertEqual(archive.read('[Content_Types].xml').decode(), TYPES)
+        reread = run('list', out)
+        self.assertEqual(reread.returncode, 0, reread.stderr)
+        listed = json.loads(reread.stdout)
+        self.assertEqual(len(listed), 2)
+        self.assertEqual(listed[0]['paragraphs'], ['Keep me'])
+        self.assertTrue(listed[0]['resolved'])
+        self.assertEqual(listed[1]['author'], 'Example Editor')
+        self.assertEqual(listed[1]['paragraphs'], ['PYTANIE: Why?', '', 'WĄTKI: Gamma old note'])
+        self.assertEqual(listed[1]['anchor'], 'Alpha target paragraph')
+        with ZipFile(out) as archive:
+            text = archive.read('word/document.xml').decode()
+        for kept in ('Alpha target paragraph', 'Beta guest paragraph', 'Delta bookmarked'):
+            self.assertIn(kept, text)
+        self.assertNotIn('Gamma old note', text)
+        with ZipFile(out) as archive:
+            self.assertNotIn('Do this', archive.read('word/comments.xml').decode())
 
 
 if __name__ == "__main__":
