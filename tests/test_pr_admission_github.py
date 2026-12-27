@@ -411,6 +411,15 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(self.reader.rerun_blocked_ci(4), "already-requested")
         self.assertEqual(writes, [{}])
 
+    def test_shadowed_ci_rejects_matched_run_without_attempt_before_reservation(self):
+        writes = self.prepare_shadowed_ci()
+        query = f"/actions/workflows/ci.yml/runs?event=pull_request&head_sha={self.sha}&per_page=100"
+        del self.rows[query]["workflow_runs"][0]["run_attempt"]
+        with self.assertRaisesRegex(ValueError, "^Invalid workflow identity$"):
+            self.reader.rerun_blocked_ci(4)
+        self.assertEqual(writes, [])
+        self.assertEqual(self.reader.ci_retry_journal.keys, set())
+
     def test_shadowed_ci_handles_two_required_jobs_in_the_same_workflows(self):
         writes = self.prepare_shadowed_ci()
         self.reader.required_tests += (("canary", 15368),)
