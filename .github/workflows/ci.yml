@@ -49,7 +49,7 @@ jobs:
           ref: 395c3b296172fce536f7ce1c2faae3e177140fbd
           path: .controller-fixture
           persist-credentials: false
-      - name: Verify Node and GitHub Flow skill tests with coverage
+      - name: Verify Node tests
         shell: bash
         run: |
           set -euo pipefail
