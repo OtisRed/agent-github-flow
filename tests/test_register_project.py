@@ -442,6 +442,28 @@ class RegisterProjectTests(unittest.TestCase):
             os.close(fd)
         self.assertEqual(self.operations, [])
 
+    def test_existing_group_writable_lock_is_rejected_before_service_operations(self):
+        lock = self.root / '.onboarding.lock'
+        lock.touch()
+        lock.chmod(0o660)
+        self.assertEqual(lock.stat().st_mode & 0o777, 0o660)
+        original_config = self.config_file.read_bytes()
+        original_state = self.state.read_bytes()
+        with self.assertRaisesRegex(ValueError, '^unsafe-registration-lock$'):
+            self.run_registration()
+        self.assertEqual(self.operations, [])
+        self.assertTrue(self.active)
+        self.assertEqual(self.config_file.read_bytes(), original_config)
+        self.assertEqual(self.state.read_bytes(), original_state)
+        self.assertEqual(list(self.root.glob('onboarding-config-backup-*')), [])
+        self.assertEqual(list(self.root.glob('onboarding-state-*.sqlite')), [])
+        lock.chmod(0o600)
+        self.assertEqual(self.run_registration(), 'registered')
+        self.assertEqual(self.operations, ['stop', 'start'])
+        self.assertTrue(self.active)
+        after = json.loads(self.config_file.read_text(encoding='utf-8'))
+        self.assertEqual([p['repository_id'] for p in after['projects']], [10, 20])
+
     def test_invalid_request_cannot_enable_conflicting_owners(self):
         self.request.update(dependabot_enabled=True, admission_enabled=False)
         with self.assertRaises(ValueError): self.run_registration()
