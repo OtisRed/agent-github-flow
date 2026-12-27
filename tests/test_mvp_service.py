@@ -67,6 +67,63 @@ class ServiceTests(unittest.TestCase):
                 db.execute(f"PRAGMA user_version={version}")
             self.assertEqual(Store(state).next_pending()["issue_number"], 7)
 
+    def test_promotion_worker_exit_stops_service_and_releases_lock(self):
+        from unittest.mock import MagicMock, patch
+        from agf.controller.service import _lock, initialize, run
+        from agf.controller.store import Store
+
+        class FakeThread:
+            created = []
+
+            def __init__(self, target=None, args=(), kwargs=None, daemon=None):
+                self.target, self.args, self.alive = target, args, True
+                self.joined = []
+                FakeThread.created.append(self)
+
+            def start(self):
+                # The promotion worker exits immediately; the HTTP listener stays alive.
+                if self.target is not server.serve_forever:
+                    self.alive = False
+
+            def is_alive(self):
+                return self.alive
+
+            def join(self, timeout=None):
+                self.joined.append(timeout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.sqlite"
+            config = {"app_id": 9, "installation_id": 10, "port": 0, "state_path": str(state),
+                      "webhook_secret_path": "s", "project_token_path": "p", "app_key_path": "k",
+                      "projects": [{"repository_id": 20, "owner": "Owner", "repository": "Project",
+                                    "project_owner": "Owner", "project_number": 3,
+                                    "enrolled_at": "2026-11-01T00:00:00Z", "trusted_author_ids": [10],
+                                    "promotion_enabled": True}]}
+            initialize(config)
+            Store(state).enqueue(20, 7)
+            server = MagicMock()
+            with patch("agf.controller.service.read_private_file", return_value=b"synthetic"), \
+                    patch("agf.controller.service.load_app_private_key", return_value=object()), \
+                    patch("agf.controller.service.AppToken"), patch("agf.controller.service.GitHub"), \
+                    patch("agf.controller.service.make_server", return_value=server), \
+                    patch("agf.controller.service.signal.signal"), \
+                    patch("agf.controller.service.run_promotions") as promotions, \
+                    patch("agf.controller.service.threading.Thread", FakeThread):
+                with self.assertRaisesRegex(RuntimeError, r"^Promotion worker stopped$"):
+                    run(config)
+            listener, worker = FakeThread.created
+            self.assertIs(listener.target, server.serve_forever)
+            self.assertIs(worker.target, promotions)
+            stop = worker.args[0]
+            self.assertTrue(stop.is_set())
+            self.assertEqual(worker.joined, [10])
+            server.shutdown.assert_called_once_with()
+            self.assertEqual(listener.joined, [10])
+            server.server_close.assert_called_once_with()
+            fd = _lock(str(state) + ".lock")
+            os.close(fd)
+            self.assertEqual(Store(state).next_pending()["issue_number"], 7)
+
     def test_private_service_single_owner_restart_and_signed_ping(self):
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
