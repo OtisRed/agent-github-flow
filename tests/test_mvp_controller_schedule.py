@@ -168,7 +168,21 @@ class NightlyControllerTests(unittest.TestCase):
                     self.assertIn("nightly complete", out.getvalue())
                     self.assertNotIn("FLOW attention: archive", err.getvalue())
 
-    def run_night(self, interruption=None, *, report_due=False, two_candidates=False):
+    def test_failed_initial_enqueue_resumes_same_candidate_before_archive(self):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            actions = self.run_night(fail_first_enqueue=True)
+        attempts = [(tick, action) for tick, action in actions if action.startswith("queue 17")]
+        self.assertEqual([action for _, action in attempts], ["queue 17 failed", "queue 17"])
+        self.assertLess(attempts[0][0], attempts[1][0])
+        self.assertEqual(err.getvalue().count("FLOW attention: reconciliation-failed"), 1)
+        queued = [action for _, action in actions if action.startswith("queue ") and not action.endswith("failed")]
+        self.assertEqual(sorted(queued), ["queue 17", "queue 18", "queue 21"])
+        archive_ticks = [tick for tick, action in actions if action in ("plan archive", "archive")]
+        self.assertTrue(archive_ticks)
+        self.assertGreater(min(archive_ticks), attempts[1][0])
+        self.assertEqual([a for _, a in actions].count("requeue 19"), 1)
+
+    def run_night(self, interruption=None, *, report_due=False, two_candidates=False, fail_first_enqueue=False):
         from agf.archive import nightly as archive_nightly, policy as archive_policy
         from mvp_errors import GitHubRequestError
         import agf.controller.service as mvp_service
@@ -191,7 +205,7 @@ class NightlyControllerTests(unittest.TestCase):
             if tick == 1:  # Startup results arrive just after the night changes.
                 startup_results.put((20, [17, 21], 0))
                 startup_results.put(None)
-            return tick == (9 if interruption else 7 if two_candidates else 6)
+            return tick == (9 if interruption or fail_first_enqueue else 7 if two_candidates else 6)
 
         def now(_zone):
             return datetime(2026, 12, 16, 1, 59, 59) if tick < 1 else datetime(2026, 12, 16, 2, 0, tick)
@@ -242,7 +256,16 @@ class NightlyControllerTests(unittest.TestCase):
 
         stop.is_set.side_effect = next_tick
         store.backup.side_effect = backup
-        store.enqueue.side_effect = lambda _repo, number, **kwargs: actions.append((tick, f"queue {number}"))
+        enqueue_failures = [17] if fail_first_enqueue else []
+
+        def enqueue(_repo, number, **kwargs):
+            if number in enqueue_failures:  # Fail before anything is persisted.
+                enqueue_failures.remove(number)
+                actions.append((tick, f"queue {number} failed"))
+                raise OSError("synthetic enqueue error")
+            actions.append((tick, f"queue {number}"))
+
+        store.enqueue.side_effect = enqueue
         store.enqueue_now.side_effect = lambda _repo, number: actions.append((tick, f"requeue {number}"))
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / "state.sqlite"
