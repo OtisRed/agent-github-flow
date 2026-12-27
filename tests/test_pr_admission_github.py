@@ -33,6 +33,29 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue(snapshot["pr"]["same_repository"])
         self.assertEqual(self.calls.count("/repos/owner/repo/pulls/4"), 2)
 
+    def test_second_comment_page_without_author_rejects_snapshot(self):
+        first = "/issues/4/comments?per_page=100&page=1"
+        second = "/issues/4/comments?per_page=100&page=2"
+        self.rows[first][0]["body"] = (
+            f"[REVIEW]\nRola: agent-prowadzacy\nCommit: {self.sha}\n"
+            "Wynik: pozytywny\nZakres: fixture\nDA: fixture"
+        )
+        self.rows[second] = [{"id": 2, "user": {"id": 8}, "body": "Drugi komentarz"}]
+        next_link = f'<https://api.github.com{self.reader.root}{second}>; rel="next"'
+
+        def paged(path, token, *, body=None):
+            rows, _ = self.transport(path, token, body=body)
+            return rows, next_link if path == self.reader.root + first else None
+
+        self.reader.transport = paged
+        self.assertEqual([row["author_id"] for row in self.reader.read_snapshot(4)["comments"]], [7, 8])
+
+        del self.rows[second][0]["user"]
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, "^Invalid comment author$"):
+            self.reader.read_snapshot(4)
+        self.assertEqual(self.calls[-2:], [self.reader.root + first, self.reader.root + second])
+
     def test_lists_only_ready_prs_and_rejects_bad_pagination(self):
         path = "/pulls?state=open&base=smoke&per_page=100&page=1"
         self.rows[path] = [{"number": 4, "draft": False}, {"number": 5, "draft": True}]
