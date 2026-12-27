@@ -617,6 +617,46 @@ class Workspace(unittest.TestCase):
             r.expire_ready(task, task.read()["prepared_at"] + 86401)
         self.assertEqual(file.read_text(), "keep")
 
+    def test_automatic_register_pr_requires_held_claim(self):
+        from unittest.mock import patch
+
+        r = self.label_fixture()
+        r.ready_snapshot = lambda: {r.AGF_ID: {41: 141}}
+        r.poll_ready()
+        task = r.Task("41-ready-141")
+
+        def register(pr):
+            with patch.object(sys, "argv", ["task.py", "register", "--pr", str(pr), task.key]):
+                r.main()
+
+        before = task.record.read_bytes()
+        self.assertEqual(task.read()["reservation"], dict(state="ready"))
+        with self.assertRaisesRegex(ValueError, "^claim workspace first$"):
+            register(77)
+        self.assertEqual(task.record.read_bytes(), before)
+        r.claim(task, "alice")
+        register(77)
+        data = task.read()
+        self.assertEqual(data["pr"], 77)
+        self.assertEqual(data["grant"], 141)
+        self.assertEqual(data["reservation"], dict(owner="alice", state="held"))
+        held = task.record.read_bytes()
+        with self.assertRaisesRegex(ValueError, "^invalid or conflicting pr$"):
+            register(78)
+        self.assertEqual(task.record.read_bytes(), held)
+
+        r.release(task, "alice")
+        released = task.record.read_bytes()
+        with self.assertRaisesRegex(ValueError, "^claim workspace first$"):
+            register(77)
+        with self.assertRaisesRegex(ValueError, "^claim workspace first$"):
+            register(78)
+        self.assertEqual(task.record.read_bytes(), released)
+        data = task.read()
+        self.assertEqual((data["pr"], data["state"], data["reservation"]),
+                         (77, "active", dict(owner="alice", state="released")))
+        self.assertEqual(self.reads, [])
+
     def test_fleet_budget_and_bad_config(self):
         from unittest.mock import patch
         r = self.label_fixture()
