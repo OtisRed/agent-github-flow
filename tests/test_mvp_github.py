@@ -456,6 +456,48 @@ class GitHubTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.github.unarchive(20, 7)
 
+    def test_archived_lookup_rejects_repeated_cursor_or_changed_project_on_page_two(self):
+        archived = {**copy.deepcopy(self.transport.item), "archived_at": "2026-11-01T00:00:00Z"}
+        node = {"id": archived["node_id"], "fullDatabaseId": "1", "isArchived": True}
+
+        def page(project_id, nodes, has_next, cursor):
+            return {"data": {"user": {"projectV2": {"id": project_id, "items": {
+                "nodes": nodes, "pageInfo": {"hasNextPage": has_next, "endCursor": cursor}}}}}}, None
+
+        cases = {
+            "repeated cursor": (page("project1", [], True, "c1"), ValueError, "Invalid archived Project cursor"),
+            "changed project": (page("project2", [node], False, None), ValueError, "Unknown Project"),
+            "positive control": (page("project1", [node], False, None), None, None),
+        }
+        for case, (second, error, message) in cases.items():
+            with self.subTest(case=case):
+                backend = FakeTransport()
+                backend.items = []
+                backend.archived = [copy.deepcopy(archived)]
+                afters = []
+
+                def transport(path, token, *, body=None, backend=backend, afters=afters, second=second):
+                    if path == "/graphql" and body is not None and body["query"] == ARCHIVED_QUERY:
+                        afters.append(body["variables"]["after"])
+                        return page("project1", [], True, "c1") if len(afters) == 1 else copy.deepcopy(second)
+                    return backend(path, token, body=body)
+
+                github = GitHub(repository_id=20, owner="Owner", repository="Project", project_owner="Owner",
+                                project_number=3, app_token=lambda: "synthetic-app-token",
+                                project_token="synthetic-project-token", transport=transport)
+                if error is None:
+                    self.assertTrue(github.read(20, 7)["archived_card"])
+                else:
+                    with self.assertRaisesRegex(error, message):
+                        github.read(20, 7)
+                    with self.assertRaisesRegex(ValueError, "Unverified archived Project item"):
+                        github.unarchive(20, 7)
+                self.assertEqual(afters, [None, "c1"])
+                queries = [body["query"] for path, _, body in backend.calls if path == "/graphql"]
+                self.assertNotIn(UNARCHIVE_MUTATION, queries)
+                self.assertNotIn(STATUS_MUTATION, queries)
+                self.assertFalse([c for c in backend.calls if c[0] != "/graphql" and c[2] is not None])
+
     def test_archived_search_collision_cannot_restore_other_issue(self):
         self.transport.items = []
         other = copy.deepcopy(self.transport.item)
