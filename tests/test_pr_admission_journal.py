@@ -130,6 +130,30 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(MergeJournal(self.directory.name, 20).pending(), [])
         self.assertEqual(mutations, [{"id": "PR_fixture", "sha": sha}])
 
+    def test_changed_base_on_final_read_refuses_merge_without_mutation_or_marker(self):
+        from agf.admission.github import AdmissionReader
+
+        sha, expected_base, moved_base = "a" * 40, "b" * 40, "c" * 40
+        pr = {"number": 4, "state": "open", "draft": False, "auto_merge": None, "node_id": "PR_fixture",
+              "head": {"sha": sha, "repo": {"id": 20}},
+              "base": {"ref": "smoke", "sha": moved_base, "repo": {"id": 20}}}
+        gets, mutations = [], []
+
+        def transport(path, token, *, body=None):
+            if body is not None:
+                mutations.append((path, body))
+                return {}, None
+            gets.append(path)
+            return pr, None
+
+        gateway = AdmissionReader(owner="owner", repository="repo", repository_id=20,
+                                  token=lambda: "fixture", transport=transport, journal=self.journal)
+        with self.assertRaisesRegex(ValueError, r"^Merge target changed$"):
+            gateway.merge(4, sha, expected_base)
+        self.assertEqual(gets, ["/repos/owner/repo/pulls/4"])
+        self.assertEqual(mutations, [])
+        self.assertEqual(MergeJournal(self.directory.name, 20).pending(), [])
+
     def test_world_accessible_state_directory_is_rejected(self):
         os.chmod(self.directory.name, 0o755)
         with self.assertRaises(ValueError):

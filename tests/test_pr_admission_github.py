@@ -194,6 +194,33 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(self.reader.publish(self.sha, "missing-review-subagent"), "unchanged")
         self.assertEqual(len(writes), 1)
 
+    def test_second_check_page_total_count_mismatch_rejects_publish(self):
+        self.reader.admission = ("flow-admission", 10)
+        base = f"/repos/owner/repo/commits/{self.sha}/check-runs?per_page=100&page="
+        first = {"total_count": 101, "check_runs": [
+            {"id": 1000 + i, "name": f"synthetic-{i}", "app": {"id": 99}, "head_sha": self.sha,
+             "status": "completed", "conclusion": "success"} for i in range(100)]}
+        last_row = {"id": 2000, "name": "synthetic-last", "app": {"id": 99}, "head_sha": self.sha,
+                    "status": "completed", "conclusion": "success"}
+        for total, message in ((100, "Inconsistent check run listing"), (102, "Incomplete check run listing")):
+            with self.subTest(total=total):
+                pages = {base + "1": first, base + "2": {"total_count": total, "check_runs": [last_row]}}
+                gets, posts = [], []
+
+                def transport(path, _token, *, body=None):
+                    if body is not None:
+                        posts.append((path, body))
+                        return {"id": 21, "name": "flow-admission", "head_sha": self.sha, "app": {"id": 10}}, None
+                    gets.append(path)
+                    if path not in pages:
+                        raise AssertionError("unexpected synthetic GET " + path)
+                    return copy.deepcopy(pages[path]), None
+                self.reader.transport = transport
+                with self.assertRaisesRegex(ValueError, "^" + message + "$"):
+                    self.reader.publish(self.sha, "missing-review-subagent")
+                self.assertEqual(gets, [base + "1", base + "2"])
+                self.assertEqual(posts, [])
+
     def test_reruns_only_ci_failure_caused_by_admission_wait(self):
         query = f"/actions/workflows/ci.yml/runs?event=pull_request&head_sha={self.sha}&per_page=100"
         self.rows[query] = {"total_count": 1, "workflow_runs": [{"id": 19, "run_attempt": 1,
