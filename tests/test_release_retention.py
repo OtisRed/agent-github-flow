@@ -126,6 +126,33 @@ class ReleaseRetentionTest(unittest.TestCase):
         remove.assert_not_called()
         self.assertTrue(all(self.release(commit).is_dir() for commit in self.commits[:4]))
 
+    def test_nested_mount_blocks_only_its_candidate(self):
+        for index in range(5):
+            self.verify(index, managed=True)
+        (self.root / ".release-retention-enable").touch()
+        mounted, ordinary = self.commits[0], self.commits[1]
+        nested = self.release(mounted).resolve() / "data" / "volume"
+        nested.mkdir(parents=True)
+        marker = nested / "synthetic.txt"
+        marker.write_text("keep", encoding="utf-8")
+        mountinfo = ("22 1 0:21 / / rw - ext4 /dev/root rw\n"
+                     f"99 22 0:42 / {nested} rw - tmpfs tmpfs rw\n")
+        real_read_text = Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            if str(path) == "/proc/self/mountinfo":
+                return mountinfo
+            return real_read_text(path, *args, **kwargs)
+
+        with patch.object(retention.Path, "read_text", autospec=True, side_effect=read_text):
+            self.assertEqual(self.verify(4, inspect=True)["candidates"], [ordinary])
+            result = self.verify(4)
+        self.assertEqual(result["deleted"], [ordinary])
+        self.assertEqual(result["rollback"], [self.commits[3], self.commits[2]])
+        self.assertFalse(self.release(ordinary).exists())
+        self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+        self.assertTrue(all(self.release(commit).is_dir() for commit in self.commits[2:5]))
+
     def test_bootstrap_inspection_writes_nothing(self):
         result = self.verify(2, seed=[self.commits[1], self.commits[0]], inspect=True)
         self.assertEqual(result["rollback"], [self.commits[1], self.commits[0]])
