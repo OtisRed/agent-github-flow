@@ -68,9 +68,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/coverage-deps"
           python3 -m pip download --only-binary=:all: --platform any --no-deps \
             --disable-pip-version-check --dest "$RUNNER_TEMP/coverage-deps" 'coverage==7.13.4'
+          python3 -m pip install --only-binary=:all: --no-deps --disable-pip-version-check \
+            --target "$RUNNER_TEMP/coverage-deps/docx" 'lxml==6.0.2'
           wheel="$RUNNER_TEMP/coverage-deps/coverage-7.13.4-py3-none-any.whl"
           test -s "$wheel"
-          printf 'PYTHONPATH=%s\n' "$wheel${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+          printf 'PYTHONPATH=%s\n' "$wheel:$RUNNER_TEMP/coverage-deps/docx${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
           cat > "$RUNNER_TEMP/coveragerc" <<'CONFIG'
           [run]
           source =
@@ -87,11 +89,19 @@ jobs:
           printf 'COVERAGE_RCFILE=%s\nCOVERAGE_FILE=%s\n' \
             "$RUNNER_TEMP/coveragerc" "$RUNNER_TEMP/coverage-data" >> "$GITHUB_ENV"
       - name: Verify webhook spike tests
-        run: 'python3 -m coverage run -m unittest discover -s spikes/mikrus-webhook -p "test_*.py" -v'
+        shell: bash
+        run: |
+          set -euo pipefail
+          receiver_config="$RUNNER_TEMP/coverage-receiver.rc"
+          cp "$COVERAGE_RCFILE" "$receiver_config"
+          # The test fixture stops the HTTP receiver with SIGTERM.
+          printf '\nsigterm = True\n' >> "$receiver_config"
+          AGF_MEASURE_RECEIVER=1 COVERAGE_RCFILE="$receiver_config" \
+            python3 -m coverage run -m unittest discover -s spikes/mikrus-webhook -p 'test_*.py' -v
       - name: Verify detached webhook intake tests
         run: |
           AGF_CONTROLLER_ROOT="$GITHUB_WORKSPACE/.controller-fixture" AGF_NODE="$(command -v node)" \
-            python3 -m coverage run -m unittest discover -s tests -p 'test_*.py' -v
+            AGF_MEASURE_CHILDREN=1 python3 -m coverage run -m unittest discover -s tests -p 'test_*.py' -v
       - name: Download and verify actionlint
         shell: bash
         run: |
@@ -130,10 +140,17 @@ jobs:
           revision="$(git rev-parse HEAD)"
           test "$revision" = "$GITHUB_SHA"
           python3 -m coverage combine
+          python3 -m coverage report --include='spikes/mikrus-webhook/receiver.py' --fail-under=1
+          for child in scripts/validate_coverage_artifact.py scripts/report_changed_coverage.py \
+              skills/docx-komentarze/scripts/comments.py; do
+            name=$(basename "$child" .py)
+            python3 -m coverage report --include="$child" --contexts="^cli:${name}\.py$" --fail-under=1
+          done
           python3 -m coverage xml -o "$coverage/python-coverage.xml"
           test -s "$coverage/python-coverage.xml"
           test -s "$coverage/node-lcov.info"
           printf '%s\n' "$revision" > "$coverage/revision.txt"
+          python3 -I scripts/validate_coverage_artifact.py "$coverage" "$revision"
       - name: Upload coverage measurements
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
