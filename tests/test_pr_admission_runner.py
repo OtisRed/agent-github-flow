@@ -188,6 +188,26 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(gateway.published, [])
         self.assertEqual(gateway.merges, [])
 
+    def test_pr_closed_on_second_read_after_ready_does_not_merge(self):
+        later = copy.deepcopy(self.snapshot)
+        later["pr"]["state"] = "closed"
+        gateway = Gateway([self.snapshot, later])
+        self.assertEqual(admission_step(gateway, 4, frozenset({7})), "pr-closed")
+        self.assertEqual(gateway.published, [(self.sha, "ready")])
+        self.assertEqual(gateway.merges, [])
+        self.assertEqual(gateway.snapshots, [])
+
+    def test_head_changed_with_positive_review_and_green_checks_does_not_merge(self):
+        new_sha = "c" * 40
+        later = copy.deepcopy(self.snapshot)
+        later["pr"]["head_sha"] = new_sha
+        later["comments"][0]["body"] = later["comments"][0]["body"].replace(self.sha, new_sha)
+        gateway = Gateway([self.snapshot, later])
+        self.assertEqual(admission_step(gateway, 4, frozenset({7})), "head-changed")
+        self.assertEqual(gateway.published, [(self.sha, "ready")])
+        self.assertEqual(gateway.merges, [])
+        self.assertEqual(gateway.snapshots, [])
+
     def test_timeout_does_not_retry_merge(self):
         gateway = Gateway([self.snapshot, copy.deepcopy(self.snapshot)], fail_merge=True)
         with self.assertRaises(TimeoutError):
