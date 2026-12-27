@@ -22,7 +22,7 @@ def _relative(name, root):
         return None
 
 
-def python_files(xml_path, root):
+def python_files(xml_path, root, *, line_details=False):
     tree = ET.parse(xml_path)
     if tree.getroot().tag != 'coverage':
         raise ValueError('python-coverage.xml: root element is not <coverage>')
@@ -34,34 +34,42 @@ def python_files(xml_path, root):
         resolved = [r for r in (_relative(c, root) for c in [name] + joined) if r]
         rel = next((r for r in resolved if (root / r).is_file()),
                    next((r for r in (_relative(c, root) for c in joined) if r), resolved[0] if resolved else name))
-        hits = sum(1 for line in cls.iter('line') if int(line.get('hits', '0')) > 0)
-        files[rel] = files.get(rel, 0) + hits
+        counts = files.setdefault(rel, {})
+        for line in cls.iter('line'):
+            number, hits = int(line.attrib['number']), int(line.attrib['hits'])
+            counts[number] = counts.get(number, 0) + hits
     if not files:
         raise ValueError('no Python source records')
-    return files
+    if line_details:
+        return files
+    return {path: sum(hits > 0 for hits in rows.values()) for path, rows in files.items()}
 
 
-def lcov_files(lcov_path, root):
+def lcov_files(lcov_path, root, *, line_details=False):
     files, current = {}, None
     for raw in lcov_path.read_text(encoding='utf-8').splitlines():
         if raw.startswith('SF:'):
             if current is not None or not raw[3:]:
                 raise ValueError('incomplete SF record')
             current = _relative(raw[3:], root) or raw[3:]
-            files.setdefault(current, 0)
+            files.setdefault(current, {})
         elif raw.startswith('DA:') and current is not None:
-            if int(raw[3:].split(',')[1]) > 0:
-                files[current] += 1
+            fields = raw[3:].split(',')
+            number, hits = int(fields[0]), int(fields[1])
+            counts = files[current]
+            counts[number] = counts.get(number, 0) + hits
         elif raw == 'end_of_record':
             current = None
     if current is not None:
         raise ValueError('unfinished SF record')
     if not files:
         raise ValueError('no SF records')
-    return files
+    if line_details:
+        return files
+    return {path: sum(hits > 0 for hits in rows.values()) for path, rows in files.items()}
 
 
-def validate(directory, sha, root, required=()):
+def validate(directory, sha, root, required=(), *, check_paths=True):
     directory, root, errors = Path(directory), Path(root), []
     if not SHA.fullmatch(sha):
         return [f'expected SHA is not 40 lowercase hex: {sha!r}']
@@ -80,11 +88,11 @@ def validate(directory, sha, root, required=()):
             continue
         try:
             reports[label] = reader(path, root)
-        except (OSError, ET.ParseError, ValueError, IndexError) as error:
+        except (OSError, ET.ParseError, ValueError, IndexError, KeyError) as error:
             errors.append(f'{name} invalid: {error}')
             continue
         for rel in sorted(reports[label]):
-            if _relative(rel, root) is None or not (root / rel).is_file():
+            if check_paths and (_relative(rel, root) is None or not (root / rel).is_file()):
                 errors.append(f'{label} report path missing in revision: {rel}')
     merged = {}
     for files in reports.values():
