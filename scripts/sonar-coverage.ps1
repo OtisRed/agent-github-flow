@@ -45,12 +45,14 @@ cp "$COVERAGE_RCFILE" "$receiver_config"
 printf '\nsigterm = True\n' >> "$receiver_config"
 AGF_MEASURE_RECEIVER=1 COVERAGE_RCFILE="$receiver_config" run_coverage run --parallel-mode -m unittest discover -s spikes/mikrus-webhook -p 'test_*.py'
 run_coverage run --parallel-mode -m unittest discover -s tests -p 'test_*.py'
-# Measure the two fixtures whose subprocesses do not inherit coverage run.
+# Measure the selected fixtures whose subprocesses do not inherit coverage run.
 # The separate config uses absolute paths, including when a child changes cwd.
 child_config="$AGF_SONAR_REPORTS/.child-coveragerc"
 cat > "$child_config" <<CONFIG
 [run]
-source = $PWD/src
+source =
+    $PWD/src
+    $PWD/skills
 branch = True
 parallel = True
 patch = _exit
@@ -60,8 +62,10 @@ COVERAGE_PROCESS_START="$child_config" PYTHONPATH="$PYTHONPATH:$coverage_home" \
     python3 -m unittest discover -s tests -p test_agf_executor_reply.py -k test_interpreter_exit_after_peer_disconnect
 COVERAGE_PROCESS_START="$child_config" PYTHONPATH="$PYTHONPATH:$coverage_home" \
     python3 -m unittest discover -s tests -p test_worker_ledger.py -k test_interrupted_recovery_ref_preserves_both_uncertainties
+COVERAGE_PROCESS_START="$child_config" PYTHONPATH="$PYTHONPATH:$coverage_home" \
+    python3 -m unittest discover -s tests -p test_task_workspace.py -k test_isolated
 # Merge the absolute child paths with the regular report's relative sources.
-printf '\n[paths]\nsource =\n    src\n    %s/src\n' "$PWD" >> "$COVERAGE_RCFILE"
+printf '\n[paths]\nsource =\n    src\n    %s/src\nskills =\n    skills\n    %s/skills\n' "$PWD" "$PWD" >> "$COVERAGE_RCFILE"
 run_coverage combine
 run_coverage xml -o "$AGF_SONAR_REPORTS/coverage.xml"
 # Preserve the final newline when passed from PowerShell.
@@ -104,9 +108,11 @@ try {
     $childProbes = [ordered]@{
         'agf/deployment/release_runtime.py' = 'deployment succeeded, client disconnected'
         'worker_ledger.py' = 'UPDATE pending_deliveries SET ref_intent=1'
+        'github-flow/scripts/task.py' = 'data["files"][name] = files[name]'
     }
     foreach ($file in $childProbes.Keys) {
-        $source = Join-Path $root "src/$file"
+        $sourceDirectory = if ($file.StartsWith('github-flow/')) { 'skills' } else { 'src' }
+        $source = Join-Path $root "$sourceDirectory/$file"
         $match = @(Select-String -LiteralPath $source -SimpleMatch $childProbes[$file])
         if ($match.Count -ne 1 -or -not $pythonCoverage.SelectSingleNode(
                 "//class[@filename='$file']/lines/line[@number='$($match[0].LineNumber)' and @hits > 0]")) {
