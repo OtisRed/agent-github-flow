@@ -361,6 +361,40 @@ class MultiWorkflowRetryTests(unittest.TestCase):
         self.assertEqual(self.reader.rerun_blocked_ci(4), 'pr-changed')
         self.assertEqual(self.writes, [])
 
+    def test_shadowed_retry_blocks_when_preflight_fails_on_fresh_check_read(self):
+        previous = self.reader.transport
+        pr_reads = 0
+        preflight_results = []
+        writes = []
+
+        def transport(path, token, *, body=None):
+            nonlocal pr_reads
+            if body is not None:
+                writes.append((path, body))
+            result, link = previous(path, token, body=body)
+            if path.endswith('/pulls/4'):
+                pr_reads += 1
+            if path.endswith(self.path):
+                result = copy.deepcopy(result)
+                preflight = next(check for check in result['check_runs'] if check['name'] == 'preflight')
+                if pr_reads == 2:
+                    preflight['conclusion'] = 'failure'
+                preflight_results.append(preflight['conclusion'])
+            return result, link
+
+        self.reader.transport = transport
+        journal = self.reader.ci_retry_journal
+        with patch.object(journal, 'reserve', wraps=journal.reserve) as reserve:
+            self.assertEqual(self.reader.rerun_blocked_ci(4), 'checks-changed')
+            reserve.assert_not_called()
+        self.assertEqual(pr_reads, 2)
+        self.assertGreaterEqual(len(preflight_results), 2)
+        self.assertEqual(preflight_results[0], 'success')
+        self.assertEqual(preflight_results[-1], 'failure')
+        self.assertFalse(journal.keys)
+        self.assertEqual(writes, [])
+        self.assertEqual(self.writes, [])
+
     def test_retry_configuration_requires_exact_complete_mapping(self):
         required = (('verify', 15368), ('preflight', 15368))
         valid = [{'workflow': 'ci.yml', 'event': 'pull_request', 'job': 'verify'},
