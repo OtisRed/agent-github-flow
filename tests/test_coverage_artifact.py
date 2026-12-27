@@ -1,10 +1,11 @@
 """Checks for the exact-SHA coverage artifact validator."""
 
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from child_coverage import python_command
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/validate_coverage_artifact.py'
@@ -37,7 +38,7 @@ class CoverageArtifactTests(unittest.TestCase):
             lcov if lcov is not None else f'TN:\nSF:{self.root / "src/a.mjs"}\nDA:1,1\nend_of_record\n')
 
     def run_validator(self, *extra, sha=SHA):
-        return subprocess.run([sys.executable, '-I', str(SCRIPT), str(self.out), sha,
+        return subprocess.run([*python_command(SCRIPT, '-I'), str(self.out), sha,
                                '--root', str(self.root), *extra], capture_output=True, text=True, timeout=10)
 
     def test_valid_artifact_with_required_paths(self):

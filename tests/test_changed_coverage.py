@@ -1,10 +1,11 @@
 """Synthetic Git histories and coverage reports for the changed-line report."""
 import json
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from child_coverage import python_command
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'report_changed_coverage.py'
 
@@ -53,7 +54,7 @@ class ChangedCoverageTests(unittest.TestCase):
 
     def run_report(self):
         return subprocess.run(
-            [sys.executable, '-B', str(SCRIPT), self.base, self.head, str(self.base_art),
+            [*python_command(SCRIPT, '-B'), self.base, self.head, str(self.base_art),
              str(self.head_art), '--root', str(self.root), '--reported-root', '/runner/source'],
             capture_output=True, encoding='utf-8', timeout=30,
         )
