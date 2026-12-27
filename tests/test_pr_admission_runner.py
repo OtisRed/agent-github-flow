@@ -94,6 +94,15 @@ class RunnerTests(unittest.TestCase):
             _, merges = self.run_step(snapshot)
             self.assertFalse(merges)
 
+    def test_protection_or_checks_regressing_after_green_first_read_prevents_merge(self):
+        for key, value in (("protection", False), ("checks", "failure")):
+            with self.subTest(key=key, value=value):
+                later = copy.deepcopy(self.snapshot)
+                later[key] = value
+                result, merges = self.run_step(self.snapshot, later)
+                self.assertEqual(result, "checks-or-protection-changed")
+                self.assertEqual(merges, [])
+
     def test_previously_enabled_auto_merge_is_refused(self):
         snapshot = copy.deepcopy(self.snapshot)
         snapshot["pr"]["auto_merge_enabled"] = True
