@@ -33,6 +33,29 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue(snapshot["pr"]["same_repository"])
         self.assertEqual(self.calls.count("/repos/owner/repo/pulls/4"), 2)
 
+    def test_second_comment_page_without_author_rejects_snapshot(self):
+        first = "/issues/4/comments?per_page=100&page=1"
+        second = "/issues/4/comments?per_page=100&page=2"
+        self.rows[first][0]["body"] = (
+            f"[REVIEW]\nRola: agent-prowadzacy\nCommit: {self.sha}\n"
+            "Wynik: pozytywny\nZakres: fixture\nDA: fixture"
+        )
+        self.rows[second] = [{"id": 2, "user": {"id": 8}, "body": "Drugi komentarz"}]
+        next_link = f'<https://api.github.com{self.reader.root}{second}>; rel="next"'
+
+        def paged(path, token, *, body=None):
+            rows, _ = self.transport(path, token, body=body)
+            return rows, next_link if path == self.reader.root + first else None
+
+        self.reader.transport = paged
+        self.assertEqual([row["author_id"] for row in self.reader.read_snapshot(4)["comments"]], [7, 8])
+
+        del self.rows[second][0]["user"]
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, "^Invalid comment author$"):
+            self.reader.read_snapshot(4)
+        self.assertEqual(self.calls[-2:], [self.reader.root + first, self.reader.root + second])
+
     def test_lists_only_ready_prs_and_rejects_bad_pagination(self):
         path = "/pulls?state=open&base=smoke&per_page=100&page=1"
         self.rows[path] = [{"number": 4, "draft": False}, {"number": 5, "draft": True}]
@@ -147,6 +170,41 @@ class ReaderTests(unittest.TestCase):
         snapshot = self.reader.read_snapshot(4)
         self.assertTrue(snapshot["protection"])
         self.assertEqual(snapshot["checks"], "success")
+
+    def test_ruleset_detail_identity_mismatch_rejects_snapshot(self):
+        self.reader.admission = ("flow-admission", 10)
+        self.reader.required_tests = (("verify", 15368),)
+        self.rows["/branches/smoke/protection"] = {
+            "enforce_admins": {"enabled": True},
+            "required_status_checks": {"checks": [
+                {"context": "flow-admission", "app_id": 10},
+                {"context": "verify", "app_id": 15368},
+            ]},
+        }
+        listing = "/rulesets?per_page=100&page=1&includes_parents=true"
+        detail = "/rulesets/31"
+        self.rows[listing] = [{"id": 31}]
+        self.rows[detail] = {
+            "id": 31, "enforcement": "active", "target": "branch",
+            "conditions": {"ref_name": {"include": ["refs/heads/smoke"], "exclude": []}},
+            "bypass_actors": [],
+        }
+        self.rows[f"/commits/{self.sha}/check-runs?per_page=100&page=1"] = {
+            "total_count": 1, "check_runs": [
+                {"id": 5, "name": "verify", "app": {"id": 15368}, "head_sha": self.sha,
+                 "status": "completed", "conclusion": "success"},
+            ],
+        }
+        snapshot = self.reader.read_snapshot(4)
+        self.assertTrue(snapshot["protection"])
+        self.assertEqual(snapshot["checks"], "success")
+
+        self.rows[detail]["id"] = 32
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, "^Invalid ruleset detail$"):
+            self.reader.read_snapshot(4)
+        self.assertEqual(self.calls[-2:], [self.reader.root + listing, self.reader.root + detail])
+        self.assertFalse(any("/check-runs" in path for path in self.calls))
 
     def test_merge_sends_only_one_expected_head_mutation(self):
         writes = []
