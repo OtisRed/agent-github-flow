@@ -35,13 +35,28 @@ EXTENDED = (f'<w15:commentsEx xmlns:w15="{W15}">'
 EXTRA = {'customXml/item1.xml': b'<x>unrelated</x>', 'word/media/blob.bin': bytes(range(256))}
 
 
-def make_docx(path):
+def make_docx(path, *, with_reply=False):
+    comments, extended = COMMENTS, EXTENDED
+    if with_reply:
+        comments = comments.replace('<w:p><w:r><w:t>Do this', '<w:p w14:paraId="00000002"><w:r><w:t>Do this')
+        comments = comments.replace(
+            '</w:comments>',
+            '<w:comment w:id="2" w:author="Example Reply">'
+            '<w:p w14:paraId="00000003"><w:r><w:t>Reply text</w:t></w:r></w:p>'
+            '</w:comment></w:comments>',
+        )
+        extended = extended.replace(
+            '</w15:commentsEx>',
+            '<w15:commentEx w15:paraId="00000002"/>'
+            '<w15:commentEx w15:paraId="00000003" w15:paraIdParent="00000002"/>'
+            '</w15:commentsEx>',
+        )
     with ZipFile(path, 'w') as archive:
         archive.writestr('[Content_Types].xml', TYPES)
         archive.writestr('word/_rels/document.xml.rels', RELS)
         archive.writestr('word/document.xml', DOCUMENT)
-        archive.writestr('word/comments.xml', COMMENTS)
-        archive.writestr('word/commentsExtended.xml', EXTENDED)
+        archive.writestr('word/comments.xml', comments)
+        archive.writestr('word/commentsExtended.xml', extended)
         for name, data in EXTRA.items():
             archive.writestr(name, data)
 
@@ -110,6 +125,53 @@ class DocxCommentsTest(unittest.TestCase):
         self.assertNotIn('Gamma old note', text)
         with ZipFile(out) as archive:
             self.assertNotIn('Do this', archive.read('word/comments.xml').decode())
+
+
+    def assert_fails(self, plan_data, message, out=None):
+        out = out or self.dir / 'out.docx'
+        existed = out.exists()
+        original = self.src.read_bytes()
+        result = run('apply', self.src, self.plan(plan_data), '--out', out)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(message, result.stderr)
+        self.assertEqual(out.exists(), existed)
+        self.assertEqual(self.src.read_bytes(), original)
+
+    def good(self, **overrides):
+        data = {'author': 'Example Editor', 'initials': 'EE',
+                'comments': [{'anchor_contains': 'Alpha target', 'paragraphs': ['NOTE: ok']}]}
+        data.update(overrides)
+        return data
+
+    def test_existing_output_is_not_overwritten(self):
+        out = self.dir / 'out.docx'
+        out.write_bytes(b'keep')
+        self.assert_fails(self.good(), 'Output must be a new path', out)
+        self.assertEqual(out.read_bytes(), b'keep')
+
+    def test_output_equal_to_source_is_rejected(self):
+        before = self.src.read_bytes()
+        self.assert_fails(self.good(), 'Output must be a new path', self.src)
+        self.assertEqual(self.src.read_bytes(), before)
+
+    def test_unsafe_plans_fail_closed(self):
+        cases = [
+            (self.good(author=''), 'require author and initials'),
+            (self.good(delete_guest_ids=['0']), 'not a unique Guest user comment'),
+            (self.good(comments=[{'anchor_contains': 'paragraph', 'paragraphs': ['NOTE: x']}]), 'Expected one paragraph'),
+            (self.good(comments=[{'anchor_contains': 'Alpha target', 'paragraphs': ['lowercase text']}]), 'TITLE: text'),
+            (self.good(comments=[{'anchor_contains': 'Alpha target', 'paragraphs': ['NOTE: x'],
+                                  'remove_paragraphs': ['Delta bookmarked']}]), 'another comment or bookmark'),
+            (self.good(comments=[{'anchor_contains': 'Alpha target', 'paragraphs': ['NOTE: x'],
+                                  'remove_paragraphs': ['Gamma', 'old note']}]), 'Same paragraph selected twice'),
+        ]
+        for plan_data, message in cases:
+            with self.subTest(message=message):
+                self.assert_fails(plan_data, message)
+
+    def test_guest_comment_with_reply_is_preserved(self):
+        make_docx(self.src, with_reply=True)
+        self.assert_fails(self.good(delete_guest_ids=['1']), 'Cannot remove an instruction with replies')
 
 
 if __name__ == "__main__":
