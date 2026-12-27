@@ -438,6 +438,44 @@ class GitHubTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.github.set_status(20, 7, "agent-ready")
 
+    def test_failed_reread_discards_prior_valid_write_context(self):
+        self.github.read(20, 7)
+        original = self.transport
+        issue_path = "/repos/Owner/Project/issues/7"
+        headers = 0
+        drift = True
+
+        def changed(path, token, *, body=None):
+            nonlocal headers
+            value, link = original(path, token, body=body)
+            if drift and path == issue_path:
+                headers += 1
+                if headers == 2:
+                    value = dict(value, updated_at="2026-11-02T01:00:01Z")
+            return value, link
+
+        def mutations():
+            return [body for path, _, body in original.calls
+                    if path == "/graphql" and body["query"] == STATUS_MUTATION]
+
+        self.github.transport = changed
+        with self.assertRaisesRegex(ValueError, "^Issue changed during read$"):
+            self.github.read(20, 7)
+        self.assertEqual(headers, 2)
+        before = len(original.calls)
+        with self.assertRaisesRegex(ValueError, "^Unverified write target$"):
+            self.github.set_status(20, 7, "review")
+        self.assertEqual(mutations(), [])
+        self.assertEqual(len(original.calls), before)
+
+        drift = False
+        self.github.read(20, 7)
+        self.github.set_status(20, 7, "review")
+        sent = mutations()
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["variables"]["item"], "item1")
+        self.assertEqual(sent[0]["variables"]["value"], {"singleSelectOptionId": "option-review"})
+
     def test_missing_card_is_distinguished_without_adding_it(self):
         self.transport.items = []
         self.assertTrue(self.github.read(20, 7)["missing_card"])
