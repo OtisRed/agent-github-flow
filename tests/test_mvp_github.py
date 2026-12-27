@@ -825,6 +825,43 @@ class GitHubTests(unittest.TestCase):
         self.transport.batch = None
         self.assertEqual(scan(proofs=proofs), [7])
 
+    def test_background_scan_discards_project_pages_on_repeated_cursor(self):
+        cursor = '<https://api.github.com/users/Owner/projectsV2/3/items?per_page=100&after=cursor1>; rel="next"'
+        repeat = True
+        project_calls = []
+        prior_locators = {99: "previous scan"}
+        self.github.scan_locators = prior_locators.copy()
+
+        def transport(path, token, *, body=None):
+            self.assertIsNone(body)
+            if path.startswith("/users/Owner/projectsV2/3/items?"):
+                project_calls.append(path)
+                if "after=cursor1" in path:
+                    return [], cursor if repeat else None
+                return [copy.deepcopy(self.transport.item)], cursor
+            return self.transport(path, token, body=body)
+
+        self.github.transport = transport
+        store = Mock()
+        store.known_issue_numbers.return_value = set()
+        clients = {20: (self.github, "2026-11-01T00:00:00Z")}
+        with redirect_stderr(io.StringIO()):
+            failed = collect_in_background(store, clients, [20], threading.Event())
+            self.assertEqual(failed.get(timeout=2)[:2], (20, None))
+            self.assertIsNone(failed.get(timeout=2))
+        self.assertEqual(len(project_calls), 2)
+        self.assertIn("after=cursor1", project_calls[1])
+        self.assertEqual(self.github.scan_locators, prior_locators)
+        self.assertFalse(any("/issues?" in path for path, _, _ in self.transport.calls))
+
+        repeat = False
+        recovered = collect_in_background(store, clients, [20], threading.Event())
+        self.assertEqual(recovered.get(timeout=2)[:2], (20, [7, 8, 11]))
+        self.assertIsNone(recovered.get(timeout=2))
+        self.assertEqual(len(project_calls), 4)
+        self.assertIn(7, self.github.scan_locators)
+        store.enqueue.assert_not_called()
+
     def test_batch_skips_only_historical_done_without_checkpoint(self):
         self._historical_done()
         self.assertEqual(self.github.reconciliation_candidates("2026-11-01T00:00:00Z", set()), [8, 11])
