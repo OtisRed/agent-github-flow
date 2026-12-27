@@ -148,6 +148,41 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue(snapshot["protection"])
         self.assertEqual(snapshot["checks"], "success")
 
+    def test_ruleset_detail_identity_mismatch_rejects_snapshot(self):
+        self.reader.admission = ("flow-admission", 10)
+        self.reader.required_tests = (("verify", 15368),)
+        self.rows["/branches/smoke/protection"] = {
+            "enforce_admins": {"enabled": True},
+            "required_status_checks": {"checks": [
+                {"context": "flow-admission", "app_id": 10},
+                {"context": "verify", "app_id": 15368},
+            ]},
+        }
+        listing = "/rulesets?per_page=100&page=1&includes_parents=true"
+        detail = "/rulesets/31"
+        self.rows[listing] = [{"id": 31}]
+        self.rows[detail] = {
+            "id": 31, "enforcement": "active", "target": "branch",
+            "conditions": {"ref_name": {"include": ["refs/heads/smoke"], "exclude": []}},
+            "bypass_actors": [],
+        }
+        self.rows[f"/commits/{self.sha}/check-runs?per_page=100&page=1"] = {
+            "total_count": 1, "check_runs": [
+                {"id": 5, "name": "verify", "app": {"id": 15368}, "head_sha": self.sha,
+                 "status": "completed", "conclusion": "success"},
+            ],
+        }
+        snapshot = self.reader.read_snapshot(4)
+        self.assertTrue(snapshot["protection"])
+        self.assertEqual(snapshot["checks"], "success")
+
+        self.rows[detail]["id"] = 32
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, "^Invalid ruleset detail$"):
+            self.reader.read_snapshot(4)
+        self.assertEqual(self.calls[-2:], [self.reader.root + listing, self.reader.root + detail])
+        self.assertFalse(any("/check-runs" in path for path in self.calls))
+
     def test_merge_sends_only_one_expected_head_mutation(self):
         writes = []
         class Journal:
