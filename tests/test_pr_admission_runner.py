@@ -161,6 +161,32 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(gateway.snapshots, [])
         self.assertEqual(gateway.merges, [])
 
+    def test_changed_sync_verdict_between_reads_is_not_published(self):
+        first = copy.deepcopy(self.snapshot)
+        first["pr"].update(head_ref="sync-main/" + "c" * 40, author_id=12,
+                           auto_merge_enabled=True, auto_merge_actor_id=12)
+        second = copy.deepcopy(first)
+        gateway = Gateway([first, second])
+        events, verdicts = [], ["sync-invalid", "sync-verified"]
+        read = gateway.read_snapshot
+
+        def read_snapshot(number):
+            snapshot = read(number)
+            events.append(("read", id(snapshot)))
+            return snapshot
+
+        def sync_status(snapshot):
+            events.append(("classify", id(snapshot)))
+            return verdicts.pop(0)
+
+        gateway.read_snapshot, gateway.sync_status = read_snapshot, sync_status
+        self.assertEqual(admission_step(gateway, 4, frozenset({7})), "sync-changed")
+        self.assertEqual(events, [("read", id(first)), ("classify", id(first)),
+                                  ("read", id(second)), ("classify", id(second))])
+        self.assertEqual(verdicts, [])
+        self.assertEqual(gateway.snapshots, [])
+        self.assertEqual(gateway.published, [])
+        self.assertEqual(gateway.merges, [])
 
     def test_timeout_does_not_retry_merge(self):
         gateway = Gateway([self.snapshot, copy.deepcopy(self.snapshot)], fail_merge=True)
