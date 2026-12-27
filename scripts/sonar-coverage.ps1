@@ -38,13 +38,13 @@ run_coverage() {
 }
 '@
 $coverageScript = @'
-python3 -c "import cryptography"
+python3 -c "import cryptography, lxml.etree"
 # The webhook tests start the receiver in a child Python process.
 receiver_config="$AGF_SONAR_REPORTS/.receiver-coveragerc"
 cp "$COVERAGE_RCFILE" "$receiver_config"
 printf '\nsigterm = True\n' >> "$receiver_config"
 AGF_MEASURE_RECEIVER=1 COVERAGE_RCFILE="$receiver_config" run_coverage run --parallel-mode -m unittest discover -s spikes/mikrus-webhook -p 'test_*.py'
-run_coverage run --parallel-mode -m unittest discover -s tests -p 'test_*.py'
+AGF_MEASURE_CHILDREN=1 run_coverage run --parallel-mode -m unittest discover -s tests -p 'test_*.py'
 run_coverage combine
 run_coverage xml -o "$AGF_SONAR_REPORTS/coverage.xml"
 # Preserve the final newline when passed from PowerShell.

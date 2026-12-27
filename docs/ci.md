@@ -31,3 +31,10 @@ Stan na 25 listopada 2026 r. Wydanie bezpieczeństwa dla linii 22 z 11 listopada
 | Kontroler na Mikrusie | Aktywny proces kontrolera wykonuje `mvp_service.py` w Pythonie 3.12. |
 
 Przy kolejnym audycie odczytaj wpis **Node.js used by verify** z podsumowania przebiegu i zapisz adres przebiegu oraz SHA. Dla starszych przebiegów użyj logu kroku **Set up Node.js**. Linia 22 w YAML sama nie potwierdza wersji poprawki, a podsumowanie dotyczy wyłącznie runnera. Lokalnie użyj `node --version`, a dla kontrolera sprawdź `MainPID` przez `systemctl show agent-github-flow-mvp.service -p MainPID` i odczytaj interpreter tego PID przez `readlink -f /proc/<PID>/exe`. Porównaj wynik z wydaniem wskazanym przez producenta dla badanej linii.
+
+
+## Raport pokrycia zmienionych linii
+
+Uruchom `python3 -B scripts/report_changed_coverage.py BASE_SHA HEAD_SHA BASE_ARTIFACT HEAD_ARTIFACT` na klonie z oboma commitami. Katalogi mają zawierać artefakty CI z `revision.txt`, Python XML i Node LCOV. Jeśli raport LCOV pochodzi z innego katalogu (np. z maszyny Actions), podaj wspólny bezwzględny prefiks przez `--reported-root`.
+
+Raport osobno pokazuje dotknięte linie przed i po zmianie oraz liczby wykonanych, niewykonanych i niemierzonych linii w nowej wersji. Brak pliku lub linii w pomiarze pozostaje jawny. Raport ma charakter informacyjny. Historyczny artefakt identyfikuje SHA, ale nie dokumentuje pełnego profilu narzędzi i środowiska, więc wynik nie wylicza regresji ani progu zaliczenia.
