@@ -68,9 +68,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/coverage-deps"
           python3 -m pip download --only-binary=:all: --platform any --no-deps \
             --disable-pip-version-check --dest "$RUNNER_TEMP/coverage-deps" 'coverage==7.13.4'
+          python3 -m pip install --only-binary=:all: --no-deps --disable-pip-version-check \
+            --target "$RUNNER_TEMP/coverage-deps/docx" 'lxml==6.0.2'
           wheel="$RUNNER_TEMP/coverage-deps/coverage-7.13.4-py3-none-any.whl"
           test -s "$wheel"
-          printf 'PYTHONPATH=%s\n' "$wheel${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+          printf 'PYTHONPATH=%s\n' "$wheel:$RUNNER_TEMP/coverage-deps/docx${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
           cat > "$RUNNER_TEMP/coveragerc" <<'CONFIG'
           [run]
           source =
