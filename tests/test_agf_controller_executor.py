@@ -297,6 +297,43 @@ class ControllerExecutorTests(unittest.TestCase):
         self.command.assert_not_called()
 
 
+class ReleaseMetadataTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes required")
+    def test_check_release_rejects_group_writable_file_in_tree(self):
+        from types import SimpleNamespace
+
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            releases = Path(directory)
+            tree = releases / ("main-" + sha)
+            source = tree / "src"
+            source.mkdir(parents=True)
+            tree.chmod(0o755)
+            source.chmod(0o755)
+            entry = source / "mvp_service.py"
+            nested = source / "fixture.py"
+            for file in (entry, nested):
+                file.write_bytes(b"# synthetic\n")
+                file.chmod(0o644)
+
+            lstat = Path.lstat
+
+            def root_owned(path):
+                info = lstat(path)
+                if not path.is_relative_to(tree):
+                    return info
+                return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
+
+            with patch.object(pilot, "RELEASES", releases), \
+                    patch.object(pilot, "_trusted_path") as trusted_entry, \
+                    patch.object(Path, "lstat", root_owned):
+                pilot.check_release(sha)
+                trusted_entry.assert_called_once_with(str(entry))
+                nested.chmod(0o664)
+                with self.assertRaisesRegex(ValueError, "^Release contains untrusted paths$"):
+                    pilot.check_release(sha)
+
+
 class TargetRequestTests(unittest.TestCase):
     def test_only_agf_main_is_in_scope(self):
         good = request('b' * 40)
