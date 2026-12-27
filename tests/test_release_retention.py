@@ -19,6 +19,7 @@ class ReleaseRetentionTest(unittest.TestCase):
         for commit in self.commits:
             self.release(commit).mkdir()
         self.current = self.root / "current"
+        self.real_referenced = retention.referenced
         scanner = patch.object(retention, "referenced", return_value=set())
         scanner.start()
         self.addCleanup(scanner.stop)
@@ -53,6 +54,43 @@ class ReleaseRetentionTest(unittest.TestCase):
             result = self.verify(4)
         self.assertEqual(result["deleted"], [])
         self.assertIn(self.commits[0], result["pinned"])
+
+    def test_real_scan_protects_open_file_when_another_process_disappears(self):
+        for index in range(4):
+            self.verify(index, managed=True)
+        old = self.release(self.commits[0]).resolve()
+        held = old / "app.log"
+        held.write_text("open", encoding="utf-8")
+        proc = self.root / "proc"
+        live_fds = proc / "100" / "fd"
+        live_fds.mkdir(parents=True)
+        fd = live_fds / "3"
+        fd.symlink_to(held)
+        vanished = proc / "200"
+        (vanished / "fd").mkdir(parents=True)
+        real_readlink = retention.os.readlink
+        real_referenced = self.real_referenced
+        failed_reads = []
+
+        def readlink(path, *args, **kwargs):
+            if Path(path) == vanished / "cwd":
+                failed_reads.append(path)
+                raise ProcessLookupError
+            return real_readlink(path, *args, **kwargs)
+
+        with patch.object(retention, "referenced", real_referenced), \
+                patch.object(retention, "Path", side_effect=lambda path: proc if path == "/proc" else Path(path)), \
+                patch.object(retention.os, "readlink", side_effect=readlink):
+            self.assertEqual(self.verify(3, inspect=True)["candidates"], [])
+            self.assertEqual(failed_reads, [vanished / "cwd"])
+
+            (self.root / ".release-retention-enable").touch()
+            self.assertEqual(self.verify(3)["deleted"], [])
+            self.assertTrue(held.exists())
+
+            fd.unlink()
+            self.assertEqual(self.verify(3, inspect=True)["candidates"], [self.commits[0]])
+            self.assertTrue(held.exists())
 
     def test_pending_and_replaced_release_preserve_files(self):
         for index in range(4):
