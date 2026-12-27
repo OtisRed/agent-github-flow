@@ -154,6 +154,34 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(mutations, [])
         self.assertEqual(MergeJournal(self.directory.name, 20).pending(), [])
 
+    def test_restart_refuses_marker_whose_pr_disagrees_with_filename(self):
+        from agf.admission.github import AdmissionReader
+
+        sha = "a" * 40
+        pr = {"number": 4, "state": "closed", "merged": True, "head": {"sha": sha, "repo": {"id": 20}},
+              "base": {"ref": "smoke", "sha": "b" * 40, "repo": {"id": 20}}}
+        calls = []
+
+        def transport(path, token, *, body=None):
+            calls.append((path, body))
+            return pr, None
+
+        marker = Path(self.directory.name) / "admission-merge-20-4.json"
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as output:
+            output.write('{"pr":5,"head":"%s"}' % sha)
+        raw = marker.read_bytes()
+        gateway = AdmissionReader(owner="owner", repository="repo", repository_id=20, token=lambda: "fixture",
+                                  transport=transport, journal=MergeJournal(self.directory.name, 20))
+        with self.assertRaisesRegex(ValueError, r"^Invalid merge marker$"):
+            gateway.reconcile_merges()
+        self.assertEqual(calls, [])
+        self.assertEqual(marker.read_bytes(), raw)
+        marker.write_text('{"pr":4,"head":"%s"}' % sha)
+        self.assertEqual(gateway.reconcile_merges(), 0)
+        self.assertFalse(marker.exists())
+        self.assertEqual(calls, [("/repos/owner/repo/pulls/4", None)])
+
     def test_world_accessible_state_directory_is_rejected(self):
         os.chmod(self.directory.name, 0o755)
         with self.assertRaises(ValueError):
