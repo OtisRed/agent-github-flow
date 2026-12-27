@@ -101,7 +101,7 @@ jobs:
       - name: Verify detached webhook intake tests
         run: |
           AGF_CONTROLLER_ROOT="$GITHUB_WORKSPACE/.controller-fixture" AGF_NODE="$(command -v node)" \
-            python3 -m coverage run -m unittest discover -s tests -p 'test_*.py' -v
+            AGF_MEASURE_CHILDREN=1 python3 -m coverage run -m unittest discover -s tests -p 'test_*.py' -v
       - name: Download and verify actionlint
         shell: bash
         run: |
@@ -141,6 +141,11 @@ jobs:
           test "$revision" = "$GITHUB_SHA"
           python3 -m coverage combine
           python3 -m coverage report --include='spikes/mikrus-webhook/receiver.py' --fail-under=1
+          for child in scripts/validate_coverage_artifact.py scripts/report_changed_coverage.py \
+              skills/docx-komentarze/scripts/comments.py; do
+            name=$(basename "$child" .py)
+            python3 -m coverage report --include="$child" --contexts="^cli:${name}\.py$" --fail-under=1
+          done
           python3 -m coverage xml -o "$coverage/python-coverage.xml"
           test -s "$coverage/python-coverage.xml"
           test -s "$coverage/node-lcov.info"

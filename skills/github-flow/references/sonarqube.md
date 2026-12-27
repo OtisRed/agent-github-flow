@@ -37,7 +37,7 @@ najpierw sprawdź stan w panelu.
 
 Uruchom `./scripts/sonar-coverage.ps1` z checkoutu AGF, aby przed skanem
 wykonać testy Pythona w WSL i testy JavaScript w Node.js 22. Potrzebujesz
-Ubuntu w WSL z Pythonem 3 i modułem `cryptography` oraz Pythona z pip w
+Ubuntu w WSL z Pythonem 3 i modułami `cryptography` i `lxml` oraz Pythona z pip w
 Windows. Inną dystrybucję wskaż przez `-Distribution`. Skrypt pobiera
 przypięty pakiet coverage przez Windows i uruchamia go w WSL.
 

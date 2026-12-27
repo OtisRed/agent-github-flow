@@ -1,11 +1,12 @@
 """Tests for skills/docx-komentarze/scripts/comments.py using synthetic DOCX files."""
 import json
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from zipfile import ZipFile
+
+from child_coverage import python_command
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'skills' / 'docx-komentarze' / 'scripts' / 'comments.py'
 W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
@@ -63,7 +64,7 @@ def make_docx(path, *, with_reply=False):
 
 def run(*args):
     return subprocess.run(
-        [sys.executable, '-B', '-X', 'utf8', str(SCRIPT), *map(str, args)],
+        [*python_command(SCRIPT, '-B', '-X', 'utf8'), *map(str, args)],
         capture_output=True, encoding='utf-8', timeout=30,
     )
 
