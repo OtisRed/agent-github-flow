@@ -45,6 +45,14 @@ jobs:
         run: ./tests/test_backup_monitor.ps1
       - name: Verify webhook spike tests
         run: python3 -m unittest discover -s spikes/mikrus-webhook -p 'test_*.py' -v
+      - name: Install pinned DOCX test dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          docx_deps="$RUNNER_TEMP/docx-deps"
+          python3 -m pip install --only-binary=:all: --no-deps --disable-pip-version-check \
+            --target "$docx_deps" 'lxml==6.0.2'
+          printf 'PYTHONPATH=%s\n' "$docx_deps${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
       - name: Verify detached webhook intake tests
         run: |
           AGF_CONTROLLER_ROOT="$GITHUB_WORKSPACE/.controller-fixture" AGF_NODE="$(command -v node)" \
