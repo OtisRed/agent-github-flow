@@ -244,6 +244,91 @@ class Workspace(unittest.TestCase):
         self.assertIn("example", record["files"])
         self.assertFalse(self.git("status", "--porcelain"))
 
+    def test_register_cli_rejection_leaves_record_unchanged(self):
+        self.cli("start", "42")
+        (self.root / ".tmp/42/known").write_text("test")
+        record = self.root / ".worktrees/42.json"
+        before = record.read_bytes()
+        for args in (("--issue", "42", "--disposable", "missing"),
+                     ("--pr", "47", "--disposable", "missing"),
+                     ("--pr", "not-a-number"),
+                     ("--attachment", "bogus")):
+            result = subprocess.run([sys.executable, str(SCRIPT), "register", "42", *args],
+                                    cwd=self.root, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            if "--disposable" in args:
+                self.assertIn("blocked: unknown or already registered file", result.stderr)
+            else:
+                self.assertIn("invalid", result.stderr)
+            self.assertEqual(record.read_bytes(), before)
+        self.cli("register", "42", "--pr", "47", "--disposable", "known")
+        data = json.loads(record.read_text())
+        self.assertEqual(data["pr"], 47)
+        self.assertIn("known", data["files"])
+
+    def test_claim_missing_checkout_and_release_pending_request(self):
+        r = self.label_fixture()
+        r.ready_snapshot = lambda: {r.AGF_ID: {41: 141}}
+        r.poll_ready()
+        task = r.Task("41-ready-141")
+        path = Path(task.read()["path"])
+        self.git("worktree", "remove", str(path))
+        before = task.record.read_bytes()
+        with self.assertRaisesRegex(ValueError, "^missing workspace$"):
+            r.claim(task, "alice")
+        self.assertEqual(task.record.read_bytes(), before)
+        self.git("worktree", "add", str(path), task.branch)
+        r.claim(task, "alice")
+        pending = task.record.with_suffix(".request")
+        pending.write_text("bob")
+        held = task.record.read_bytes()
+        with self.assertRaisesRegex(ValueError, "^pending request$"):
+            r.release(task, "alice")
+        self.assertEqual(task.record.read_bytes(), held)
+        self.assertEqual(task.read()["reservation"], dict(owner="alice", state="held"))
+        with self.assertRaisesRegex(ValueError, "worktree reserved"):
+            r.check_release(task.read())
+        pending.unlink()
+        r.release(task, "alice")
+        self.assertEqual(task.read()["reservation"]["state"], "released")
+
+    def test_cleanup_rejects_changed_pr_source(self):
+        clean, work = self.fixture()
+        scratch = self.root / ".tmp/42/out"
+        scratch.write_text("test")
+        self.cli("register", "42", "--disposable", "out")
+        record = self.task.record
+        base = self.mod.api
+
+        def snapshot():
+            return (self.git("rev-parse", "codex/42"),
+                    self.git("ls-remote", "origin", "refs/heads/codex/42"),
+                    self.git("worktree", "list", "--porcelain"),
+                    scratch.read_bytes(), record.read_bytes(), list(self.receipts))
+
+        before = snapshot()
+        changes = (dict(body="Refs #43"), dict(merged=False), dict(base=dict(ref="main")),
+                   dict(head=dict(repo=dict(full_name="other/repo"), ref="codex/42")),
+                   dict(head=dict(repo=dict(full_name="owner/repo"), ref="codex/99")))
+        for change in changes:
+            def api(repo, endpoint, pages=False, change=change):
+                value = base(repo, endpoint, pages)
+                if endpoint == "pulls/47":
+                    head = {**value["head"], **change.get("head", {})}
+                    return {**value, **change, "head": head}
+                return value
+            self.mod.api = api
+            for apply in (False, True):
+                with self.subTest(change=change, apply=apply), \
+                        self.assertRaisesRegex(ValueError, "^PR mismatch$"):
+                    clean(apply)
+                self.assertEqual(snapshot(), before)
+        self.mod.api = base
+        self.assertTrue(work.exists() and scratch.exists())
+        clean()
+        self.assertFalse(work.exists() or scratch.exists())
+        self.assertEqual(len(self.receipts), 1)
+
     def test_ahead(self):
         self.git("commit", "--allow-empty", "-m", "local")
         self.cli("start", "42", ok=False)
