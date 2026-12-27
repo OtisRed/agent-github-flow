@@ -87,6 +87,31 @@ class ReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _intake_and_list(self.reader, {})
 
+    def test_dependabot_failure_retries_only_at_monotonic_deadline(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from agf.admission import service
+
+        client = SimpleNamespace(owner="owner", repository="repo")
+        bot = {"number": 7, "draft": True, "base": {"ref": "main"}}
+        gateway = SimpleNamespace(repository_id=20, client=client,
+                                  candidates=lambda rows: [pr["number"] for pr in rows if pr is bot])
+        reader = SimpleNamespace(repository_id=20, dependabot=(gateway, None),
+                                 open_pulls=mock.Mock(return_value=[self.pr, bot]))
+        retry, key = {}, (20, 7)
+        with mock.patch.object(service.time, "monotonic", return_value=1000) as clock, \
+             mock.patch.object(service, "intake_step", side_effect=[RuntimeError("fixture"), "created"]) as step, \
+             mock.patch("sys.stderr"):
+            self.assertIsNone(service._intake_and_list(reader, retry))
+            self.assertEqual(retry, {key: 1300})
+            clock.return_value = 1299
+            self.assertEqual(service._intake_and_list(reader, retry), [4])
+            step.assert_called_once_with(gateway, None, "owner/repo", 20, 7)
+            clock.return_value = 1300
+            self.assertIsNone(service._intake_and_list(reader, retry))
+        self.assertEqual(step.call_count, 2)
+        self.assertEqual(retry, {})
+
     def test_fork_is_not_same_repository(self):
         self.pr["head"]["repo"]["id"] = 99
         self.assertFalse(self.reader.read_snapshot(4)["pr"]["same_repository"])
