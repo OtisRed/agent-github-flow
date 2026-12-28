@@ -1,4 +1,9 @@
-"""Authorize one explicit recovery of an unresolved code-only deployment."""
+"""Authorize one explicit recovery of an unresolved or rolled-back production deployment.
+
+Route 'unknown' keeps the original code-only proof. Route 'failed' requires the
+executor's root-owned failed receipt, a confirmed rollback to the pinned
+baseline and the same baseline as the ledger's last successful main.
+"""
 import argparse
 import json
 import re
@@ -11,9 +16,12 @@ from mvp_credentials import AppToken, read_private_file
 from agf.deployment.source import deployment_token_purpose
 
 
-def _proof(request, proof, baseline):
+PROOF_STATUS = {'unknown': 'code-only-repeatable', 'failed': 'rolled-back-repeatable'}
+
+
+def _proof(request, proof, baseline, previous='unknown'):
     return (isinstance(proof, dict) and set(proof) == {'request', 'status', 'baseline', 'evidence'}
-            and _request(proof['request']) == _request(request) and proof['status'] == 'code-only-repeatable'
+            and _request(proof['request']) == _request(request) and proof['status'] == PROOF_STATUS[previous]
             and isinstance(proof['baseline'], str) and SHA.fullmatch(proof['baseline'])
             and baseline is not None and proof['baseline'] == baseline['commit']
             and proof['baseline'] != request['commit']
@@ -28,23 +36,24 @@ def authorize(store, backup, repository_id, attempt_id, approval, verify, guard)
     if pending is None:
         raise ValueError('No deployment to recover')
     request = pending['request']
-    if (pending['status'] != 'unknown' or request['id'] != attempt_id or request['target'] != 'main'
+    previous = pending['status']
+    if (previous not in PROOF_STATUS or request['id'] != attempt_id or request['target'] != 'main'
             or request['id'] != 'main-' + request['commit'] or store.path.samefile(backup.path)):
         raise ValueError('No distinct backup for the exact unresolved production deployment')
-    sequence = store.operator_retry_context(request)
-    if sequence is None or backup.operator_retry_context(request, backup=True) != sequence:
+    sequence = store.operator_retry_context(request, previous=previous)
+    if sequence is None or backup.operator_retry_context(request, backup=True, previous=previous) != sequence:
         raise ValueError('Backup does not contain the exact unresolved deployment')
     proof = guard.operator_retry_proof(request)
-    if (not _proof(request, proof, store.last_success(repository_id, 'main'))
+    if (not _proof(request, proof, store.last_success(repository_id, 'main'), previous)
             or verify(request) is not True):
         raise ValueError('Deployment, scope or current runtime is no longer confirmed')
-    store.authorize_operator_retry(request, sequence, proof, approval, str(backup.path))
+    store.authorize_operator_retry(request, sequence, proof, approval, str(backup.path), previous=previous)
 
 
-def run_authorized(store, request, decision, verify, guard):
+def run_authorized(store, request, decision, verify, guard, previous='unknown'):
     sequence, saved = decision
     proof = guard.operator_retry_proof(request)
-    if (proof != saved or not _proof(request, proof, store.last_success(request['repository_id'], 'main'))
+    if (proof != saved or not _proof(request, proof, store.last_success(request['repository_id'], 'main'), previous)
             or verify(request) is not True):
         store.finish_operator_retry(request, sequence, saved, start=False)
         return 'invalidated'
@@ -72,8 +81,10 @@ def main():
         store = DeploymentState(config['deployment_state_path'])
         token = AppToken(config['app_id'], config['installation_id'], args.repository_id,
                          read_private_file(config['app_key_path']), purpose=deployment_token_purpose(project))
+        failed = (store.unresolved(args.repository_id) or {}).get('status') == 'failed'
         authorize(store, DeploymentState(args.backup), args.repository_id, args.attempt_id, args.approval,
-                  lambda request: attest(config, request, token(), store, recovery=True), guard)
+                  lambda request: attest(config, request, token(), store, recovery=True, **({'failed': True} if failed else {})),
+                  guard)
     except Exception:
         parser.exit(1, 'Operator retry was not authorized. Check the decision, backup, current CI and project proof.\n')
     print(json.dumps({'id': args.attempt_id, 'status': 'authorized'}, separators=(',', ':')))

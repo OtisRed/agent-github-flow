@@ -137,7 +137,7 @@ def send_reply(action, result):
         try:
             count = os.write(fd, remaining)
         except (BrokenPipeError, ConnectionResetError):
-            if action != 'deploy' or result['status'] != 'succeeded':
+            if action not in ('deploy', 'operator-retry-deploy') or result.get('status') != 'succeeded':
                 raise
             print('AGF executor: deployment succeeded, client disconnected', file=sys.stderr, flush=True)
             return
@@ -152,7 +152,11 @@ def serve_request(state, handle):
     if len(raw) > MAX_INPUT or not raw.endswith(b'\n'):
         raise ValueError('Invalid request framing')
     envelope = json.loads(raw)
-    if set(envelope) != {'action', 'request'} or envelope['action'] not in ('deploy', 'status'):
+    if not isinstance(envelope, dict):
+        raise ValueError('Invalid action')
+    extra = {'proof'} if envelope.get('action') == 'operator-retry-deploy' else set()
+    if (set(envelope) != {'action', 'request'} | extra
+            or envelope['action'] not in ('deploy', 'status', 'operator-retry-proof', 'operator-retry-deploy')):
         raise ValueError('Invalid action')
     request = target_request(envelope['request'])
     # The operator owns this directory. The service account has no write access.
@@ -166,7 +170,8 @@ def serve_request(state, handle):
             port = json.load(stream)['port']
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError('Invalid controller port')
-        result_data = handle(envelope['action'], request, port=port)
+        options = {'proof': envelope['proof']} if extra else {}
+        result_data = handle(envelope['action'], request, port=port, **options)
         send_reply(envelope['action'], result_data)
     finally:
         os.close(fd)
