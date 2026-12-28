@@ -124,6 +124,70 @@ class ServiceTests(unittest.TestCase):
             os.close(fd)
             self.assertEqual(Store(state).next_pending()["issue_number"], 7)
 
+    def test_webhook_listener_exit_stops_live_worker_and_releases_lock(self):
+        import threading
+        from unittest.mock import MagicMock, patch
+        from agf.controller.service import _lock, initialize, run
+        from agf.controller.store import Store
+
+        listener_may_exit = threading.Event()
+        real_thread = threading.Thread
+        observed = {}
+        server = MagicMock()
+        server.serve_forever.side_effect = lambda: listener_may_exit.wait(timeout=5)
+
+        class CoordinatedThread(real_thread):
+            def __init__(self, *, target, **kwargs):
+                super().__init__(target=target, **kwargs)
+                self.is_listener = target is server.serve_forever
+                if self.is_listener:
+                    observed["listener"] = self
+                else:
+                    observed["worker"] = self
+
+            def start(self):
+                super().start()
+                if not self.is_listener:
+                    # The worker releases the real listener, which must exit
+                    # before the controller reaches its supervision loop.
+                    listener = observed["listener"]
+                    listener.join(timeout=5)
+                    if listener.is_alive():
+                        raise AssertionError("listener did not exit")
+
+        def cooperating_worker(stop, *args, **kwargs):
+            listener_may_exit.set()
+            observed["stopped"] = stop.wait(timeout=5)
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.sqlite"
+            config = {"app_id": 9, "installation_id": 10, "port": 0, "state_path": str(state),
+                      "webhook_secret_path": "s", "project_token_path": "p", "app_key_path": "k",
+                      "projects": [{"repository_id": 20, "owner": "Owner", "repository": "Project",
+                                    "project_owner": "Owner", "project_number": 3,
+                                    "enrolled_at": "2026-11-01T00:00:00Z", "trusted_author_ids": [10],
+                                    "promotion_enabled": True}]}
+            initialize(config)
+            Store(state).enqueue(20, 7)
+            with patch("agf.controller.service.read_private_file", return_value=b"synthetic"), \
+                    patch("agf.controller.service.load_app_private_key", return_value=object()), \
+                    patch("agf.controller.service.AppToken"), patch("agf.controller.service.GitHub"), \
+                    patch("agf.controller.service.make_server", return_value=server), \
+                    patch("agf.controller.service.signal.signal"), \
+                    patch("agf.controller.service.run_promotions", cooperating_worker), \
+                    patch("agf.controller.service.threading.Thread", CoordinatedThread):
+                with self.assertRaisesRegex(RuntimeError, r"^Webhook listener stopped$"):
+                    run(config)
+            server.serve_forever.assert_called_once_with()
+            self.assertFalse(observed["listener"].is_alive())
+            self.assertIs(observed.get("stopped"), True, "worker was not signalled to stop")
+            self.assertFalse(observed["worker"].is_alive(), "worker was not joined")
+            server.shutdown.assert_not_called()
+            server.server_close.assert_called_once_with()
+            fd = _lock(str(state) + ".lock")
+            os.close(fd)
+            self.assertEqual(Store(state).next_pending()["issue_number"], 7)
+
     def test_private_service_single_owner_restart_and_signed_ping(self):
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
