@@ -28,6 +28,7 @@ from agf.controller.reconciliation import (
 )
 from agf.controller.store import Store
 from agf.issues.worker import process_one
+from agf.issues.rust_decision import selection
 from agf.promotion.prefix_plan import SHA
 from agf.promotion.schedule import promotion_mode, run_promotions
 from agf.promotion.executor import forward_sync_retry_due, notice_retry_due, run_prepared_promotion
@@ -111,6 +112,7 @@ def validate_config(config):
                 raise ValueError("Invalid PR handoff configuration")
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate project")
+    selection(config)
     return config
 
 
@@ -206,7 +208,11 @@ def _validate_admission(project):
 
 
 def _load(path):
-    return validate_config(json.loads(read_private_file(path)))
+    def unique_selection(pairs):
+        if sum(k == "rust_decision_repository_id" for k, _ in pairs) > 1:
+            raise ValueError("Duplicate Rust decision selection")
+        return dict(pairs)
+    return validate_config(json.loads(read_private_file(path), object_pairs_hook=unique_selection))
 
 
 def initialize(config):
@@ -252,6 +258,7 @@ def run(config):
     try:
         store = Store(state)
         store.next_pending()  # fail closed on a missing or incompatible database
+        selected = selection(config)
         store.enable_scheduling()
         webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
         project_token = Credential(read_private_file(config['project_token_path']).decode('utf-8').strip(), 'project-pat')
@@ -445,7 +452,7 @@ def run(config):
             work = 'event' if row['foreground'] else 'background'
             with worker_step(work, row['repository_id']) as step:
                 result = process_one(store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
-                                     pr_flow=pr_flow)
+                                     pr_flow=pr_flow, rust_repository_id=selected)
                 step.finish(result)
             print("FLOW worker: step seconds=" + str(round(time.monotonic() - step_started, 1)), flush=True)
             if result["kind"] in ("read-failed", "blocked", "write-uncertain", "awaiting-card"):

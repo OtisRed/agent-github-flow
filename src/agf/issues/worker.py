@@ -34,15 +34,15 @@ def _intent_intact(row, snapshot, trusted_authors):
             and checkpoint_status(comment_id, row["uncertain_comment_digest"], matches[0]) == "unchanged")
 
 
-def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flow=None):
+def process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flow=None, rust_repository_id=None):
     """Run one step; adapters may share repository verification for its duration."""
     scope = getattr(github, "invocation_scope", None)
     with (scope() if callable(scope) else nullcontext()):
         return _process_one(store, github, enrolled_at=enrolled_at, trusted_authors=trusted_authors,
-                            row=row, pr_flow=pr_flow)
+                            row=row, pr_flow=pr_flow, rust_repository_id=rust_repository_id)
 
 
-def _process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flow=None):
+def _process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_flow=None, rust_repository_id=None):
     """Inspect and process one issue, recording intent before any status write.
 
     `github.read(repo_id, issue_number)` must supply the snapshot described by
@@ -115,7 +115,21 @@ def _process_one(store, github, *, enrolled_at, trusted_authors, row=None, pr_fl
         store.resolve_status_write(repo, number, target_observed=observed)
         row = store.get(repo, number)
 
-    decision = decide(current, row, enrolled_at=enrolled_at, trusted_authors=trusted_authors)
+    if rust_repository_id is not None and repo == rust_repository_id:
+        from agf.issues.rust_decision import checked
+        decision = checked(current, row, enrolled_at, trusted_authors)
+        latest = store.get(repo, number)
+        if (latest is None or latest["generation"] != generation
+                or generation <= max(latest["completed_generation"], latest["blocked_generation"])
+                or any(row.get(k) != v for k, v in latest.items())):
+            if latest is not None:
+                store.yield_turn(repo, number)
+            return {"kind": "rescan"}
+        if decision is None:
+            store.defer(repo, number, seconds=30)
+            return {"kind": "waiting"}
+    else:
+        decision = decide(current, row, enrolled_at=enrolled_at, trusted_authors=trusted_authors)
     if decision["kind"] == "blocked":
         store.block(repo, number, generation, decision["reason"])
         return decision

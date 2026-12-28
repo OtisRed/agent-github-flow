@@ -1,0 +1,12 @@
+[package]
+name="agf-decision-v1"
+version="0.1.0"
+edition="2024"
+rust-version="1.90"
+[dependencies]
+anyhow="1"
+serde_json={version="1",features=["preserve_order"]}
+regex="1"
+sha2="0.10"
+hex="0.4"
+chrono={version="0.4",default-features=false,features=["std"]}
