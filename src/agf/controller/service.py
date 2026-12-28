@@ -241,7 +241,6 @@ def migrate_v1(config):
 
 
 def run(config):
-    selected = selection(config)
     state = Path(config["state_path"])
     _private_directory(state.parent)
     # Verify owner, file type and permissions without reading its content.
@@ -259,6 +258,7 @@ def run(config):
     try:
         store = Store(state)
         store.next_pending()  # fail closed on a missing or incompatible database
+        selected = selection(config)
         store.enable_scheduling()
         webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
         project_token = Credential(read_private_file(config['project_token_path']).decode('utf-8').strip(), 'project-pat')
