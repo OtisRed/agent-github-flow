@@ -12,8 +12,9 @@ from mvp_credentials import AppToken, read_private_file
 from agf.github.transport import request as github_request
 
 
-def attest(config, candidate, token, store, transport=github_request, *, recovery=False):
-    if type(recovery) is not bool:
+def attest(config, candidate, token, store, transport=github_request, *, recovery=False, failed=False):
+    # failed=True is only for the operator decision on a rolled-back attempt.
+    if type(recovery) is not bool or type(failed) is not bool or (failed and not recovery):
         raise ValueError('Invalid attestation purpose')
     normalized = json.loads(_request(candidate))
     matches = [project for project in config['projects']
@@ -25,7 +26,7 @@ def attest(config, candidate, token, store, transport=github_request, *, recover
     if normalized['target'] not in deployment_targets(project):
         return False
     attempt = store.get_attempt(normalized)
-    allowed = ('running', 'unknown') if recovery else ('running',)
+    allowed = ('failed',) if failed else ('running', 'unknown') if recovery else ('running',)
     if not attempt or attempt['request'] != normalized or attempt['status'] not in allowed:
         return False
     required = deployment_checks(project, normalized['target'])
@@ -52,7 +53,13 @@ def main():
         raise ValueError('Oversized request')
     candidate = json.loads(raw)
     recovery = False
-    if isinstance(candidate, dict) and set(candidate) == {'purpose', 'request'}:
+    retry_proof = None
+    if isinstance(candidate, dict) and set(candidate) == {'purpose', 'request', 'proof'}:
+        if candidate['purpose'] != 'operator-retry' or not isinstance(candidate['proof'], dict):
+            raise ValueError('Invalid operator retry attestation')
+        retry_proof = candidate['proof']
+        candidate = candidate['request']
+    elif isinstance(candidate, dict) and set(candidate) == {'purpose', 'request'}:
         if candidate['purpose'] != 'recovery':
             raise ValueError('Invalid attestation purpose')
         recovery = True
@@ -62,7 +69,10 @@ def main():
     purpose = deployment_token_purpose(project)
     token = AppToken(config['app_id'], config['installation_id'], normalized['repository_id'],
                      read_private_file(config['app_key_path']), purpose=purpose)
-    ok = attest(config, normalized, token(), DeploymentState(config['deployment_state_path']), recovery=recovery)
+    store = DeploymentState(config['deployment_state_path'])
+    ok = attest(config, normalized, token(), store, recovery=recovery)
+    if retry_proof is not None:
+        ok = ok and store.operator_retry_started(normalized, retry_proof)
     print(json.dumps({'confirmed': ok}, separators=(',', ':')))
 
 

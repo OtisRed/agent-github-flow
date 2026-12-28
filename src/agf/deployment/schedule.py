@@ -71,14 +71,17 @@ def _poll_project(stop, config, project, token, store, previous, transport, exec
     with request_scope('deployment', project['repository_id']):
         turn = _DeploymentTurn(project, token, transport, store, executor, scope_options)
         guard_path = project.get('deployment_operator_retry_guard')
-        if guard_path is not None and unresolved and unresolved['status'] == 'unknown':
+        if guard_path is not None and unresolved and unresolved['status'] in ('unknown', 'failed'):
+            failed = unresolved['status'] == 'failed'
+
             def operator_attempt(pending, decision):
                 return run_authorized(
                     store, pending, decision,
-                    lambda candidate: attest(config, candidate, token(), store, transport, recovery=True),
-                    executor_factory(guard_path),
+                    lambda candidate: attest(config, candidate, token(), store, transport, recovery=True,
+                                             **({'failed': True} if failed else {})),
+                    executor_factory(guard_path), 'failed' if failed else 'unknown',
                 )
-            if turn.handle_operator_retry(unresolved['request'], operator_attempt):
+            if turn.handle_operator_retry(unresolved['request'], operator_attempt, failed=failed):
                 return
         if not turn.can_continue_after_recovery(unresolved, targets):
             return
@@ -101,12 +104,20 @@ class _DeploymentTurn:
         self.executor = executor
         self.scope_options = scope_options
 
-    def handle_operator_retry(self, pending, operator_attempt):
+    def handle_operator_retry(self, pending, operator_attempt, *, failed=False):
         try:
             decision = self.store.pending_operator_retry(pending)
             if decision is None:
                 return False
             if rate_limits.app_delay():
+                return True
+            if failed:
+                # The ordinary status of a rolled-back attempt replays its
+                # original failed receipt; that is the reason for the decision,
+                # not a verdict on it. The guard proof rejects any other receipt,
+                # including a real success, so the decision cannot be misused.
+                result = operator_attempt(pending, decision)
+                print('FLOW deployment: operator-retry-' + result + ' repo=' + str(self.repo_id), flush=True)
                 return True
             try:
                 reconcile_deployment(self.store, pending, self.executor.status(pending))
