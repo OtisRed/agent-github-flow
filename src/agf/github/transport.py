@@ -2,8 +2,10 @@
 
 import json
 import re
+import ssl
+from threading import Lock
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from mvp_errors import GitHubRequestError
 from mvp_rate_limits import explicit_limit_message, header_integer, rate_limits
@@ -12,6 +14,21 @@ from request_counts import measure
 
 API = "https://api.github.com"
 MAX_RESPONSE = 8_000_000
+_context_lock = Lock()
+_context = None
+
+
+def _tls_context():
+    """Share only TLS settings. Restart the controller after changing trusted CAs."""
+    global _context
+    with _context_lock:
+        if _context is None:
+            context = ssl.create_default_context()
+            # Match HTTPSConnection's default protocol when supplying our own context.
+            if ssl.HAS_ALPN:
+                context.set_alpn_protocols(["http/1.1"])
+            _context = context
+        return _context
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -35,7 +52,8 @@ def request(path, token, *, body=None):
 
 def _send(req, token, resource):
     try:
-        with build_opener(_NoRedirect()).open(req, timeout=10) as response:
+        opener = build_opener(_NoRedirect(), HTTPSHandler(context=_tls_context()))
+        with opener.open(req, timeout=10) as response:
             raw = response.read(MAX_RESPONSE + 1)
             if len(raw) > MAX_RESPONSE:
                 raise ValueError("GitHub response too large")
