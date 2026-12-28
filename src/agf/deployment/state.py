@@ -246,6 +246,36 @@ class DeploymentState:
             ).fetchone()
             return row is not None
 
+    def operator_retry_in_flight(self, request):
+        """Read-only: is the exact request's same-sequence used failed-route decision in flight?
+
+        True only when one used decision with previous_status='failed' has the
+        same sequence and encoded request as the deployment row, and that row
+        is running or unknown. Raises on any malformed or ambiguous state.
+        """
+        encoded = _request(request)
+        with closing(self._connect(readonly=True)) as db:
+            db.execute('BEGIN')  # Both reads must observe the same ledger snapshot.
+            attempts = db.execute('SELECT sequence,request,status FROM deployment WHERE repository_id=? AND deployment_id=?',
+                                  (request['repository_id'], request['id'])).fetchall()
+            if len(attempts) > 1:
+                raise ValueError('Ambiguous deployment attempt')
+            if not self._operator_table_exists(db):
+                return False
+            decisions = db.execute('SELECT sequence,request,previous_status,status FROM deployment_operator_retry'
+                                   ' WHERE repository_id=? AND deployment_id=?',
+                                   (request['repository_id'], request['id'])).fetchall()
+        if len(decisions) > 1:
+            raise ValueError('Ambiguous operator decision')
+        if not attempts or not decisions:
+            return False
+        (sequence, saved, status), (decided, decided_request, previous, used) = attempts[0], decisions[0]
+        if (type(sequence) is not int or type(decided) is not int or not isinstance(saved, str)
+                or not isinstance(decided_request, str)):
+            raise ValueError('Malformed deployment state')
+        return (saved == encoded and decided_request == encoded and decided == sequence
+                and previous == 'failed' and used == 'used' and status in ('running', 'unknown'))
+
     def finish_operator_retry(self, request, sequence, proof, *, start):
         encoded = _request(request)
         parameters = (request['repository_id'], request['id'], sequence, encoded)

@@ -114,6 +114,22 @@ def attest(request, *, proof=None):
         raise ValueError('Deployment authorization changed')
 
 
+def retry_in_flight(request):
+    """Ask the ledger (read-only) whether a used failed-route retry owns this request.
+
+    Any helper failure or reply other than an exact boolean is treated as in
+    flight, so the historical failed receipt is withheld (fail closed).
+    """
+    data = json.dumps({'purpose': 'retry-in-flight', 'request': request}).encode()
+    try:
+        reply = json.loads(helper('deployment_attestation.py', data, timeout=10))
+    except FAILURES + (TypeError, KeyError):
+        return True
+    if not isinstance(reply, dict) or set(reply) != {'in_flight'} or type(reply['in_flight']) is not bool:
+        return True
+    return reply['in_flight']
+
+
 def observe(sha, port):
     return current_pin() == sha and runtime.ready(sha, port, 2)
 
@@ -236,6 +252,11 @@ def execute(action, request, *, port, proof=None):
         if status == 'rollback' and action == 'status' and observe(previous, port):
             status = 'failed'
             persist(status, previous, retry)
+        if status == 'failed' and retry is None and retry_in_flight(request):
+            # The original unmarked failure was consumed by an operator retry
+            # that has not yet taken this lock. Send no reply; a legacy
+            # scheduler then leaves the attempt in progress.
+            raise RuntimeError('Historical failure superseded by an operator retry')
         observed = {'succeeded': commit, 'failed': previous}.get(status)
         if observed and observe(observed, port):
             return runtime.result(request, status, observed)

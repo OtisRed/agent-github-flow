@@ -81,6 +81,9 @@ class FailedRetryTests(unittest.TestCase):
     def fetch(self, name, data, *, timeout, output=None):
         if name == 'deployment_attestation.py':
             payload = json.loads(data)
+            if payload.get('purpose') == 'retry-in-flight':
+                in_flight = self.store.operator_retry_in_flight(payload['request'])
+                return json.dumps({'in_flight': in_flight}).encode()
             if payload.get('purpose') == 'operator-retry' and not self.store.operator_retry_started(
                     payload['request'], payload['proof']):
                 return b'{"confirmed":false}'
