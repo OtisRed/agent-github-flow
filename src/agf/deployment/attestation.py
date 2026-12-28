@@ -52,6 +52,16 @@ def main():
     if len(raw) > 65536:
         raise ValueError('Oversized request')
     candidate = json.loads(raw)
+    if isinstance(candidate, dict) and candidate.get('purpose') == 'retry-in-flight':
+        # Strictly read-only ledger lookup: no GitHub call, no private key read.
+        if set(candidate) != {'purpose', 'request'}:
+            raise ValueError('Invalid attestation purpose')
+        normalized = json.loads(_request(candidate['request']))
+        in_flight = DeploymentState(config['deployment_state_path']).operator_retry_in_flight(normalized)
+        if type(in_flight) is not bool:
+            raise ValueError('Invalid in-flight lookup')
+        print(json.dumps({'in_flight': in_flight}, separators=(',', ':')))
+        return
     recovery = False
     retry_proof = None
     if isinstance(candidate, dict) and set(candidate) == {'purpose', 'request', 'proof'}:

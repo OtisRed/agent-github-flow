@@ -133,6 +133,8 @@ class ControllerExecutorTests(unittest.TestCase):
 
     def fetch(self, name, data, *, timeout, output=None):
         if name == 'deployment_attestation.py':
+            if json.loads(data).get('purpose') == 'retry-in-flight':
+                return b'{"in_flight":false}'  # synthetic ledger without an operator retry
             return self.authorization
         message = json.loads(data)
         self.assertEqual(message['ref'], 'main')
@@ -311,7 +313,8 @@ class ControllerExecutorTests(unittest.TestCase):
         self.assertEqual(json.loads(receipt.read_bytes())['status'], 'failed')
         self.assertEqual(self.execute(sha, 'status'), result)
         self.assertEqual(self.command.call_count, 4)
-        self.assertEqual(self.helper.call_count, 2)
+        # Each historical failed reply adds one read-only in-flight ledger check.
+        self.assertEqual(self.helper.call_count, 4)
 
     def test_mismatched_archive_and_stale_attestation_do_not_publish_or_restart(self):
         self.archive_sha = '0' * 40
