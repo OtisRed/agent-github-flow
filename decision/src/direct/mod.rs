@@ -518,7 +518,7 @@ pub fn serve() -> Result<()> {
     let mut worker = Engine::start(frame(&mut input)?)?;
     send(
         &mut output,
-        json!({"kind":"ready","repo":worker.db.repo,"version":16}),
+        json!({"kind":"ready","repo":worker.db.repo,"version":if worker.api.cfg.get("direct_owners").is_some() {18} else {16}}),
     )?;
     loop {
         let cmd = frame(&mut input)?;
