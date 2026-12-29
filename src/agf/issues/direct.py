@@ -14,6 +14,8 @@ from pathlib import Path
 from agf.issues.rust_decision import require, _id, _unique
 
 KEY = "rust_direct_repository_id"
+EXTRA = "rust_direct_additional_repository_ids"
+MULTI_BINARY = Path("/opt/agent-github-flow-mvp/worker-v18/agf-decision-v1")
 BINARY = Path("/opt/agent-github-flow-mvp/worker-v16/agf-decision-v1")
 FIELDS = ("owner", "repository", "repository_id", "trusted_author_ids", "enrolled_at",
           "project_owner", "project_number", "pr_flow_enabled", "pr_flow_enrolled_at", "pr_flow_app_author_id")
@@ -21,12 +23,20 @@ FIELDS = ("owner", "repository", "repository_id", "trusted_author_ids", "enrolle
 
 def selection(config, old):
     protected.profile(config)
-    require(not any(k.startswith("rust_direct") and k not in (KEY,protected.PROFILE) for k in config))
+    require(not any(k.startswith("rust_direct") and k not in (KEY, EXTRA, protected.PROFILE) for k in config))
     require(not any(k.startswith(("project_token_", "project_credential_", "credential_profile")) and k != "project_token_path"
                     for k in config))
     require(not any(k.startswith(("project_token_", "project_credential_"))
                     for p in config["projects"] for k in p))
     require(not any(k.startswith("rust_direct") for p in config["projects"] for k in p))
+    if EXTRA in config:
+        extra = config[EXTRA]
+        require(KEY in config and type(extra) is list and 1 <= len(extra) <= 2)
+        require(all(_id(repo) for repo in extra))
+        require(len(set(extra)) == len(extra) and config[KEY] not in extra)
+        for repo in extra:
+            matches = [p for p in config["projects"] if p["repository_id"] == repo]
+            require(len(matches) == 1 and matches[0].get("status_enabled", True) is True)
     if KEY not in config:
         return None
     repo = config[KEY]
@@ -34,6 +44,41 @@ def selection(config, old):
     require(sys.platform == "linux" and _id(repo) and old is None and len(matches) == 1
             and matches[0].get("status_enabled", True) is True)
     return repo
+
+
+def owners(config):
+    """Read the selected IDs after validation by selection()."""
+    if KEY not in config:
+        return ()
+    return (config[KEY], *config.get(EXTRA, []))
+
+
+class Fleet(dict):
+    """One scheduling lane. Each child has its own broker and app grants."""
+
+    def wake(self, repo, number):
+        return repo in self and self[repo].wake(repo, number)
+
+    def pick(self, rotation, store):
+        # Only the process that picked a row can run it. A concurrent wake
+        # can change the head between picks. Leave it queued for a fresh turn.
+        first = next(iter(self.values()))
+        row = first.pick(rotation, store)
+        if not row:
+            return None
+        owner = self.get(row["repository_id"])
+        if owner is None or owner is first:
+            return row
+        current = owner.pick(rotation, store)
+        if current and current["repository_id"] == owner.repo:
+            return current
+        return None
+
+    def close(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for worker in self.values():
+                stack.callback(worker.close)
 
 
 def _release_startup_pages():
@@ -50,7 +95,7 @@ def _release_startup_pages():
 
 
 class Direct:
-    def __init__(self, state, lock, project, app, pr=None, *, project_token):
+    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=()):
         self.repo = project["repository_id"]
         self.app, self.pr = app, pr
         self.offset = 0
@@ -62,11 +107,15 @@ class Direct:
         self.poisoned = False
         identity = self.gate.identity
         setup.update(state_path=str(state), lock_fd=lock,state_dev=identity.st_dev,state_ino=identity.st_ino)
+        if len(repositories) > 1:
+            require(self.repo in repositories)
+            setup["direct_owners"] = list(repositories)
         self.start(setup, lock)
         _release_startup_pages()
 
     def start(self, setup, lock):
-        with open(BINARY, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as image:
+        multi = "direct_owners" in setup
+        with open(MULTI_BINARY if multi else BINARY, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as image:
             fd = image.fileno()
             m = os.fstat(fd)
             require(stat.S_ISREG(m.st_mode) and m.st_uid in (0, os.geteuid())
@@ -77,7 +126,7 @@ class Direct:
                     cwd="/", env={}, start_new_session=True, pass_fds=(fd,lock),
                     stdin=peer, stdout=peer, stderr=subprocess.DEVNULL)
         try:
-            require(self.exchange(setup) == {"kind":"ready","repo":self.repo,"version":16})
+            require(self.exchange(setup) == {"kind":"ready","repo":self.repo,"version":18 if multi else 16})
         except BaseException:
             self.close()
             raise

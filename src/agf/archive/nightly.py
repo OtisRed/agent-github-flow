@@ -10,7 +10,7 @@ from request_counts import request_scope
 
 class NightlyArchive:
     def __init__(self, clients, evidence, *, now, lock, enqueue, wait, store=None, direct=None):
-        self.direct = direct
+        self.direct = direct or {}
         self.store = store
         self.clients = clients
         self.evidence = evidence
@@ -37,7 +37,7 @@ class NightlyArchive:
             progress.stage = "plan"
             try:
                 with request_scope('archive', repository_id):
-                    if self.direct and repository_id==self.direct.repo:
+                    if repository_id in self.direct:
                         client.transport.begin(1000)
                     self.backlog.extend((repository_id, candidate) for candidate in
                                            archive_candidates(client, self.now()))
@@ -88,15 +88,15 @@ class NightlyArchive:
         return False
 
     def _one(self, repo, candidate, progress):
-        if self.store and not (self.direct and repo==self.direct.repo):
+        if self.store and repo not in self.direct:
             from agf.controller.store import Store
             if isinstance(self.store,Store) and self.store.fallback_fenced(repo,candidate[0]):
                 return "skipped"
         client = self.clients[repo]
         options = dict(evidence=self.evidence.get(repo), progress=progress)
-        if self.direct and repo==self.direct.repo:
+        if repo in self.direct:
             client.transport.begin()
-            options["guarded"] = lambda first:self.direct.park(candidate[0],first)
+            options["guarded"] = lambda first:self.direct[repo].park(candidate[0],first)
         elif self.store:
             row = self.store.get(repo, candidate[0])
             if row and (row["error_code"] or "").startswith(("v11-", "v12-", "v13-", "v14-")):
