@@ -1,6 +1,6 @@
 # Mapa dokumentacji
 
-- [Próba v15 dla pojedynczego repozytorium](decision/PILOT-PL.md) — różnice względem v10, test wydania i ograniczenia powrotu.
+- [Próba v17 dla pojedynczego repozytorium](decision/PILOT-PL.md) — różnice względem v10, test wydania i ograniczenia powrotu.
 
 - [Mapa src i testów AGF](docs/source-map.md) — odpowiedzialność pakietów, polecenia i scenariusze uruchamiane przez CI.
 

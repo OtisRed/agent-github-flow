@@ -6,11 +6,9 @@ import http.client
 import json
 import os
 from pathlib import Path
-import resource
 import re
 import sqlite3
 from agf.github.transport import _tls_context
-import stat
 import time
 
 from agf.archive.policy import ARCHIVE_MUTATION
@@ -18,27 +16,8 @@ from agf.issues.decision import STATUSES, _date
 from agf.issues.rust_decision import require, _id, _unique
 from mvp_errors import GitHubRequestError
 from mvp_github import GitHub, PROJECT_ID_QUERY, STATUS_MUTATION, UNARCHIVE_MUTATION
-from mvp_rate_limits import Credential, rate_limits
-
-
-def memory_token(path):
-    # Use the controller's original private credential mechanism, never an
-    # environment variable, arguments, sidecar or credential message to Rust.
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    require(len(Path("/proc/swaps").read_text().splitlines()) == 1)
-    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        st = os.fstat(fd)
-        require(stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o077)
-        mount, = [l.split()[1] for l in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
-                  if l.startswith("mnt_id:")]
-        entry, = [l for l in Path("/proc/self/mountinfo").read_text().splitlines() if l.split()[0] == mount]
-        require(entry.split(" - ")[1].split()[0] in ("tmpfs", "ramfs"))
-        value = os.read(fd, 4097).decode("ascii").strip()
-        require(st.st_size <= 4096 and value.startswith("ghp_") and value.isprintable() and " " not in value)
-        return Credential(value, "project-pat")
-    finally:
-        os.close(fd)
+from mvp_rate_limits import rate_limits
+from agf.issues.protected import memory_token
 
 
 class _Headers(dict):

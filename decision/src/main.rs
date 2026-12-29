@@ -31,7 +31,7 @@ fn re(p: &str) -> Regex {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     #[cfg(target_os = "linux")]
-    if args == ["issue-direct-v15"] {
+    if args == ["issue-direct-v16"] {
         return direct::serve().map_err(|_| anyhow::anyhow!("direct worker stopped"));
     }
     #[cfg(target_os = "linux")]

@@ -163,7 +163,7 @@ class Store(journal.Journal):
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA synchronous=FULL")
             if (db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
-                    or db.execute("PRAGMA user_version").fetchone()[0] not in (SCHEMA_VERSION, 12, 13, 14)):
+                    or db.execute("PRAGMA user_version").fetchone()[0] not in (SCHEMA_VERSION, 12, 13, 14, 16)):
                 raise ValueError("Unknown or incomplete MVP database")
             return db
         except BaseException:
@@ -242,7 +242,7 @@ class Store(journal.Journal):
                 source.backup(destination)
                 if (destination.execute("PRAGMA quick_check").fetchone()[0] != "ok"
                         or destination.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
-                        or destination.execute("PRAGMA user_version").fetchone()[0] not in (SCHEMA_VERSION, 12, 13, 14)):
+                        or destination.execute("PRAGMA user_version").fetchone()[0] not in (SCHEMA_VERSION, 12, 13, 14, 16)):
                     raise ValueError("Invalid backup")
             with open(temporary, "rb+") as output:
                 os.fsync(output.fileno())
@@ -271,6 +271,9 @@ class Store(journal.Journal):
                     WHERE repo=issues.repository_id AND num=issues.issue_number AND due<=? AND review=0))"""
                 args += (self.native_repository, now)
             ready += ")"
+            if db.execute("PRAGMA user_version").fetchone()[0] == 16:
+                ready += """ AND NOT EXISTS (SELECT 1 FROM native_log
+                    WHERE repo=issues.repository_id AND num=issues.issue_number AND event='quarantine')"""
             if rotation is None:
                 row = db.execute("SELECT issues.*" + ready + " ORDER BY position LIMIT 1", args).fetchone()
             else:
@@ -402,7 +405,7 @@ class Store(journal.Journal):
         if repository_id is not None:
             with closing(self._connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                if db.execute("PRAGMA user_version").fetchone()[0] in (13,14):
+                if db.execute("PRAGMA user_version").fetchone()[0] in (13,14,16):
                     raise ValueError("Drain direct mode first")
                 journal.install(db)
                 pending = db.execute("""SELECT 1 FROM issues WHERE repository_id=?

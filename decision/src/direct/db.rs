@@ -125,11 +125,22 @@ impl Db {
         let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = t.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            matches!(version, 2 | 12 | 13 | 14)
+            matches!(version, 2 | 12 | 13 | 14 | 16)
                 && t.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == 0x4147464d,
             "db"
         );
-        t.execute_batch(include_str!("schema.sql"))?;
+        if version == 16 {
+            ensure!(
+                !t.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM native_log WHERE event='quarantine' AND repo!=?)",
+                    [repo],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "quarantine owner"
+            );
+        } else {
+            t.execute_batch(include_str!("schema.sql"))?;
+        }
         let boundary = t.query_row(
             "SELECT enrolled_at FROM project_boundaries WHERE repository_id=?",
             [repo],
@@ -230,6 +241,9 @@ impl Db {
       AND (event='observed' OR json_extract(payload,'$.kind') IN ('handoff','archive','park') OR json_extract(payload,'$.generation')=?))",
       params![repo,row.n,s(&op["effect"]),s(&op["intent"]),row.g],|r|r.get::<_,bool>(0))?;
         ensure!(!same, "regressed");
+        // A late receipt must never turn a stale read into a second identical send.
+        ensure!(!t.query_row("SELECT EXISTS(SELECT 1 FROM native_log WHERE repo=? AND num=? AND event='quarantine' AND json_extract(payload,'$.effect')=?)",
+            params![repo,row.n,s(&op["effect"])],|r|r.get::<_,bool>(0))?,"quarantined effect");
         let count=t.query_row("SELECT count(*) FROM native_log WHERE repo=? AND num=? AND event='replan' AND json_extract(payload,'$.generation')=?",[repo,row.n,row.g],|r|r.get::<_,i64>(0))?;
         op["replans"] = json!(count);
         op["id"] = json!(t.query_row("SELECT lower(hex(randomblob(32)))", [], |r| {
@@ -245,6 +259,47 @@ impl Db {
         audit(&t, &op, "prepared")?;
         t.commit()?;
         Ok(op)
+    }
+    pub fn quarantine(&mut self, request: &V) -> Result<()> {
+        let repo = self.repo;
+        let n = id(&request["num"])?;
+        let row = self.row(n)?;
+        let mut op = row.op.clone();
+        let rev = id(&request["revision"])?;
+        let ticket = id(&request["ticket"])?;
+        ensure!(
+            request["repo"] == repo
+                && request["live"] == row.g
+                && op["repo"] == repo
+                && op["num"] == n
+                && op["version"] == 14
+                && op["phase"] == "sent"
+                && op["review"] == true
+                && op["attempt"] == 3
+                && matches!(s(&op["kind"]), "status" | "handoff")
+                && op["quarantine"].is_null()
+                && id(&op["generation"])? <= row.g
+                && id(&op["due"])? <= now()
+                && op["revision"] == rev
+                && op["id"] == request["id"]
+                && s(&op["id"]).len() == 64
+                && s(&op["effect"]).len() == 64
+                && s(&op["card"]).len() == 64,
+            "quarantine"
+        );
+        let t = self.transaction(&row)?;
+        let uid = std::fs::metadata("/proc/self")?.uid();
+        op["quarantine"] = json!({"uid":uid,"ticket":ticket,"live":row.g,"checks":0,"at":now()});
+        op["revision"] = json!(rev.checked_add(1).context("revision")?);
+        require_one(t.execute("UPDATE native_ops SET revision=revision+1,payload=? WHERE repo=? AND num=? AND id=? AND revision=? AND review=1 AND due<=?
+            AND EXISTS(SELECT 1 FROM issues WHERE repository_id=? AND issue_number=? AND retry_after>=253402300799 AND error_code=?)
+            AND EXISTS(SELECT 1 FROM native_log l WHERE l.id=native_ops.id AND l.revision=native_ops.revision AND l.payload=native_ops.payload)",
+            params![op.to_string(),repo,n,s(&op["id"]),rev,now(),repo,n,format!("v14-{}",s(&op["kind"]))])?)?;
+        audit(&t, &op, "quarantine")?;
+        // A pre-v16 reader cannot enforce the durable post-observation barrier.
+        t.execute_batch("PRAGMA user_version=16")?;
+        t.commit()?;
+        Ok(())
     }
     pub fn save(&mut self, row: &Row, op: &mut V, event: &str, finish: bool) -> Result<()> {
         let repo = self.repo;

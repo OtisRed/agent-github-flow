@@ -5,6 +5,7 @@ import sqlite3
 
 from agf.archive.cleanup_evidence import read_cleanup
 from agf.deployment.source import pull_request_merge_oid
+from agf.issues.protected import archive_token
 from mvp_credentials import AppToken, read_private_file
 from agf.issues.decision import _date, _id
 from mvp_errors import GitHubRequestError
@@ -182,7 +183,7 @@ def archive_evidence(config, project, private_key, *, transport=request):
 
 
 def main():
-    from agf.controller.service import _load
+    from agf.controller.service import _load_archive as _load
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repository", help="Enrolled OWNER/REPO")
@@ -199,7 +200,7 @@ def main():
                          read_private_file(config["app_key_path"]), purpose="archive_proof")
         github = GitHub(repository_id=repo_id, owner=project["owner"], repository=project["repository"],
                         project_owner=project["project_owner"], project_number=project["project_number"],
-                        app_token=token, project_token=read_private_file(config["project_token_path"]).strip().decode())
+                        app_token=token, project_token=archive_token(config, read_private_file))
 
         def status(issue):
             card = github.read(repo_id, issue)

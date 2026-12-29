@@ -7,7 +7,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mvp_credentials import AppToken, read_private_file
 from mvp_github import GitHub
-from agf.controller.service import _load
+from agf.controller.service import _load_archive as _load
+from agf.issues.protected import archive_token
 
 
 def main():
@@ -17,7 +18,7 @@ def main():
     repository_id, issue_number = int(sys.argv[2]), int(sys.argv[3])
     project = next(p for p in config["projects"] if p["repository_id"] == repository_id)
     key = read_private_file(config["app_key_path"])
-    token = read_private_file(config["project_token_path"]).decode("utf-8").strip()
+    token = archive_token(config, read_private_file)
     app = AppToken(config["app_id"], config["installation_id"], repository_id, key)
     app()
     print(json.dumps({"scoped_app_token": "issued"}), flush=True)

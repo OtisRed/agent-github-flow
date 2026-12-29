@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 
 from agf.archive.policy import done_inventory, done_items
+from agf.issues.protected import archive_token
 from mvp_credentials import AppToken, read_private_file
 from agf.github.transport import request
 from mvp_github import GitHub
@@ -140,7 +141,7 @@ def _client(config, project, key):
     app = AppToken(config["app_id"], config["installation_id"], rid, key)
     client = GitHub(repository_id=rid, owner=project["owner"], repository=project["repository"],
                     project_owner=project["project_owner"], project_number=project["project_number"],
-                    app_token=app, project_token=read_private_file(config["project_token_path"]).decode().strip(),
+                    app_token=app, project_token=archive_token(config, read_private_file),
                     transport=counted)
     return client, app, counted, counter
 
@@ -286,7 +287,7 @@ def scan(config, project, key, *, after=None):
 
 
 def main():
-    from agf.controller.service import _load, _lock
+    from agf.controller.service import _load_archive as _load, _lock
     parser = argparse.ArgumentParser()
     parser.add_argument("--publish", action="store_true")
     parser.add_argument("--after", type=int, help="Continue a read-only scan after this issue number.")

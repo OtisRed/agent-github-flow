@@ -60,9 +60,21 @@ def prepare(db, key, generation, kind, binding, now):
 
 
 class Journal:
+    def direct_schema(self):
+        with closing(self._connect()) as db:
+            return db.execute("PRAGMA user_version").fetchone()[0] in (14,16)
+
+    def fallback_fenced(self, repo, num):
+        with closing(self._connect()) as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] not in (14,16):
+                return False
+            return bool(db.execute("""SELECT 1 FROM native_ops WHERE repo=? AND num=?
+                UNION ALL SELECT 1 FROM native_log WHERE repo=? AND num=? AND event='quarantine'
+                LIMIT 1""",(repo,num,repo,num)).fetchone())
+
     def guarded(self):
         with closing(self._connect()) as db:
-            return db.execute("PRAGMA user_version").fetchone()[0] in (12,13,14)
+            return db.execute("PRAGMA user_version").fetchone()[0] in (12,13,14,16)
 
     def history(self, identity):
         with closing(self._connect()) as db:
@@ -71,7 +83,7 @@ class Journal:
 
     def inspect_native(self):
         with closing(self._connect()) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] not in (12,13,14):
+            if db.execute("PRAGMA user_version").fetchone()[0] not in (12,13,14,16):
                 return []
             return [dict(json.loads(r[0]), live=r[1]) for r in db.execute("""SELECT payload,generation
                 FROM native_ops JOIN issues ON repo=repository_id AND num=issue_number ORDER BY repo,num""")]
@@ -80,6 +92,7 @@ class Journal:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             check(db.execute("PRAGMA user_version").fetchone()[0] in (12,13,14))
+            check(not db.execute("SELECT 1 FROM native_log WHERE event='quarantine' LIMIT 1").fetchone())
             check(not db.execute("SELECT 1 FROM native_ops LIMIT 1").fetchone())
             check(not db.execute("""SELECT 1 FROM issues WHERE uncertain_since IS NOT NULL
                 OR error_code GLOB 'v1[1234]-*' OR retry_after>=253402300799

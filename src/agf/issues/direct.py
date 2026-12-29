@@ -5,6 +5,7 @@ import socket
 import threading
 import stat
 from agf.issues.project_gate import Gate
+from agf.issues import protected
 import subprocess
 import sys
 import time
@@ -13,13 +14,18 @@ from pathlib import Path
 from agf.issues.rust_decision import require, _id, _unique
 
 KEY = "rust_direct_repository_id"
-BINARY = Path("/opt/agent-github-flow-mvp/worker-v15/agf-decision-v1")
+BINARY = Path("/opt/agent-github-flow-mvp/worker-v16/agf-decision-v1")
 FIELDS = ("owner", "repository", "repository_id", "trusted_author_ids", "enrolled_at",
           "project_owner", "project_number", "pr_flow_enabled", "pr_flow_enrolled_at", "pr_flow_app_author_id")
 
 
 def selection(config, old):
-    require(not any(k.startswith("rust_direct") and k != KEY for k in config))
+    protected.profile(config)
+    require(not any(k.startswith("rust_direct") and k not in (KEY,protected.PROFILE) for k in config))
+    require(not any(k.startswith(("project_token_", "project_credential_", "credential_profile")) and k != "project_token_path"
+                    for k in config))
+    require(not any(k.startswith(("project_token_", "project_credential_"))
+                    for p in config["projects"] for k in p))
     require(not any(k.startswith("rust_direct") for p in config["projects"] for k in p))
     if KEY not in config:
         return None
@@ -67,11 +73,11 @@ class Direct:
                     and not m.st_mode & 0o6022 and m.st_mode & 0o100)
             self.pipe, peer = socket.socketpair()
             with peer:
-                self.child = subprocess.Popen([f"/proc/self/fd/{fd}", "issue-direct-v15"],
+                self.child = subprocess.Popen([f"/proc/self/fd/{fd}", "issue-direct-v16"],
                     cwd="/", env={}, start_new_session=True, pass_fds=(fd,lock),
                     stdin=peer, stdout=peer, stderr=subprocess.DEVNULL)
         try:
-            require(self.exchange(setup) == {"kind":"ready","repo":self.repo,"version":15})
+            require(self.exchange(setup) == {"kind":"ready","repo":self.repo,"version":16})
         except BaseException:
             self.close()
             raise

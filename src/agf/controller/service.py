@@ -29,7 +29,7 @@ from agf.controller.reconciliation import (
 from agf.controller.store import Store
 from agf.issues.worker import process_one
 from agf.issues.rust_decision import selection
-from agf.issues import direct, native, project_gate
+from agf.issues import direct, native, project_gate, protected
 from agf.promotion.prefix_plan import SHA
 from agf.promotion.schedule import promotion_mode, run_promotions
 from agf.promotion.executor import forward_sync_retry_due, notice_retry_due, run_prepared_promotion
@@ -210,10 +210,22 @@ def _validate_admission(project):
 
 def _load(path):
     def unique_selection(pairs):
-        if any(sum(k == key for k, _ in pairs) > 1 for key in ("rust_decision_repository_id", native.KEY, direct.KEY)):
+        if any(sum(k == key for k, _ in pairs) > 1 for key in ("rust_decision_repository_id", native.KEY, direct.KEY, protected.PROFILE, "project_token_path", "projects")):
             raise ValueError("Duplicate Rust decision selection")
         return dict(pairs)
     return validate_config(json.loads(read_private_file(path), object_pairs_hook=unique_selection))
+
+
+def _load_archive(path):
+    config = _load(path)
+    state = Store(config["state_path"])
+    # Never use any marker supplied in user JSON. Bind the actual local store.
+    guarded = direct.KEY in config or state.direct_schema()
+    protected.check(guarded or protected.PROFILE not in config, "unguarded-fallback")
+    config["_protected_archive_store"] = state if guarded else None
+    if guarded:
+        protected.readiness(config["project_token_path"], protected.profile(config))
+    return config
 
 
 def initialize(config):
@@ -246,6 +258,7 @@ def run(config):
     owner = native.selection(config, selected)
     engine = native.Worker(owner) if owner else None
     selected_direct = direct.selection(config, owner or selected)
+    project_token = project_gate.memory_token(config["project_token_path"], protected.profile(config)) if selected_direct else None
     child = None
     state = Path(config["state_path"])
     _private_directory(state.parent)
@@ -264,14 +277,16 @@ def run(config):
     try:
         store = Store(state)
         if selected_direct is None:
+            if store.direct_schema() is True:
+                project_token = project_gate.memory_token(config["project_token_path"], protected.profile(config))
+            elif protected.PROFILE in config:
+                raise protected.NotReady("unguarded-fallback")
             store.next_pending()  # fail closed on a missing or incompatible database
         if owner is not None:
             store.bind_native(owner)
         store.enable_scheduling()
         webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
-        if selected_direct:
-            project_token = project_gate.memory_token(config["project_token_path"])
-        else:
+        if project_token is None:
             project_token = Credential(read_private_file(config['project_token_path']).decode('utf-8').strip(), 'project-pat')
         private_key = load_app_private_key(read_private_file(config["app_key_path"]))
         registry = validate_registry([(config["installation_id"], p["repository_id"]) for p in config["projects"]])
@@ -540,6 +555,8 @@ def operations(config, args):
                 raise ValueError("Disable worker first")
             store.downgrade()
             return
+        if args.action == "quarantine-native" and not direct_id:
+            raise ValueError("Direct owner required")
         if direct_id:
             project, = [p for p in config["projects"] if p["repository_id"] == direct_id]
             op, = [o for o in store.inspect_native() if o["repo"] == direct_id and o["id"] == args.operation
@@ -547,11 +564,25 @@ def operations(config, args):
                    and o["due"] <= time.time()]
             if not args.ticket or args.ticket <= 0:
                 raise ValueError("Missing change number")
+            protected_token = project_gate.memory_token(config["project_token_path"], protected.profile(config))
+            if args.action == "quarantine-native":
+                if args.issue != op["num"]:
+                    raise ValueError("Issue mismatch")
+                child = direct.Direct(state,fd,project,None,project_token=protected_token)
+                try:
+                    reply = child.exchange(dict(action="quarantine",repo=direct_id,num=args.issue,
+                        id=args.operation,revision=args.revision,live=args.generation,ticket=args.ticket))
+                    if reply != {"kind":"quarantined"}:
+                        raise ValueError("Not quarantined")
+                    print("FLOW quarantine: unresolved; no replay")
+                    return
+                finally:
+                    child.close()
             key = load_app_private_key(read_private_file(config["app_key_path"]))
             app_args = config["app_id"], config["installation_id"], direct_id, key
             pr = AppToken(*app_args,purpose="pr_handoff") if project.get("pr_flow_enabled") else None
             child = direct.Direct(state,fd,project,AppToken(*app_args),pr,
-                                  project_token=project_gate.memory_token(config["project_token_path"]))
+                                  project_token=protected_token)
             try:
                 result = child.perform("confirm",key=dict(repository_id=direct_id,issue_number=op["num"],generation=args.generation),
                                        manual=dict(id=args.operation,revision=args.revision,live=args.generation,ticket=args.ticket))
@@ -594,15 +625,21 @@ def operations(config, args):
 def main():
     parser = argparse.ArgumentParser(description="Private agent-github-flow MVP service")
     parser.add_argument("action", choices=("initialize", "initialize-deployment", "migrate-v1", "run",
-                                           "inspect-native", "confirm-native", "downgrade-native"))
+                                           "inspect-native", "confirm-native", "downgrade-native", "quarantine-native", "readiness-native"))
     parser.add_argument("--operation")
-    for flag in ("revision", "generation", "ticket"):
+    for flag in ("revision", "generation", "ticket", "issue"):
         parser.add_argument("--"+flag, type=int)
     parser.add_argument("config", help="Path to a private service-owned JSON config")
     args = parser.parse_args()
     try:
         config = _load(args.config)
-        if args.action.endswith("-native"):
+        if args.action in ("initialize","initialize-deployment","migrate-v1") and protected.PROFILE in config:
+            protected.check(direct.KEY in config, "unguarded-fallback")
+        if direct.KEY in config and args.action in ("initialize","initialize-deployment","migrate-v1"):
+            protected.readiness(config["project_token_path"], protected.profile(config))
+        if args.action == "readiness-native":
+            print("FLOW storage and process ready:", protected.readiness(config["project_token_path"], protected.profile(config)))
+        elif args.action.endswith("-native"):
             operations(config, args)
         elif args.action == "initialize":
             initialize(config)
@@ -616,6 +653,8 @@ def main():
             migrate_v1(config)
         else:
             run(config)
+    except protected.NotReady as exc:
+        raise SystemExit("FLOW protection blocked: " + str(exc)) from None
     except Exception as exc:
         # Do not print file contents, tokens, paths or HTTP response bodies.
         raise SystemExit("FLOW service failed: " + type(exc).__name__) from None

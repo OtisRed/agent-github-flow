@@ -354,9 +354,20 @@ impl Engine {
                     && id(&manual["ticket"]).is_ok(),
                 "manual"
             );
-            let reviews = op["reviews"].as_i64().unwrap_or(0);
-            ensure!(reviews < 3, "operator budget");
-            op["reviews"] = json!(reviews + 1);
+            if op["quarantine"].is_object() {
+                let checks = op["quarantine"]["checks"].as_u64().context("checks")?;
+                ensure!(
+                    checks < 3
+                        && op["phase"] == "sent"
+                        && op["quarantine"]["ticket"] != manual["ticket"],
+                    "late budget"
+                );
+                op["quarantine"]["checks"] = json!(checks + 1);
+            } else {
+                let reviews = op["reviews"].as_i64().unwrap_or(0);
+                ensure!(reviews < 3, "operator budget");
+                op["reviews"] = json!(reviews + 1);
+            }
             op["ticket"] = manual["ticket"].clone();
             op["uid"] = json!(std::fs::metadata("/proc/self")?.uid());
         }
@@ -371,8 +382,9 @@ impl Engine {
         self.api.verify()?;
         let a = self.observe(row, &op)?;
         let b = self.observe(row, &op)?;
+        lease(&self.api.cfg)?;
         op["evidence"] = json!([[a.0, a.1, a.2], [b.0, b.1, b.2]]);
-        let event = if a == b && a.1 {
+        let event = if a == b && a.1 && a.2 {
             "observed"
         } else if a == b && a.2 && op["phase"] == "prepared" && op["generation"] != row.g {
             "superseded"
@@ -408,7 +420,11 @@ impl Engine {
         ensure!(key["repository_id"] == self.db.repo, "owner");
         let row = self.db.row(id(&key["issue_number"])?)?;
         if row.g != id(&key["generation"])? {
-            return Ok("rescan");
+            return Ok(if manual.is_null() {
+                "rescan"
+            } else {
+                "waiting"
+            });
         }
         if !row.op.is_null() {
             return self.recover(&row, manual);
@@ -450,6 +466,10 @@ impl Engine {
                 self.api.cause = "rate-deferred";
                 self.selected = V::Null;
                 "waiting"
+            }
+            "quarantine" => {
+                self.db.quarantine(&cmd)?;
+                return Ok(json!({"kind":"quarantined"}));
             }
             "pick" => {
                 row = self.db.ready(&cmd["rotation"])?;
@@ -498,7 +518,7 @@ pub fn serve() -> Result<()> {
     let mut worker = Engine::start(frame(&mut input)?)?;
     send(
         &mut output,
-        json!({"kind":"ready","repo":worker.db.repo,"version":15}),
+        json!({"kind":"ready","repo":worker.db.repo,"version":16}),
     )?;
     loop {
         let cmd = frame(&mut input)?;

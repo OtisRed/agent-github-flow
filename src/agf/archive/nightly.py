@@ -88,6 +88,10 @@ class NightlyArchive:
         return False
 
     def _one(self, repo, candidate, progress):
+        if self.store and not (self.direct and repo==self.direct.repo):
+            from agf.controller.store import Store
+            if isinstance(self.store,Store) and self.store.fallback_fenced(repo,candidate[0]):
+                return "skipped"
         client = self.clients[repo]
         options = dict(evidence=self.evidence.get(repo), progress=progress)
         if self.direct and repo==self.direct.repo:
