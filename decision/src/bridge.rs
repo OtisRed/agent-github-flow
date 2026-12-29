@@ -34,8 +34,7 @@ fn reopen(row: &V) -> Result<V> {
     date(created)?;
     Ok(json!({"id":id(number)?,"created_at":created}))
 }
-fn decide(raw: &[u8]) -> Result<V> {
-    let frame: V = serde_json::from_slice(raw)?;
+pub(super) fn projected(frame: &V) -> Result<V> {
     let [
         version,
         nonce,
@@ -46,7 +45,7 @@ fn decide(raw: &[u8]) -> Result<V> {
         latest,
         prior,
         rows,
-    ] = list(&frame)?.as_slice()
+    ] = list(frame)?.as_slice()
     else {
         bail!("shape")
     };
@@ -79,6 +78,10 @@ fn decide(raw: &[u8]) -> Result<V> {
         .as_object_mut()
         .context("decision")?
         .remove("comment_digest");
+    Ok(decision)
+}
+fn decide(raw: &[u8]) -> Result<V> {
+    let decision = projected(&serde_json::from_slice(raw)?)?;
     Ok(json!([1, hex::encode(Sha256::digest(raw)), decision]))
 }
 fn process(args: &[String], input: impl Read) -> Result<V> {

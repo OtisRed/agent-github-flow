@@ -146,6 +146,9 @@ def collect_in_background(store, clients, repository_ids, stop, *, startup=False
                 client, enrolled_at = clients[repository_id]
                 started = time.monotonic()
                 try:
+                    from agf.issues.project_gate import Pool
+                    if isinstance(getattr(client,"transport",None), Pool):
+                        client.transport.begin(1000)
                     known = store.known_issue_numbers(repository_id)
                     with request_scope('scan', repository_id):
                         options = {"proofs": store.startup_proofs(repository_id)} if startup else {}

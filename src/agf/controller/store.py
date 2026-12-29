@@ -4,6 +4,7 @@ The receiver and the single worker must use the same protected database. A
 pending generation is acknowledged only after processing, so a crash or an
 event arriving during work cannot silently acknowledge the newer event.
 """
+from agf.controller import journal
 import os
 import re
 import sqlite3
@@ -17,6 +18,8 @@ from pathlib import Path
 APPLICATION_ID = 0x4147464D
 SCHEMA_VERSION = 2
 UNCERTAIN_WAIT_SECONDS = 120
+# Old readers see a future deadline, never a permission to repeat a v11 effect.
+NATIVE_FENCE = 253402300799
 
 QUEUE_SQL = """CREATE TABLE work_queue (
     position INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,13 +76,15 @@ def checkpoint_status(expected_id, expected_digest, comment):
     return "unchanged" if hmac.compare_digest(expected_digest, actual) else "changed"
 
 
-class Store:
+class Store(journal.Journal):
     """A store with explicit initialization; a missing database is an error."""
 
     def __init__(self, path, *, clock=time.time):
         self.path = Path(path).absolute()
         self.clock = clock
         self.scheduled = False
+        self.native_repository = None
+        self.live_worker = None
 
     def initialize(self):
         """Create once, explicitly. Never use this to recover lost state."""
@@ -158,7 +163,7 @@ class Store:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA synchronous=FULL")
             if (db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
-                    or db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION):
+                    or db.execute("PRAGMA user_version").fetchone()[0] not in (SCHEMA_VERSION, 12, 13, 14, 16)):
                 raise ValueError("Unknown or incomplete MVP database")
             return db
         except BaseException:
@@ -203,6 +208,9 @@ class Store:
     def enqueue(self, repository_id, issue_number, *, scan=False):
         """Commit a wakeup before the caller returns a successful response."""
         key = (_positive(repository_id), _positive(issue_number))
+        worker = self.live_worker
+        if not scan and worker is not None and worker.wake(*key):
+            return
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""INSERT INTO issues (repository_id, issue_number, generation)
@@ -234,7 +242,7 @@ class Store:
                 source.backup(destination)
                 if (destination.execute("PRAGMA quick_check").fetchone()[0] != "ok"
                         or destination.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
-                        or destination.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION):
+                        or destination.execute("PRAGMA user_version").fetchone()[0] not in (SCHEMA_VERSION, 12, 13, 14, 16)):
                     raise ValueError("Invalid backup")
             with open(temporary, "rb+") as output:
                 os.fsync(output.fileno())
@@ -256,8 +264,16 @@ class Store:
             ready = """ FROM work_queue JOIN issues USING (repository_id, issue_number)
                 WHERE generation > completed_generation AND generation > blocked_generation
                   AND (uncertain_since IS NULL OR uncertain_since <= ?)
-                  AND (retry_after IS NULL OR retry_after <= ?)"""
+                  AND (retry_after IS NULL OR retry_after <= ?"""
             args = (now - UNCERTAIN_WAIT_SECONDS, now)
+            if self.native_repository:
+                ready += """ OR (repository_id=? AND EXISTS (SELECT 1 FROM native_ops
+                    WHERE repo=issues.repository_id AND num=issues.issue_number AND due<=? AND review=0))"""
+                args += (self.native_repository, now)
+            ready += ")"
+            if db.execute("PRAGMA user_version").fetchone()[0] == 16:
+                ready += """ AND NOT EXISTS (SELECT 1 FROM native_log
+                    WHERE repo=issues.repository_id AND num=issues.issue_number AND event='quarantine')"""
             if rotation is None:
                 row = db.execute("SELECT issues.*" + ready + " ORDER BY position LIMIT 1", args).fetchone()
             else:
@@ -328,8 +344,9 @@ class Store:
         if type(seconds) is not int or not 1 <= seconds <= 3600:
             raise ValueError("Invalid retry delay")
         with closing(self._connect()) as db, db:
-            result = db.execute("UPDATE issues SET retry_after=? WHERE repository_id=? AND issue_number=?",
-                                (self.clock() + seconds, *key))
+            result = db.execute("""UPDATE issues SET retry_after=CASE WHEN retry_after>=? THEN ? ELSE 0 END + ?
+                                WHERE repository_id=? AND issue_number=?""",
+                                (NATIVE_FENCE, NATIVE_FENCE, self.clock() + seconds, *key))
             if result.rowcount != 1:
                 raise ValueError("Unknown issue")
 
@@ -338,8 +355,9 @@ class Store:
         key = (_positive(repository_id), _positive(issue_number))
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            result = db.execute("""UPDATE issues SET generation=generation+1, retry_after=NULL
-                                   WHERE repository_id=? AND issue_number=?""", key)
+            result = db.execute("""UPDATE issues SET generation=generation+1,
+                                   retry_after=CASE WHEN retry_after>=? THEN retry_after END
+                                   WHERE repository_id=? AND issue_number=?""", (NATIVE_FENCE, *key))
             if result.rowcount != 1:
                 raise ValueError("Unknown issue")
             self._queue(db, key, True)
@@ -383,6 +401,70 @@ class Store:
             if result.rowcount != 1:
                 raise ValueError("No pending issue or existing uncertain write")
 
+    def bind_native(self, repository_id):
+        if repository_id is not None:
+            with closing(self._connect()) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA user_version").fetchone()[0] in (13,14,16):
+                    raise ValueError("Drain direct mode first")
+                journal.install(db)
+                pending = db.execute("""SELECT 1 FROM issues WHERE repository_id=?
+                    AND (uncertain_since IS NOT NULL OR retry_after>=? OR error_code GLOB 'v1[12]-*')
+                    AND NOT EXISTS (SELECT 1 FROM native_ops WHERE repo=repository_id AND num=issue_number)
+                    LIMIT 1""", (_positive(repository_id), NATIVE_FENCE)).fetchone()
+                if pending:
+                    raise ValueError("Resolve legacy intents before v12")
+        self.native_repository = repository_id
+
+    def reserve_native(self, row, effect, decision=None, *, binding=None, nightly=False):
+        """Compare-and-set against this exact pending generation before any remote mutation."""
+        repo = row["repository_id"]
+        if repo != self.native_repository or effect not in ("status", "handoff", "archive"):
+            raise ValueError("Wrong owner")
+        d = decision or {}
+        _checkpoint(d.get("comment_id"), d.get("comment_digest"))
+        status = effect == "status"
+        if status != bool(d.get("status")):
+            raise ValueError("Missing target")
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if binding and db.execute("""SELECT 1 FROM native_log WHERE repo=? AND num=?
+                    AND (event IN ('observed','observed-newer') OR (event='receipt'
+                         AND (?='handoff' OR json_extract(payload,'$.generation')=?)))
+                    AND json_extract(payload,'$.effect')=? AND json_extract(payload,'$.intent')=? LIMIT 1""",
+                    (repo, row["issue_number"], effect, row["generation"],
+                     binding.get("effect"), binding.get("intent"))).fetchone():
+                if not nightly:
+                    key = repo, row["issue_number"]
+                    db.execute("""UPDATE issues SET blocked_generation=generation,error_code='recovered-input-regressed'
+                        WHERE repository_id=? AND issue_number=? AND generation=? AND uncertain_since IS NULL
+                        AND (retry_after IS NULL OR retry_after<?)""", (*key, row["generation"], NATIVE_FENCE))
+                    self._requeue(db, key)
+                return False
+            if nightly:
+                key = repo, row["issue_number"]
+                changed = db.execute("""UPDATE issues SET generation=generation+1 WHERE repository_id=?
+                    AND issue_number=? AND generation=? AND generation=completed_generation
+                    AND uncertain_since IS NULL AND error_code IS NULL AND retry_after IS NULL""",
+                    (*key, row["generation"]))
+                if not changed.rowcount:
+                    return False
+                row = dict(row, generation=row["generation"]+1)
+                self._queue(db, key, False)
+            result = db.execute("""UPDATE issues SET error_code=?, retry_after=?, uncertain_since=?,
+                uncertain_generation=?, uncertain_target=?, uncertain_comment_id=?, uncertain_comment_digest=?
+                WHERE repository_id=? AND issue_number=? AND generation=?
+                AND generation>completed_generation AND generation>blocked_generation
+                AND uncertain_since IS NULL AND (retry_after IS NULL OR retry_after<?)""",
+                ("v12-" + effect, NATIVE_FENCE, self.clock() if status else None,
+                 row["generation"] if status else None, d.get("status"), d.get("comment_id"), d.get("comment_digest"),
+                 repo, row["issue_number"], row["generation"], NATIVE_FENCE))
+            if not result.rowcount:
+                return False
+            if not binding:
+                raise ValueError("Missing operation identity")
+            return journal.prepare(db, (repo, row["issue_number"]), row["generation"], effect, binding, self.clock())
+
     def recovery_ready(self, repository_id, issue_number):
         """Time gate only; the caller must also re-read GitHub before retry."""
         key = (_positive(repository_id), _positive(issue_number))
@@ -403,10 +485,12 @@ class Store:
             raise ValueError("Expected a verified observation")
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("""SELECT uncertain_since FROM issues
+            row = db.execute("""SELECT uncertain_since, error_code FROM issues
                 WHERE repository_id=? AND issue_number=?""", key).fetchone()
             if row is None or row[0] is None:
                 raise ValueError("No uncertain write")
+            if row[1] in ("v11-status", "v12-status"):
+                raise ValueError("Journal required")
             if not target_observed and self.clock() - row[0] < UNCERTAIN_WAIT_SECONDS:
                 raise ValueError("Uncertain write is still within the waiting interval")
             result = db.execute("""UPDATE issues SET

@@ -4,7 +4,11 @@ use serde_json::{Value as V, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, io::Read};
 mod bridge;
+#[cfg(target_os = "linux")]
+mod direct;
 mod policy;
+#[cfg(target_os = "linux")]
+mod worker;
 fn s(x: &V) -> &str {
     x.as_str().unwrap_or("")
 }
@@ -26,7 +30,19 @@ fn re(p: &str) -> Regex {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    ensure!(args.first().map(String::as_str) == Some("issue-decision-v1"), "command");
+    #[cfg(target_os = "linux")]
+    if args == ["issue-direct-v16"] {
+        return direct::serve().map_err(|_| anyhow::anyhow!("direct worker stopped"));
+    }
+    #[cfg(target_os = "linux")]
+    if args == ["issue-worker-v12"] {
+        return worker::serve(std::io::stdin().lock(), std::io::stdout().lock())
+            .map_err(|_| anyhow::anyhow!("worker stopped"));
+    }
+    ensure!(
+        args.first().map(String::as_str) == Some("issue-decision-v1"),
+        "command"
+    );
     println!("{}", bridge::run(&args[1..])?);
     Ok(())
 }

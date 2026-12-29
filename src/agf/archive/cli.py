@@ -6,10 +6,11 @@ from datetime import datetime, timezone
 
 from agf.archive.promotion_evidence import archive_evidence
 from agf.archive.policy import archive_candidates, archive_one
+from agf.issues.protected import archive_token
 from mvp_credentials import AppToken, read_private_file
 from mvp_errors import GitHubRequestError
 from mvp_github import GitHub
-from agf.controller.service import _load, _lock
+from agf.controller.service import _load_archive as _load, _lock
 from agf.controller.store import Store
 
 
@@ -23,7 +24,7 @@ def main():
     if (args.apply and args.issue is None) or (args.issue is not None and args.issue <= 0):
         parser.error("Supply one positive issue number for --apply")
 
-    lock = None
+    lock = owner = None
     try:
         config = _load(args.config)
         project, = [project for project in config["projects"]
@@ -35,11 +36,18 @@ def main():
             parser.exit(1, "Evidence-based archiving is not enabled for this repository.\n")
 
         repo_id = project["repository_id"]
+        state = config.get("_protected_archive_store")
+        if args.apply and state is not None:
+            if config.get("rust_direct_repository_id") == repo_id:
+                parser.exit(1, "Use the direct archive owner.\n")
+            owner = _lock(config["state_path"] + ".lock")
+            if state.fallback_fenced(repo_id,args.issue):
+                parser.exit(1, "Native archive fence.\n")
         key = read_private_file(config["app_key_path"])
         token = AppToken(config["app_id"], config["installation_id"], repo_id, key, purpose="archive_proof")
         github = GitHub(repository_id=repo_id, owner=project["owner"], repository=project["repository"],
                         project_owner=project["project_owner"], project_number=project["project_number"],
-                        app_token=token, project_token=read_private_file(config["project_token_path"]).strip().decode())
+                        app_token=token, project_token=archive_token(config, read_private_file))
         evidence = archive_evidence(config, project, key)
         if args.apply:
             try:
@@ -62,6 +70,8 @@ def main():
     finally:
         if lock is not None:
             os.close(lock)
+        if owner is not None:
+            os.close(owner)
     print(json.dumps({"dry_run": not args.apply, "cards": results}, indent=2))
     return int(args.apply and results[0]["outcome"] != "archived")
 
