@@ -92,7 +92,10 @@ fn decision(x: &V, k: &V, p: &V) -> Result<V> {
     if !k["comment_id"].is_null() {
         id(&k["comment_id"])?;
         ensure!(
-            re("^[a-f0-9]{64}$").is_match(s(&k["comment_digest"])),
+            s(&k["comment_digest"]).len() == 64
+                && s(&k["comment_digest"])
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
             "digest"
         );
         let Some(c) = cs.iter().find(|c| c["id"] == k["comment_id"]) else {

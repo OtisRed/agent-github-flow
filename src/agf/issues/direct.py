@@ -1,0 +1,195 @@
+"""Single lease supervisor and fixed personal-Project capability channel."""
+import json
+import os
+import socket
+import threading
+import stat
+from agf.issues.project_gate import Gate
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from agf.issues.rust_decision import require, _id, _unique
+
+KEY = "rust_direct_repository_id"
+BINARY = Path("/opt/agent-github-flow-mvp/worker-v15/agf-decision-v1")
+FIELDS = ("owner", "repository", "repository_id", "trusted_author_ids", "enrolled_at",
+          "project_owner", "project_number", "pr_flow_enabled", "pr_flow_enrolled_at", "pr_flow_app_author_id")
+
+
+def selection(config, old):
+    require(not any(k.startswith("rust_direct") and k != KEY for k in config))
+    require(not any(k.startswith("rust_direct") for p in config["projects"] for k in p))
+    if KEY not in config:
+        return None
+    repo = config[KEY]
+    matches = [p for p in config["projects"] if p["repository_id"] == repo]
+    require(sys.platform == "linux" and _id(repo) and old is None and len(matches) == 1
+            and matches[0].get("status_enabled", True) is True)
+    return repo
+
+
+def _release_startup_pages():
+    # Return unused allocator pages after importing the controller. Never run
+    # this in the per-event loop or depend on allocator support for correctness.
+    try:
+        import ctypes
+        trim = ctypes.CDLL(None).malloc_trim
+        trim.argtypes = (ctypes.c_size_t,)
+        trim.restype = ctypes.c_int
+        trim(0)
+    except (ImportError, AttributeError, OSError):
+        pass
+
+
+class Direct:
+    def __init__(self, state, lock, project, app, pr=None, *, project_token):
+        self.repo = project["repository_id"]
+        self.app, self.pr = app, pr
+        self.offset = 0
+        self.gate = Gate(state,lock,project,project_token)
+        self.number = None
+        setup = {k:project[k] for k in FIELDS if k in project}
+        self.channel = threading.Lock()
+        self.closed = False
+        self.poisoned = False
+        identity = self.gate.identity
+        setup.update(state_path=str(state), lock_fd=lock,state_dev=identity.st_dev,state_ino=identity.st_ino)
+        self.start(setup, lock)
+        _release_startup_pages()
+
+    def start(self, setup, lock):
+        with open(BINARY, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as image:
+            fd = image.fileno()
+            m = os.fstat(fd)
+            require(stat.S_ISREG(m.st_mode) and m.st_uid in (0, os.geteuid())
+                    and not m.st_mode & 0o6022 and m.st_mode & 0o100)
+            self.pipe, peer = socket.socketpair()
+            with peer:
+                self.child = subprocess.Popen([f"/proc/self/fd/{fd}", "issue-direct-v15"],
+                    cwd="/", env={}, start_new_session=True, pass_fds=(fd,lock),
+                    stdin=peer, stdout=peer, stderr=subprocess.DEVNULL)
+        try:
+            require(self.exchange(setup) == {"kind":"ready","repo":self.repo,"version":15})
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        with self.channel:
+            self.closed = True
+            self.pipe.close()
+        self.gate.pool.conn.close()
+        try:
+            self.child.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.child.kill()
+            self.child.wait(timeout=3)
+
+    def read(self, n):
+        data = bytearray()
+        while len(data) < n:
+            chunk = self.pipe.recv(n-len(data))
+            require(chunk)
+            data.extend(chunk)
+        return data
+
+    def wake(self, repo, number):
+        # Only take the fast path if the command lane is idle. During HTTP the
+        # existing signed intake must still commit a newer generation immediately.
+        if repo != self.repo:
+            return False
+        require(not self.closed and not self.poisoned)
+        if not self.channel.acquire(False):
+            self.gate.check_owner()
+            return False
+        try:
+            require(self._exchange(dict(action="wake", repo=repo, number=number,
+                                        offset=self.offset)) == {"kind":"queued"})
+            return True
+        finally:
+            self.channel.release()
+
+    def exchange(self, cmd):
+        with self.channel:
+            return self._exchange(cmd)
+
+    def _exchange(self, cmd):
+        require(not self.closed and not self.poisoned)
+        try:
+            return self._roundtrip(cmd)
+        except BaseException:
+            # No retry or fallback after even a partial send.
+            self.poisoned = True
+            self.pipe.close()
+            raise
+
+    def _roundtrip(self, cmd):
+        deadline=time.monotonic()+65
+        message=cmd
+        for _ in range(10):
+            raw=json.dumps(message,separators=(",",":")).encode()
+            require(len(raw)<65536 and self.gate.client.project_token.encode() not in raw)
+            self.pipe.settimeout(max(0.001,deadline-time.monotonic()))
+            self.pipe.sendall(len(raw).to_bytes(4,"big")+raw)
+            packet = self.pipe.recv(4096)
+            require(packet)
+            if len(packet)<4:
+                packet += self.read(4-len(packet))
+            n=int.from_bytes(packet[:4],"big")
+            require(0<n<65536 and time.monotonic()<deadline)
+            require(len(packet)<=4+n)
+            body = packet[4:]
+            if len(body)<n:
+                body += self.read(n-len(body))
+            result=json.loads(body,object_pairs_hook=_unique)
+            require(type(result) is dict)
+            if "project" not in result:
+                return result
+            require(cmd.get("action") in ("run","confirm","park"))
+            message=self.gate.handle(result["project"])
+        raise ValueError("Frame budget")
+
+    def pick(self, rotation, store):
+        result = self.exchange(dict(action="pick",rotation=rotation,offset=self.offset))
+        if result["kind"] != "picked":
+            print("FLOW attention: direct queue unavailable",file=sys.stderr,flush=True)
+            return None
+        self.pick_metrics = result["rust"]
+        row = result["row"]
+        self.number=row["issue_number"] if row and row["repository_id"]==self.repo else None
+        if row and row["repository_id"] != self.repo:
+            return dict(store.get(row["repository_id"],row["issue_number"]),foreground=row["foreground"])
+        return row
+
+    def perform(self, action="run", **extra):
+        try:
+            auth = {"app":[self.app(),int(self.app._expires)]}
+            if self.pr:
+                auth["pr"] = [self.pr(),int(self.pr._expires)]
+        except Exception:
+            auth = {}
+            print("FLOW attention: direct grant unavailable",file=sys.stderr,flush=True)
+        n = extra.get("number",extra.get("key",{}).get("issue_number",self.number))
+        self.gate.begin(action,n,extra.get("proof"))
+        self.number=None
+        result = self.exchange(dict(action=action,auth=auth,offset=self.offset,**extra))
+        result["broker"]=dict(http=self.gate.pool.calls,mutations=self.gate.pool.writes)
+        require(result["kind"] in ("completed","rescan","blocked","waiting","read-failed","write-uncertain",
+                                   "awaiting-card","archived","refused"))
+        metrics = result.get("rust")
+        if metrics:
+            if action=="run":
+                metrics["sql_selects"] += self.pick_metrics["sql_selects"]
+            keys = ("http","mutations","sqlite_changes","sql_selects","pid")
+            require(set(metrics)==set(keys) and all(type(metrics[k]) is int for k in keys))
+        return result
+
+    def stage(self,number):
+        require(self.exchange(dict(action="stage",number=number))["kind"]=="staged")
+
+    def park(self,number,proof):
+        result=self.perform("park",number=number,proof=proof)
+        require(result["kind"]=="archived")
+        return "archived"
