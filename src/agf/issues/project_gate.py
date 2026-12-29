@@ -104,6 +104,7 @@ class Pool:
                 self.conn.request("POST" if body is not None else "GET", path,
                                   None if body is None else json.dumps(body).encode(),
                                   {"Authorization": "Bearer "+token, "X-GitHub-Api-Version": "2026-03-10",
+                                   "User-Agent": "agent-github-flow",
                                    "Accept": "application/vnd.github+json", "Content-Type": "application/json"})
                 r = self.conn.getresponse()
                 length = r.length
