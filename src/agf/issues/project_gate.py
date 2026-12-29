@@ -81,9 +81,14 @@ class _Response(http.client.HTTPResponse):
 
 class Pool:
     """One origin, no proxy/redirect, no automatic retry, bounded response."""
+    # GitHub closed idle connections after 30 s on the pilot host.
+    # Retire the socket before sending anything, including a mutation.
+    MAX_IDLE_SECONDS = 20
+
     def __init__(self):
         self.conn = http.client.HTTPSConnection("api.github.com", timeout=10, context=_tls_context())
         self.conn.set_debuglevel(0)
+        self.last_read = None
         self.begin()
 
     def begin(self, limit=128):
@@ -101,6 +106,8 @@ class Pool:
             if body and body.get("query") in (STATUS_MUTATION, ARCHIVE_MUTATION, UNARCHIVE_MUTATION):
                 self.writes += 1
             try:
+                if self.last_read is not None and time.monotonic() - self.last_read >= self.MAX_IDLE_SECONDS:
+                    self.conn.close()
                 self.conn.request("POST" if body is not None else "GET", path,
                                   None if body is None else json.dumps(body).encode(),
                                   {"Authorization": "Bearer "+token, "X-GitHub-Api-Version": "2026-03-10",
@@ -110,6 +117,7 @@ class Pool:
                 length = r.length
                 require((length is not None and 0 <= length <= 8000000) or r.chunked)
                 raw = r.read(8000001)
+                self.last_read = time.monotonic()
                 self.bytes += len(raw)
                 require((length is None or len(raw) == length) and len(raw) <= 8000000
                         and self.bytes <= (16000000 if self.limit == 128 else 64000000))
@@ -128,6 +136,7 @@ class Pool:
                     raise GitHubRequestError("graphql-rate-limit",retry_seconds=self.retry)
                 return result, ",".join(r.headers.get_all("Link",[])) or None
             except Exception:
+                self.last_read = None
                 self.conn.close()
                 raise
 
