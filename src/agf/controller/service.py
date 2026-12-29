@@ -197,7 +197,7 @@ def validate_config(config):
 
 def _load(path):
     def unique_selection(pairs):
-        if any(sum(k == key for k, _ in pairs) > 1 for key in ("rust_decision_repository_id", native.KEY, direct.KEY, protected.PROFILE, "project_token_path", "projects")):
+        if any(sum(k == key for k, _ in pairs) > 1 for key in ("rust_decision_repository_id", native.KEY, direct.KEY, direct.EXTRA, protected.PROFILE, "project_token_path", "projects")):
             raise ValueError("Duplicate Rust decision selection")
         return dict(pairs)
     return validate_config(json.loads(read_private_file(path), object_pairs_hook=unique_selection))
@@ -250,7 +250,7 @@ def migrate_v1(config):
 
 def run(config):
     engine = None
-    child = None
+    children = direct.Fleet()
     state = Path(config["state_path"])
     _private_directory(state.parent)
     # Verify owner, file type and permissions without reading its content.
@@ -271,13 +271,14 @@ def run(config):
         selected = selection(config)
         owner = native.selection(config, selected)
         engine = native.Worker(owner) if owner else None
-        selected_direct = direct.selection(config, owner or selected)
+        direct.selection(config, owner or selected)
+        selected_direct = direct.owners(config)
         project_token = None
         if selected_direct or guarded:
             project_token = project_gate.memory_token(config["project_token_path"], protected.profile(config))
         elif protected.PROFILE in config:
             raise protected.NotReady("unguarded-fallback")
-        if selected_direct is None:
+        if not selected_direct:
             store.next_pending()  # fail closed on a missing or incompatible database
         if owner is not None:
             store.bind_native(owner)
@@ -307,9 +308,10 @@ def run(config):
                             project_owner=project["project_owner"], project_number=project["project_number"],
                             app_token=token, project_token=project_token, pr_flow_token=pr_flow_token)
             clients[repository_id] = (client, project["enrolled_at"], frozenset(project["trusted_author_ids"]), pr_flow)
-            if repository_id == selected_direct:
-                child = direct.Direct(state, fd, project, token, pr_flow_token,project_token=project_token)
-                store.live_worker = child
+            if repository_id in selected_direct:
+                children[repository_id] = direct.Direct(state, fd, project, token, pr_flow_token,
+                                                        project_token=project_token, repositories=selected_direct)
+                store.live_worker = children
                 client.transport = project_gate.Pool()
             if project.get("archive_require_evidence") is True:
                 archive_gates[repository_id] = archive_evidence(config, project, private_key)
@@ -319,14 +321,14 @@ def run(config):
             scan_client = GitHub(repository_id=repository_id, owner=project["owner"], repository=project["repository"],
                                  project_owner=project["project_owner"], project_number=project["project_number"],
                                  app_token=scan_token, project_token=project_token)
-            if repository_id == selected_direct:
+            if repository_id in selected_direct:
                 scan_client.transport = project_gate.Pool()
             scan_clients[repository_id] = (scan_client, project["enrolled_at"])
-        if selected_direct and child is None:
+        if set(selected_direct) != set(children):
             raise RuntimeError("Missing direct worker")
 
         def next_row():
-            return child.pick(rotation.selection(), store) if child else store.next_pending(rotation.selection())
+            return children.pick(rotation.selection(), store) if children else store.next_pending(rotation.selection())
 
         readers = build_readers(config, private_key, store=store, clients=clients)
         quickfix_queue = queue.SimpleQueue()
@@ -398,7 +400,7 @@ def run(config):
             {repository_id: client[0] for repository_id, client in clients.items()}, archive_gates,
             now=lambda: datetime.now(zone), lock=lambda: _lock(str(state) + ".archive.lock"),
             enqueue=store.enqueue_now, wait=stop.wait,
-            store=store if owner or store.guarded() is True else None, direct=child,
+            store=store if owner or store.guarded() is True else None, direct=children,
         )
         backup_pending = True
         next_scan = time.monotonic()
@@ -462,8 +464,9 @@ def run(config):
             work = work_plan()
             if work == "stage" or (scan_backlog and rotation.scan_due() and row and row["foreground"]):
                 try:
-                    if child and scan_backlog.peek()[0]==child.repo:
-                        child.stage(scan_backlog.peek()[1])
+                    if scan_backlog.peek()[0] in children:
+                        repo, number = scan_backlog.peek()
+                        children[repo].stage(number)
                         scan_backlog.popleft()
                     else:
                         stage_one(store, scan_backlog)
@@ -491,9 +494,10 @@ def run(config):
             step_started = time.monotonic()
             work = 'event' if row['foreground'] else 'background'
             with worker_step(work, row['repository_id']) as step:
-                if child is not None and row["repository_id"] == selected_direct:
-                    result = child.perform()
-                    print("FLOW direct: " + json.dumps({k:result.get(k,{}) for k in ("rust","broker")}), flush=True)
+                if row["repository_id"] in children:
+                    result = children[row["repository_id"]].perform()
+                    print("FLOW direct: " + json.dumps(dict(repository_id=row["repository_id"],
+                        rust=result.get("rust", {}), broker=result.get("broker", {}))), flush=True)
                     if result["kind"] == "refused":
                         raise RuntimeError("Direct worker refused")
                 elif engine is not None and row["repository_id"] == owner:
@@ -512,8 +516,7 @@ def run(config):
             if result["kind"] in ("rescan", "read-failed", "waiting"):
                 stop.wait(1)
     finally:
-        if child is not None:
-            child.close()
+        children.close()
         if engine is not None:
             engine.close()
         stop.set()
@@ -555,17 +558,19 @@ def operations(config, args):
         if args.action == "quarantine-native" and not direct_id:
             raise ValueError("Direct owner required")
         if direct_id:
-            project, = [p for p in config["projects"] if p["repository_id"] == direct_id]
-            op, = [o for o in store.inspect_native() if o["repo"] == direct_id and o["id"] == args.operation
+            repositories = direct.owners(config)
+            op, = [o for o in store.inspect_native() if o["repo"] in repositories and o["id"] == args.operation
                    and o["revision"] == args.revision and o["live"] == args.generation and o["review"]
                    and o["due"] <= time.time()]
+            direct_id = op["repo"]
+            project, = [p for p in config["projects"] if p["repository_id"] == direct_id]
             if not args.ticket or args.ticket <= 0:
                 raise ValueError("Missing change number")
             protected_token = project_gate.memory_token(config["project_token_path"], protected.profile(config))
             if args.action == "quarantine-native":
                 if args.issue != op["num"]:
                     raise ValueError("Issue mismatch")
-                child = direct.Direct(state,fd,project,None,project_token=protected_token)
+                child = direct.Direct(state,fd,project,None,project_token=protected_token, repositories=repositories)
                 try:
                     reply = child.exchange(dict(action="quarantine",repo=direct_id,num=args.issue,
                         id=args.operation,revision=args.revision,live=args.generation,ticket=args.ticket))
@@ -579,7 +584,7 @@ def operations(config, args):
             app_args = config["app_id"], config["installation_id"], direct_id, key
             pr = AppToken(*app_args,purpose="pr_handoff") if project.get("pr_flow_enabled") else None
             child = direct.Direct(state,fd,project,AppToken(*app_args),pr,
-                                  project_token=protected_token)
+                                  project_token=protected_token, repositories=repositories)
             try:
                 result = child.perform("confirm",key=dict(repository_id=direct_id,issue_number=op["num"],generation=args.generation),
                                        manual=dict(id=args.operation,revision=args.revision,live=args.generation,ticket=args.ticket))

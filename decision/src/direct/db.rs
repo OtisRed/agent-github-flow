@@ -8,6 +8,7 @@ pub static READS: AtomicU32 = AtomicU32::new(0);
 pub struct Db {
     pub c: Connection,
     pub repo: i64,
+    owners: String,
 }
 #[derive(Clone)]
 pub struct Row {
@@ -20,9 +21,9 @@ const READY:&str="SELECT repository_id,issue_number,coalesce(live,0),generation
     FROM work_queue JOIN issues USING(repository_id,issue_number) LEFT JOIN queue_info USING(position)
     WHERE generation>max(completed_generation,blocked_generation)
     AND (uncertain_since IS NULL OR uncertain_since<=?1-120)
-    AND (retry_after IS NULL OR retry_after<=?1 OR (repository_id=?2 AND EXISTS(
+    AND (retry_after IS NULL OR retry_after<=?1 OR (repository_id IN (SELECT value FROM json_each(?2)) AND EXISTS(
        SELECT 1 FROM native_ops WHERE repo=repository_id AND num=issue_number AND due<=?1 AND review=0)))
-    AND (repository_id!=?2 OR coalesce((SELECT until_time FROM direct_budget WHERE repo=?2),0)<=?1)
+    AND (repository_id NOT IN (SELECT value FROM json_each(?2)) OR coalesce((SELECT until_time FROM direct_budget WHERE repo=repository_id),0)<=?1)
     ORDER BY (coalesce(live,0)=?3) DESC,(repository_id<=CASE WHEN live THEN ?4 ELSE ?5 END),repository_id,position LIMIT 1";
 fn require_one(n: usize) -> Result<()> {
     ensure!(n == 1, "operation changed");
@@ -102,9 +103,22 @@ fn complete(t: &Transaction, repo: i64, row: &Row, d: &V, wake: bool) -> Result<
     }
     Ok(())
 }
+fn owner_ids(p: &V, repo: i64) -> Result<String> {
+    let Some(list) = p.get("direct_owners") else {
+        return Ok(json!([repo]).to_string());
+    };
+    let ids = list.as_array().ok_or_else(|| anyhow::anyhow!("owners"))?;
+    ensure!((2..=3).contains(&ids.len()) && ids.contains(&json!(repo)), "owners");
+    for (i, item) in ids.iter().enumerate() {
+        ensure!(id(item)? > 0 && !ids[..i].contains(item), "invalid owner");
+    }
+    Ok(list.to_string())
+}
+
 impl Db {
     pub fn open(p: &V) -> Result<Self> {
         let repo = id(&p["repository_id"])?;
+        let owners = owner_ids(p, repo)?;
         let mut c = Connection::open_with_flags(
             s(&p["state_path"]),
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -132,8 +146,8 @@ impl Db {
         if version == 16 {
             ensure!(
                 !t.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM native_log WHERE event='quarantine' AND repo!=?)",
-                    [repo],
+                    "SELECT EXISTS(SELECT 1 FROM native_log WHERE event='quarantine' AND repo NOT IN (SELECT value FROM json_each(?)))",
+                    [&owners],
                     |r| r.get::<_, bool>(0)
                 )?,
                 "quarantine owner"
@@ -150,12 +164,12 @@ impl Db {
         ensure!(!t.query_row("SELECT EXISTS(SELECT 1 FROM issues WHERE repository_id=? AND
        (uncertain_since IS NOT NULL OR retry_after>=253402300799 OR error_code GLOB 'v1[1234]-*')
        AND NOT EXISTS(SELECT 1 FROM native_ops WHERE repo=repository_id AND num=issue_number AND error_code GLOB 'v14-*')) OR
-       EXISTS(SELECT 1 FROM native_ops WHERE repo!=? OR json_extract(payload,'$.version') IS NOT 14)",[repo,repo],|r|r.get::<_,bool>(0))?,"legacy");
+       EXISTS(SELECT 1 FROM native_ops WHERE repo NOT IN (SELECT value FROM json_each(?)) OR json_extract(payload,'$.version') IS NOT 14)",params![repo,owners],|r|r.get::<_,bool>(0))?,"legacy");
         t.commit()?;
-        Ok(Self { c, repo })
+        Ok(Self { c, repo, owners })
     }
     pub fn ready(&self, rotation: &V) -> Result<V> {
-        Ok(self.c.prepare_cached(READY)?.query_row(params![now(),self.repo,rotation[0].as_i64(),rotation[1].as_i64(),rotation[2].as_i64()],|r|{
+        Ok(self.c.prepare_cached(READY)?.query_row(params![now(),self.owners,rotation[0].as_i64(),rotation[1].as_i64(),rotation[2].as_i64()],|r|{
         Ok(json!({"repository_id":r.get::<_,i64>(0)?,"issue_number":r.get::<_,i64>(1)?,"foreground":r.get::<_,i64>(2)?,"generation":r.get::<_,i64>(3)?}))
     }).optional()?.unwrap_or(V::Null))
     }
