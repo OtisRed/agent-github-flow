@@ -95,7 +95,7 @@ class ArchiveProgress:
         return kind, f"archive-{kind} stage={self.stage} cause={cause}"
 
 
-def archive_one(github, candidate, now, *, evidence=None, dry_run=False, progress=None):
+def archive_one(github, candidate, now, *, evidence=None, dry_run=False, progress=None, guarded=None):
     """One attempt after two agreeing reads; resolve ambiguity on next scan."""
     if not isinstance(now, datetime) or now.tzinfo is None:
         raise ValueError("Timezone required")
@@ -117,6 +117,8 @@ def archive_one(github, candidate, now, *, evidence=None, dry_run=False, progres
     if dry_run:
         return "eligible"
     progress.stage = "mutation"
+    if guarded is not None:
+        return guarded(first)
     data = github._graphql(ARCHIVE_MUTATION, {"project": first["project"], "item": first["item"]})
     if ((data.get("archiveProjectV2Item") or {}).get("item") or {}).get("id") != first["item"]:
         raise ValueError("Archive unconfirmed")
