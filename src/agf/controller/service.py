@@ -216,8 +216,16 @@ def _load(path):
     return validate_config(json.loads(read_private_file(path), object_pairs_hook=unique_selection))
 
 
-def _load_archive(path):
+def _load_archive(path, *, standalone_report=False):
     config = _load(path)
+    if standalone_report and not any(k.startswith("rust_") for k in config):
+        # Legacy cleanup reports can run before controller initialization.
+        # Never treat an inaccessible or malformed existing DB as absent.
+        try:
+            os.lstat(config["state_path"])
+        except FileNotFoundError:
+            config["_protected_archive_store"] = None
+            return config
     state = Store(config["state_path"])
     # Never use any marker supplied in user JSON. Bind the actual local store.
     guarded = direct.KEY in config or state.direct_schema()
@@ -254,11 +262,7 @@ def migrate_v1(config):
 
 
 def run(config):
-    selected = selection(config)
-    owner = native.selection(config, selected)
-    engine = native.Worker(owner) if owner else None
-    selected_direct = direct.selection(config, owner or selected)
-    project_token = project_gate.memory_token(config["project_token_path"], protected.profile(config)) if selected_direct else None
+    engine = None
     child = None
     state = Path(config["state_path"])
     _private_directory(state.parent)
@@ -276,11 +280,17 @@ def run(config):
     wake_admission = AdmissionWake()
     try:
         store = Store(state)
+        guarded = direct.KEY not in config and store.direct_schema() is True
+        selected = selection(config)
+        owner = native.selection(config, selected)
+        engine = native.Worker(owner) if owner else None
+        selected_direct = direct.selection(config, owner or selected)
+        project_token = None
+        if selected_direct or guarded:
+            project_token = project_gate.memory_token(config["project_token_path"], protected.profile(config))
+        elif protected.PROFILE in config:
+            raise protected.NotReady("unguarded-fallback")
         if selected_direct is None:
-            if store.direct_schema() is True:
-                project_token = project_gate.memory_token(config["project_token_path"], protected.profile(config))
-            elif protected.PROFILE in config:
-                raise protected.NotReady("unguarded-fallback")
             store.next_pending()  # fail closed on a missing or incompatible database
         if owner is not None:
             store.bind_native(owner)

@@ -294,7 +294,7 @@ def main():
     args = parser.parse_args()
     if args.after is not None and (args.publish or args.after <= 0):
         parser.error("--after requires a positive issue number and read-only mode")
-    config = _load("/etc/agent-github-flow-mvp/config.json")
+    config = _load("/etc/agent-github-flow-mvp/config.json", standalone_report=True)
     project, = [p for p in config["projects"] if p["owner"] == "OtisRed"
                 and p["repository"] == "agent-github-flow" and p["repository_id"] == 1441717950]
     if not (project.get("archive_require_evidence") and config.get("archive_enabled")):
