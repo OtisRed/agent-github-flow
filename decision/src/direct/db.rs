@@ -108,7 +108,7 @@ fn owner_ids(p: &V, repo: i64) -> Result<String> {
         return Ok(json!([repo]).to_string());
     };
     let ids = list.as_array().ok_or_else(|| anyhow::anyhow!("owners"))?;
-    ensure!((2..=3).contains(&ids.len()) && ids.contains(&json!(repo)), "owners");
+    ensure!((2..=6).contains(&ids.len()) && ids.contains(&json!(repo)), "owners");
     for (i, item) in ids.iter().enumerate() {
         ensure!(id(item)? > 0 && !ids[..i].contains(item), "invalid owner");
     }

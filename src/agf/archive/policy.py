@@ -80,13 +80,19 @@ def _snapshot(github, candidate):
             "archived": item["archived_at"] is not None}
 
 
+class ArchivePending(RuntimeError):
+    """Direct worker returned waiting. Neither success nor a safe retry."""
+
+
 class ArchiveProgress:
     """Only the scheduler retries known pre-write quota interruptions."""
     stage = "lock"
 
     def failure(self, exc):
         cause = exc.category if isinstance(exc, GitHubRequestError) else "other"
-        if isinstance(exc, ValueError):
+        if isinstance(exc, ArchivePending):
+            cause = "direct-waiting"
+        elif isinstance(exc, ValueError):
             cause = "invalid-data"
         limited = isinstance(exc, GitHubRequestError) and exc.retry_seconds is not None
         before = self.stage in ("plan", "read", "evidence", "verify")

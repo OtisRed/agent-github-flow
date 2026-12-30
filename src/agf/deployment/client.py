@@ -25,7 +25,7 @@ class ProjectExecutor:
     def _exchange(self, envelope, *, read_only):
         payload = json.dumps(envelope, separators=(',', ':')).encode('utf-8')
         result = subprocess.run(self.command, input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=min(self.timeout, 15) if read_only else self.timeout,
+                                timeout=min(self.timeout, 45) if read_only else self.timeout,
                                 check=True, env={'PATH': os.defpath})
         if len(result.stdout) > 8192:
             raise ValueError('Oversized executor response')
