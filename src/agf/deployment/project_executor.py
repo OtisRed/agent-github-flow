@@ -80,7 +80,7 @@ def dispatch(envelope, projects, *, run=subprocess.run, lock_path=LOCK):
     guard = _lock(lock_path) if envelope['action'] == 'deploy' else None
     try:
         result = run([command], input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                     check=True, timeout=1200 if guard is not None else 15,
+                     check=True, timeout=1200 if guard is not None else 35,
                      env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'})
         if len(result.stdout) > MAX_RESPONSE:
             raise ValueError('Oversized project response')

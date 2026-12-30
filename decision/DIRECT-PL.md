@@ -151,3 +151,11 @@ Usuń rust_direct_repository_id i rust_worker_repository_id. Nie usuwaj profilu 
 2. Powrót konfiguracyjny na poprawionym kodzie: usuń rust_direct_repository_id. Dla v10 przywróć rust_decision_repository_id i zatwierdzony obraz v10, dla Pythona nie ustawiaj żadnego klucza Rust. Rezerwacje pozostają chronione w bazie 14 lub 16. Odzyskiwanie wymaga ponownego wybrania pierwotnego repo w v17. Nie próbuj uruchamiać v12 ani v13 na bazie 14.
 3. Tylko bez historii kwarantanny i bez schematu 16: przed przywróceniem niezmodyfikowanego kodu v10 wymagane jest pełne opróżnienie wszystkich repozytoriów i rozstrzygnięcie operacji. Przy zatrzymanym właścicielu i bez klucza direct/v12 wykonaj `python3 -m agf.controller.service downgrade-native "$K"`. Tylko powodzenie zmienia wersję na 2, zachowując historię. Odmowa oznacza pozostanie na poprawionym kodzie. Nie obniżaj wersji ręcznie, nie odtwarzaj starszej kolejki i nie uruchamiaj ponownie v17 między preflight a cofnięciem kodu.
 4. Po powrocie sprawdź jedną blokadę, odbiór zdarzeń, brak drugiego zapisującego procesu oraz kontrolny odczyt stanu. Nie ma wspólnej transakcji GitHub i SQLite. Nawet zgodne odczyty mogą być przestarzałe. Dziennik wymaga ochrony i monitorowania rozmiaru.
+
+## Pilot od czterech do sześciu projektów
+
+Konfiguracja nadal wymaga głównego repozytorium i jawnej listy dodatkowych identyfikatorów. Dla 2–3 projektów pozostaje worker-v18, dla 4–6 zainstaluj przed zmianą konfiguracji binarkę release w /opt/agent-github-flow-mvp/worker-v19/agf-decision-v1. Odbierz powitanie v19 dla każdego projektu. Nie zmieniaj właścicieli w trakcie operacji. Po opróżnieniu kolejki i rozliczeniu native_ops można przywrócić poprzednią listę i v18. Nie cofaj bazy.
+
+Komunikat archive-unconfirmed z cause=direct-waiting oznacza brak natychmiastowego potwierdzenia. Sprawdź native_ops i native_log. Nie zakładaj, że zapis nastąpił. Nie powtarzaj mutacji na podstawie samego ostrzeżenia.
+
+Odczyt stanu wdrożenia ma limit 45 s po stronie klienta lub krótszy limit konfiguracji. Dyspozytor projektu ma 35 s na proces potomny, aby zostawić czas na start i zwrot odpowiedzi. Limity wdrożeń pozostają bez zmian.

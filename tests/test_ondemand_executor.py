@@ -35,6 +35,28 @@ print(json.dumps(out))
         self.lock = str(self.root / 'lock')
         self.request = {'id': 'main-test', 'repository_id': 42, 'target': 'main', 'commit': 'a' * 40, 'changes': ['issue-1']}
 
+    def test_status_budgets_leave_room_for_socket_and_keep_deploy_timeout(self):
+        from unittest.mock import Mock, patch
+        from agf.deployment.client import ProjectExecutor
+        command = str(self.command)
+        run = Mock(wraps=subprocess.run)
+        worker.dispatch({"action": "status", "request": self.request}, {"42": command},
+                        lock_path=self.lock, run=run)
+        self.assertEqual(run.call_args.kwargs["timeout"], 35)
+        with patch("agf.deployment.client.subprocess.run") as call:
+            call.return_value.stdout = b"{}"
+            client = ProjectExecutor((command,))
+            client.status(self.request)
+            self.assertEqual(call.call_args.kwargs["timeout"], 45)
+            ProjectExecutor((command,), timeout=8).status(self.request)
+            self.assertEqual(call.call_args.kwargs["timeout"], 8)
+            client(self.request)
+            self.assertEqual(call.call_args.kwargs["timeout"], 120)
+            call.side_effect = subprocess.TimeoutExpired(command, 45)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                client.status(self.request)
+            self.assertEqual(call.call_count, 4)
+
     def serve(self, envelope):
         reply = io.BytesIO()
         worker.serve(io.BytesIO(json.dumps(envelope).encode() + b'\n'), reply, registry_path=str(self.registry), lock_path=self.lock)

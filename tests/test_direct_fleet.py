@@ -21,12 +21,16 @@ def project(repo):
 
 class Routing(unittest.TestCase):
     def test_selection(self):
-        config = {"projects": [project(i) for i in range(1, 5)], direct.KEY: 1}
+        config = {"projects": [project(i) for i in range(1, 8)], direct.KEY: 1}
         self.assertEqual(direct.selection(config, None), 1)
         self.assertEqual(direct.owners(config), (1,))
-        for invalid in [[], 2, ["2"], [True], [1], [2, 2], [2, 3, 4], [9]]:
+        for invalid in [[], 2, ["2"], [True], [1], [2, 2], [2, 3, 4, 5, 6, 7], [9]]:
             with self.subTest(extra=invalid), self.assertRaises(ValueError):
                 direct.selection({**config, direct.EXTRA: invalid}, None)
+        for size in range(2, 7):
+            config[direct.EXTRA] = list(range(2, size + 1))
+            self.assertEqual(direct.selection(config, None), 1)
+            self.assertEqual(direct.owners(config), tuple(range(1, size + 1)))
         config[direct.EXTRA] = [2, 3]
         direct.selection(config, None)
         self.assertEqual(direct.owners(config), (1, 2, 3))
@@ -36,6 +40,21 @@ class Routing(unittest.TestCase):
         del config[direct.KEY]
         with self.assertRaises(ValueError):
             direct.selection(config, None)
+
+    def test_waiting_archive_is_unconfirmed_without_replaying(self):
+        from agf.archive.policy import ArchivePending, ArchiveProgress
+        worker = Mock()
+        worker.perform.return_value = {"kind": "waiting"}
+        with self.assertRaises(ArchivePending) as caught:
+            direct.Direct.park(worker, 17, {})
+        worker.perform.assert_called_once_with("park", number=17, proof={})
+        progress = ArchiveProgress()
+        progress.stage = "mutation"
+        self.assertEqual(progress.failure(caught.exception),
+                         ("unconfirmed", "archive-unconfirmed stage=mutation cause=direct-waiting"))
+        self.assertIn("invalid-data", progress.failure(ValueError())[1])
+        worker.perform.return_value = {"kind": "archived"}
+        self.assertEqual(direct.Direct.park(worker, 17, {}), "archived")
 
     def test_new_wake_does_not_dispatch_to_stale_owner(self):
         a, b = Mock(repo=1), Mock(repo=2)
@@ -55,13 +74,17 @@ class Routing(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("AGF_TEST_MULTI_BINARY"), "requires a built Linux worker")
 class WorkerSmoke(unittest.TestCase):
     def test_shared_queue_restart_and_budget(self):
+        self.exercise(3, "MULTI_BINARY")
+        self.exercise(6, "FLEET_BINARY")
+
+    def exercise(self, size, image):
         import fcntl
         with tempfile.TemporaryDirectory() as root, patch.object(
-                direct, "MULTI_BINARY", Path(os.environ["AGF_TEST_MULTI_BINARY"])):
+                direct, image, Path(os.environ["AGF_TEST_MULTI_BINARY"])):
             state = Path(root) / "state"
             store = Store(state)
             store.initialize()
-            for repo in range(1, 5):
+            for repo in range(1, size + 2):
                 store.register_boundary(repo, project(repo)["enrolled_at"])
             store.enable_scheduling()
             fd = os.open(str(state) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
@@ -70,15 +93,15 @@ class WorkerSmoke(unittest.TestCase):
             def start():
                 workers = direct.Fleet()
                 self.addCleanup(workers.close)
-                for repo in (1, 2, 3):
+                for repo in range(1, size + 1):
                     workers[repo] = direct.Direct(state, fd, project(repo), None,
-                        project_token=Credential("fake-token-local", "project-pat"), repositories=(1, 2, 3))
+                        project_token=Credential("fake-token-local", "project-pat"), repositories=tuple(range(1, size + 1)))
                 store.live_worker = workers
                 return workers
             fleet = start()
-            for repo in (1, 2, 3, 4):
+            for repo in range(1, size + 2):
                 store.enqueue(repo, 20 + repo)
-            for repo in (1, 2, 3, 4):
+            for repo in range(1, size + 2):
                 row = fleet.pick([1, repo - 1, 0], store)
                 self.assertEqual((row["repository_id"], row["issue_number"]), (repo, 20 + repo))
                 if repo in fleet:
@@ -96,6 +119,6 @@ class WorkerSmoke(unittest.TestCase):
             fleet.close()
             fleet.clear()
             with sqlite3.connect(state) as db:
-                db.execute("UPDATE native_ops SET repo=4")
+                db.execute("UPDATE native_ops SET repo=?", (size + 1,))
             with self.assertRaises(ValueError):
                 start()
