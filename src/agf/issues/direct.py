@@ -16,6 +16,7 @@ from agf.issues.rust_decision import require, _id, _unique
 KEY = "rust_direct_repository_id"
 EXTRA = "rust_direct_additional_repository_ids"
 MULTI_BINARY = Path("/opt/agent-github-flow-mvp/worker-v18/agf-decision-v1")
+FLEET_BINARY = Path("/opt/agent-github-flow-mvp/worker-v19/agf-decision-v1")
 BINARY = Path("/opt/agent-github-flow-mvp/worker-v16/agf-decision-v1")
 FIELDS = ("owner", "repository", "repository_id", "trusted_author_ids", "enrolled_at",
           "project_owner", "project_number", "pr_flow_enabled", "pr_flow_enrolled_at", "pr_flow_app_author_id")
@@ -31,7 +32,7 @@ def selection(config, old):
     require(not any(k.startswith("rust_direct") for p in config["projects"] for k in p))
     if EXTRA in config:
         extra = config[EXTRA]
-        require(KEY in config and type(extra) is list and 1 <= len(extra) <= 2)
+        require(KEY in config and type(extra) is list and 1 <= len(extra) <= 5)
         require(all(_id(repo) for repo in extra))
         require(len(set(extra)) == len(extra) and config[KEY] not in extra)
         for repo in extra:
@@ -115,7 +116,9 @@ class Direct:
 
     def start(self, setup, lock):
         multi = "direct_owners" in setup
-        with open(MULTI_BINARY if multi else BINARY, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as image:
+        large = len(setup.get("direct_owners", ())) > 3
+        binary = FLEET_BINARY if large else MULTI_BINARY if multi else BINARY
+        with open(binary, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as image:
             fd = image.fileno()
             m = os.fstat(fd)
             require(stat.S_ISREG(m.st_mode) and m.st_uid in (0, os.geteuid())
@@ -126,7 +129,7 @@ class Direct:
                     cwd="/", env={}, start_new_session=True, pass_fds=(fd,lock),
                     stdin=peer, stdout=peer, stderr=subprocess.DEVNULL)
         try:
-            require(self.exchange(setup) == {"kind":"ready","repo":self.repo,"version":18 if multi else 16})
+            require(self.exchange(setup) == {"kind":"ready","repo":self.repo,"version":19 if large else 18 if multi else 16})
         except BaseException:
             self.close()
             raise
@@ -246,5 +249,8 @@ class Direct:
 
     def park(self,number,proof):
         result=self.perform("park",number=number,proof=proof)
+        if result["kind"] == "waiting":
+            from agf.archive.policy import ArchivePending
+            raise ArchivePending()
         require(result["kind"]=="archived")
         return "archived"

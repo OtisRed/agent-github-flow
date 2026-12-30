@@ -518,7 +518,11 @@ pub fn serve() -> Result<()> {
     let mut worker = Engine::start(frame(&mut input)?)?;
     send(
         &mut output,
-        json!({"kind":"ready","repo":worker.db.repo,"version":if worker.api.cfg.get("direct_owners").is_some() {18} else {16}}),
+        json!({"kind":"ready","repo":worker.db.repo,"version":match worker.api.cfg["direct_owners"].as_array() {
+            Some(ids) if ids.len() > 3 => 19,
+            Some(_) => 18,
+            None => 16,
+        }}),
     )?;
     loop {
         let cmd = frame(&mut input)?;
