@@ -84,6 +84,29 @@ w rejestrze SQLite, więc restart go nie odnawia. Drugi taki dowód wstrzymuje
 automat dla tej próby i pozostawia operatorowi ścieżkę ręcznego wznowienia.
 Przy braku dowodu kontroler nadal wymaga potwierdzonego wyniku.
 
+### Nieaktualna próba smoke przerwana przed aktywacją
+
+Prototyp `agf.deployment.stale_smoke.supersede_stale_smoke` służy wyłącznie
+do rozliczenia nieaktualnego zlecenia smoke w stanie `unknown`.
+Nie wywołuje wykonawcy i nie zapisuje sukcesu. W jednej transakcji zapisuje
+historyczne żądanie, punkt odniesienia i dowód w `deployment_stale_smoke`,
+po czym nadaje próbie stan `superseded`. Bieżące wydanie zachowuje
+dotychczasowe potwierdzenie. Zwykła ścieżka wdrożenia nadal sprawdza aktualny
+ref i CI oraz wymaga potwierdzenia procesu dla nowego zlecenia.
+
+Interfejs wymaga prywatnej, integralnej kopii rejestru z tym samym żądaniem
+i numerem próby, niezależnego odbioru oraz weryfikacji nowego SHA i CI.
+Zaufany adapter projektu musi pod blokadą wykonawcy potwierdzić dokładne
+żądanie, błąd przed nieodwracalnym etapem i bieżący, zdrowy proces na
+poprzednim SHA. Musi też utrzymać blokadę aż do zatwierdzenia transakcji.
+Wpis odwołuje się przez SHA-256 do zachowanych dowodów, a nie do treści
+dostarczonej jako żądanie webhooka. Sam brak kwitu lub zdrowy proces nie
+potwierdza historycznego braku aktywacji.
+
+Testy używają syntetycznego adaptera. Przed każdym rzeczywistym użyciem
+trzeba odebrać implementację adaptera i potwierdzić zakres wyłącznie smoke.
+Dotyczy to również sposobu przypisania logów do dokładnej próby.
+
 ### Jednorazowe ponowienie zatwierdzone przez właściciela
 
 Gdy wykonawca nie potrafi rozliczyć historycznej próby kodowej, można
