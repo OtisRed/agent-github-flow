@@ -102,6 +102,30 @@ class RegisterProjectTests(unittest.TestCase):
         self.assertEqual(self.config_file.read_bytes(), original_bytes)
         self.assertEqual(self.operations, ['stop', 'start'])
 
+    def test_registration_preserves_schema_14_in_database_and_backup(self):
+        with sqlite3.connect(self.state) as db:
+            db.execute('PRAGMA user_version=14')
+
+        self.assertEqual(self.run_registration(), 'registered')
+        backup, = self.root.glob('onboarding-state-*.sqlite')
+        with sqlite3.connect(self.state) as source, sqlite3.connect(backup) as copy_db:
+            self.assertEqual(source.execute('PRAGMA user_version').fetchone(), (14,))
+            self.assertEqual(copy_db.execute('PRAGMA user_version').fetchone(), (14,))
+            self.assertEqual(copy_db.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+            self.assertEqual(list(copy_db.iterdump()), list(source.iterdump()))
+
+    def test_registration_rejects_unknown_schema_without_writing_config(self):
+        with sqlite3.connect(self.state) as db:
+            db.execute('PRAGMA user_version=15')
+
+        original = self.config_file.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'invalid-state'):
+            self.run_registration()
+
+        self.assertEqual(self.config_file.read_bytes(), original)
+        self.assertEqual(list(self.root.glob('onboarding-state-*.sqlite')), [])
+        self.assertTrue(self.active)
+
     def test_existing_conflict_does_not_stop_or_write(self):
         self.request['repository_id'] = 10
         original = self.config_file.read_bytes()
