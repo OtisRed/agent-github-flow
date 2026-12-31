@@ -765,8 +765,9 @@ class Workspace(unittest.TestCase):
         second = 1444254170
         for repo, folder in [(second, "other"), (r.DYDAKTYKA_ID, "third"),
                              (r.CHEF_ID, "Jedzenie"), (r.UEP_ID, "Przewodnik UEP"),
-                             (r.SECOSYSTEM_ID, "SEcosystem"), (r.AUTOMATYZACJE_ID, "automatyzacje"),
-                             (r.VSONE_ID, "onenote")]:
+                             (r.SECOSYSTEM_ID, "SEcosystem"),
+                             (r.AUTOMATYZACJE_ID, "automatyzacje"),
+                             (r.VSONE_ID, "onenote"), (r.SECOSYSTEM_NEXT_ID, "SEcosystem-Next")]:
             path = self.root.parent / folder
             self.git("clone", "--branch", "main", str(self.root.parent / "remote"), str(path))
             with contextlib.chdir(path):
@@ -778,7 +779,7 @@ class Workspace(unittest.TestCase):
         r.api = lambda *args, **kwargs: [{"body": "Refs #410"}]
         rows = [[r.AGF_ID, 41, 141], [r.DYDAKTYKA_ID, 41, 341],
                 [r.CHEF_ID, 41, 441], [r.UEP_ID, 41, 541],
-                [r.SECOSYSTEM_ID, 41, 641], [r.AUTOMATYZACJE_ID, 41, 741],
+                [r.SECOSYSTEM_ID, 41, 641], [r.SECOSYSTEM_NEXT_ID, 41, 941], [r.AUTOMATYZACJE_ID, 41, 741],
                 [r.VSONE_ID, 41, 841], [second, 41, 241]]
         r.ready_snapshot = lambda: r.split_snapshot(rows)
         r.poll_ready()
@@ -786,7 +787,8 @@ class Workspace(unittest.TestCase):
         self.assertEqual(len(list(r.records(other))), 1)
         self.assertTrue(r.Task("41-ready-141").record.exists())
         for project, grant in [(r.CHEF_ID, 441), (r.UEP_ID, 541),
-                               (r.SECOSYSTEM_ID, 641), (r.AUTOMATYZACJE_ID, 741), (r.VSONE_ID, 841)]:
+                               (r.SECOSYSTEM_ID, 641),
+                               (r.AUTOMATYZACJE_ID, 741), (r.VSONE_ID, 841)]:
             with contextlib.chdir(roots[project]):
                 task = r.Task(f"41-ready-{grant}")
                 self.assertEqual(task.read()["grant"], grant)
@@ -803,6 +805,14 @@ class Workspace(unittest.TestCase):
             r.claim(ready, "owner")
             r.release(ready, "owner")
             self.assertEqual(ready.read()["reservation"]["state"], "released")
+        with contextlib.chdir(roots[r.SECOSYSTEM_NEXT_ID]):
+            next_task = r.Task("41-ready-941")
+            self.assertFalse(next_task.record.exists())
+        r.poll_ready()
+        with contextlib.chdir(roots[r.SECOSYSTEM_NEXT_ID]):
+            self.assertEqual(next_task.read()["grant"], 941)
+            self.assertEqual(r.git("rev-parse", "origin/smoke"),
+                             r.git("-C", next_task.read()["path"], "rev-parse", "HEAD"))
         os.chdir(other)
         task = r.Task("41-ready-241")
         self.assertEqual(task.read()["grant"], 241)
@@ -841,6 +851,7 @@ class Workspace(unittest.TestCase):
         r = self.label_fixture()
         for project, slug in [(r.CHEF_ID, "OtisRed/Jedzenie"), (r.UEP_ID, "OtisRed/przewodnik-uep"),
                               (r.SECOSYSTEM_ID, "OtisRed/SEcosystem"),
+                              (r.SECOSYSTEM_NEXT_ID, "OtisRed/SEcosystem-Next"),
                               (r.AUTOMATYZACJE_ID, "OtisRed/automatyzacje"),
                               (r.VSONE_ID, "OtisRed/VSonenote-plugin")]:
             r.api = Mock(return_value=[{"body": "Refs #41"}])
