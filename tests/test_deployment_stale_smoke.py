@@ -31,6 +31,7 @@ class StaleSmokeTests(unittest.TestCase):
         self.store.transition(self.attempt, 'reserved', 'running')
         self.store.transition(self.attempt, 'running', 'unknown')
         self.backup = DeploymentState(path / 'backup.sqlite')
+        self.backup.path.touch(mode=0o600, exist_ok=False)
         with contextlib.closing(sqlite3.connect(self.store.path)) as source, \
                 contextlib.closing(sqlite3.connect(self.backup.path)) as target:
             source.backup(target)
