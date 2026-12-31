@@ -478,8 +478,8 @@ impl Engine {
             }
             "wake" => {
                 ensure!(cmd["repo"] == self.db.repo, "wrong repository");
-                self.db.enqueue(id(&cmd["number"])?, false, true)?;
-                return Ok(json!({"kind":"queued"}));
+                let queued = self.db.enqueue(id(&cmd["number"])?, false, true)?;
+                return Ok(json!({"kind":if queued {"queued"} else {"wake-not-started"}}));
             }
             "stage" => {
                 self.db.stage(id(&cmd["number"])?, false)?;

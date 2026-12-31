@@ -41,6 +41,22 @@ class Routing(unittest.TestCase):
         with self.assertRaises(ValueError):
             direct.selection(config, None)
 
+    def test_wake_only_falls_back_when_worker_confirms_no_write_started(self):
+        worker = Mock(repo=1, offset=0, closed=False, poisoned=False)
+        worker.channel.acquire.return_value = True
+        for outcome in ("wake-not-started", "queued", "refused"):
+            with self.subTest(outcome=outcome):
+                worker.reset_mock()
+                worker._exchange.return_value = {"kind": outcome}
+                if outcome == "refused":
+                    with self.assertRaises(ValueError):
+                        direct.Direct.wake(worker, 1, 10)
+                else:
+                    self.assertIs(direct.Direct.wake(worker, 1, 10), outcome == "queued")
+                self.assertEqual(worker.gate.check_owner.call_count, int(outcome == "wake-not-started"))
+                worker._exchange.assert_called_once()
+                worker.channel.release.assert_called_once()
+
     def test_waiting_archive_is_unconfirmed_without_replaying(self):
         from agf.archive.policy import ArchivePending, ArchiveProgress
         worker = Mock()

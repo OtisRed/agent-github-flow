@@ -163,8 +163,12 @@ class Direct:
             self.gate.check_owner()
             return False
         try:
-            require(self._exchange(dict(action="wake", repo=repo, number=number,
-                                        offset=self.offset)) == {"kind":"queued"})
+            result = self._exchange(dict(action="wake", repo=repo, number=number,
+                                         offset=self.offset))
+            if result == {"kind": "wake-not-started"}:
+                self.gate.check_owner()
+                return False
+            require(result == {"kind": "queued"})
             return True
         finally:
             self.channel.release()

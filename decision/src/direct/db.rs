@@ -186,13 +186,21 @@ impl Db {
         })
     }
     pub fn stage(&mut self, n: i64, nightly: bool) -> Result<()> {
-        self.enqueue(n, nightly, false)
+        ensure!(self.enqueue(n, nightly, false)?, "database busy before enqueue");
+        Ok(())
     }
-    pub fn enqueue(&mut self, n: i64, nightly: bool, live: bool) -> Result<()> {
+
+    // False means BEGIN IMMEDIATE failed before any enqueue statement ran.
+    // Once a transaction starts, every error remains a refused operation.
+    pub fn enqueue(&mut self, n: i64, nightly: bool, live: bool) -> Result<bool> {
         let repo = self.repo;
-        let t = self
-            .c
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let t = match self.c.transaction_with_behavior(TransactionBehavior::Immediate) {
+            Ok(transaction) => transaction,
+            Err(error) if matches!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)) => {
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        };
         let key = [repo, n];
         if nightly {
             ensure!(!t.query_row("SELECT EXISTS(SELECT 1 FROM issues WHERE repository_id=? AND issue_number=? AND
@@ -212,7 +220,7 @@ impl Db {
         )?
         .execute(params![live, now(), repo, n])?;
         t.commit()?;
-        Ok(())
+        Ok(true)
     }
     pub fn cooldown(&self, until: i64) -> Result<()> {
         if until > now() {
@@ -389,6 +397,39 @@ impl Db {
             move_tail(&t, repo, row.n)?;
         }
         t.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_busy_begin_reports_not_started() -> Result<()> {
+        let path = "file:agf-wake-contention-test?mode=memory&cache=shared";
+        let holder = Connection::open(path)?;
+        holder.execute_batch(
+            "CREATE TABLE issues(repository_id, issue_number, generation,
+                completed_generation DEFAULT 0, blocked_generation DEFAULT 0, retry_after,
+                UNIQUE(repository_id, issue_number));
+             CREATE TABLE work_queue(position INTEGER PRIMARY KEY, repository_id, issue_number,
+                UNIQUE(repository_id, issue_number));
+             CREATE TABLE queue_info(position INTEGER PRIMARY KEY, live, queued_at);",
+        )?;
+        let mut db = Db { c: Connection::open(path)?, repo: 1, owners: "[1]".into() };
+        db.c.busy_timeout(Duration::ZERO)?;
+        holder.execute_batch("BEGIN IMMEDIATE")?;
+        assert!(!db.enqueue(9, false, true)?);
+        holder.execute_batch("ROLLBACK")?;
+        assert!(db.enqueue(9, false, true)?);
+        let generation: i64 = db.c.query_row("SELECT generation FROM issues", [], |row| row.get(0))?;
+        assert_eq!(generation, 1);
+
+        holder.execute_batch("DROP TABLE queue_info")?;
+        assert!(db.enqueue(9, false, true).is_err());
+        let generation: i64 = db.c.query_row("SELECT generation FROM issues", [], |row| row.get(0))?;
+        assert_eq!(generation, 1);
         Ok(())
     }
 }
