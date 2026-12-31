@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from agf.deployment.stale_smoke import supersede_stale_smoke
+from agf.deployment.stale_smoke import requeue_smoke_preparation_failure, supersede_stale_smoke
 from agf.deployment.state import DeploymentState
 from agf.deployment.worker import run_deployment_once
 
@@ -96,4 +96,64 @@ class StaleSmokeTests(unittest.TestCase):
         self.store.transition(self.attempt, 'running', 'unknown')
         with self.assertRaisesRegex(ValueError, 'no longer eligible'):
             self.reconcile()
+        self.assertEqual(self.store.get_attempt(self.attempt)['status'], 'unknown')
+
+    def retry_prepare(self, *, request=None, verify=lambda _head: True):
+        return requeue_smoke_preparation_failure(self.store, self.backup, request or self.attempt,
+                                                 self.sequence, self.review, verify, self.observe)
+
+    def test_preparation_retry_is_audited_and_reattested(self):
+        self.proof['status'] = 'preparation-failure-before-write'
+        checks = []
+
+        def verify_head(head):
+            checks.append(head)
+            return True
+
+        self.assertEqual(self.retry_prepare(verify=verify_head), 'reserved')
+        self.assertEqual(self.store.get_attempt(self.attempt)['status'], 'reserved')
+        self.assertEqual(self.backup.get_attempt(self.attempt)['status'], 'unknown')
+        with contextlib.closing(sqlite3.connect(self.store.path)) as db:
+            old, new, review = db.execute(
+                'SELECT sequence,retry_sequence,review FROM deployment_smoke_prepare_retry').fetchone()
+        self.assertEqual((old, review), (self.sequence, self.review))
+        self.assertGreater(new, old)
+        self.assertEqual(self.store.last_success(23, 'smoke'), self.baseline)
+
+        calls = []
+
+        def verify(request):
+            checks.append(request['commit'])
+            return True
+
+        def execute(request):
+            calls.append(request)
+            return {'id': request['id'], 'commit': request['commit'], 'target': 'smoke',
+                    'status': 'succeeded', 'observed_commit': request['commit']}
+
+        self.assertEqual(run_deployment_once(self.store, self.attempt, verify, execute), 'succeeded')
+        self.assertEqual(checks, [self.attempt['commit']] * 3)
+        self.assertEqual(calls, [self.attempt])
+
+    def test_preparation_retry_rejects_stale_incomplete_and_repeated_decisions(self):
+        with self.assertRaisesRegex(ValueError, 'failure phase'):
+            self.retry_prepare()
+        self.proof['status'] = 'preparation-failure-before-write'
+        with self.assertRaisesRegex(ValueError, 'head or CI'):
+            self.retry_prepare(verify=lambda _head: False)
+        with self.assertRaisesRegex(ValueError, 'exact interrupted dispatch'):
+            self.retry_prepare(request=smoke(self.attempt['commit'], 24))
+        self.assertEqual(self.store.get_attempt(self.attempt)['status'], 'unknown')
+        self.assertEqual(self.retry_prepare(), 'reserved')
+        self.store.transition(self.attempt, 'reserved', 'running')
+        self.store.transition(self.attempt, 'running', 'unknown')
+        # A new backup and a newly reviewed sequence still cannot authorize
+        # a second operator retry of the same wire request.
+        with contextlib.closing(sqlite3.connect(self.store.path)) as source, \
+                contextlib.closing(sqlite3.connect(self.backup.path)) as target:
+            source.backup(target)
+        self.sequence = self.store.operator_retry_context(self.attempt)
+        self.proof['sequence'] = self.sequence
+        with self.assertRaisesRegex(ValueError, 'already used'):
+            self.retry_prepare()
         self.assertEqual(self.store.get_attempt(self.attempt)['status'], 'unknown')
