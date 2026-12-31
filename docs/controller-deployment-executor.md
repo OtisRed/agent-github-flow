@@ -107,6 +107,28 @@ Testy używają syntetycznego adaptera. Przed każdym rzeczywistym użyciem
 trzeba odebrać implementację adaptera i potwierdzić zakres wyłącznie smoke.
 Dotyczy to również sposobu przypisania logów do dokładnej próby.
 
+### Wznowienie bieżącego smoke po błędzie na początku przygotowania
+
+`agf.deployment.stale_smoke.requeue_smoke_preparation_failure` obsługuje
+wyłącznie dokładne zlecenie smoke w stanie `unknown`, które nadal odpowiada
+aktualnemu refowi i CI. Wymaga integralnej kopii rejestru, niezależnego
+odbioru i obserwatora projektu działającego pod jego blokadą. Obserwator
+wiąże błąd z daną sekwencją i dowodzi, że przygotowanie nie zapisało stanu,
+oraz potwierdza zdrowe poprzednie wydanie. Brak kwitu `retry-status`
+sam w sobie niczego nie dowodzi.
+
+Wpis `deployment_smoke_prepare_retry` zachowuje stary numer próby, dowód,
+decyzję i nowy numer. W tej samej transakcji zlecenie wraca do `reserved`.
+Operację można wykonać raz dla danego żądania. Następny przebieg kontrolera
+weryfikuje ref i CI od nowa i zleca normalne przygotowanie oraz wdrożenie.
+Wykonawca projektu sam pobiera artefakt i sprawdza jego prawa. Ręczne
+wstępne publikowanie nie jest potrzebne.
+
+Przed użyciem na wspólnym hoście wykonaj próbę izolowaną i potwierdź razem
+z review, że kontroler nie podejmie nowego zlecenia przed zwolnieniem
+blokady wykonawcy. Jeśli ref się zmieni, użyj odrębnej procedury rozliczenia
+nieaktualnej próby. Ścieżka dotyczy wyłącznie smoke.
+
 ### Jednorazowe ponowienie zatwierdzone przez właściciela
 
 Gdy wykonawca nie potrafi rozliczyć historycznej próby kodowej, można
