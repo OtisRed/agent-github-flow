@@ -11,15 +11,18 @@ class PostgresState:
 
     _KEYS = ("PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "PGSSLROOTCERT")
 
-    def __init__(self, environment):
+    def __init__(self, environment, *, release=False, migration=False):
         self.backup_path = None
+        self.release = release
         self.environment = {key: environment[key] for key in self._KEYS}
-        if (
-            self.environment["PGHOST"] != "mws03.mikr.us"
-            or not self.environment["PGDATABASE"].startswith("agf_queue_test_")
-            or environment.get("PGSSLMODE") != "verify-full"
-        ):
-            raise ValueError("Invalid AGF PostgreSQL integration profile")
+        database = self.environment["PGDATABASE"]
+        prefix = "agf_queue_release_" if release else "agf_queue_test_"
+        suffix = database.removeprefix(prefix)
+        if (self.environment["PGHOST"] != "mws03.mikr.us"
+                or not database.startswith(prefix) or not suffix.isascii() or not suffix.isdecimal()
+                or environment.get("PGSSLMODE") != "verify-full"
+                or (release and self.environment["PGUSER"] != database + ("_owner" if migration else "_worker"))):
+            raise ValueError("Invalid AGF PostgreSQL profile")
         self.environment.update(PGSSLMODE="verify-full", PGCONNECT_TIMEOUT="8",
                                 PGOPTIONS="-c statement_timeout=10000 -c lock_timeout=1500 -c synchronous_commit=on")
 
@@ -58,6 +61,17 @@ class PostgresState:
             repo=repo, number=number, identity=identity, revision=revision,
         )
         return json.loads(row) if row else None
+
+    def check_runtime_role(self):
+        valid = self._query("""SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+            AND NOT has_database_privilege(current_user,current_database(),'CREATE')
+            AND NOT has_schema_privilege(current_user,'agf_direct','CREATE')
+            AND has_schema_privilege(current_user,'agf_direct','USAGE')
+            AND (SELECT datdba<>r.oid FROM pg_database WHERE datname=current_database())
+            AND (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid())
+            FROM pg_roles r WHERE rolname=current_user;""")
+        if valid != "t":
+            raise ValueError("Unsafe PostgreSQL release worker privileges")
 
     def register_boundary(self, repo, enrolled):
         known = self._query("""SELECT enrolled_at FROM agf_direct.project_boundaries

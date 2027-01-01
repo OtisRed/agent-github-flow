@@ -111,7 +111,8 @@ pub(super) fn owner_ids(p: &V, repo: i64) -> Result<String> {
         return Ok(json!([repo]).to_string());
     };
     let ids = list.as_array().ok_or_else(|| anyhow::anyhow!("owners"))?;
-    let cap = if cfg!(feature = "postgres-direct") && p["state_backend"] == "postgres" {
+    let cap = if cfg!(feature = "postgres-storage")
+        && matches!(s(&p["state_backend"]), "postgres" | "postgres-release") {
         7
     } else {
         6
@@ -477,7 +478,7 @@ mod tests {
         profile["state_backend"] = json!("postgres");
         assert_eq!(
             owner_ids(&profile, 1).is_ok(),
-            cfg!(feature = "postgres-direct")
+            cfg!(feature = "postgres-storage")
         );
         profile["direct_owners"] = json!([1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(owner_ids(&profile, 1).is_err());

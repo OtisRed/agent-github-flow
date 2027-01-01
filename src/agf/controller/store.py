@@ -238,9 +238,10 @@ class Store(journal.Journal):
             if stored is None or stored[0] != enrolled_at:
                 raise ValueError("Onboarding boundary changed")
 
-    def backup(self):
+    def backup(self, *, target=None):
         """Atomically replace one private local snapshot using SQLite backup."""
-        target = self.path.with_name(self.path.name + ".backup")
+        if target is None:
+            target = self.path.with_name(self.path.name + ".backup")
         fd, temporary = tempfile.mkstemp(prefix=".flow-backup-", dir=self.path.parent)
         os.close(fd)
         try:
@@ -336,6 +337,10 @@ class Store(journal.Journal):
                   AND comment_id IS NULL AND reopen_id IS NULL AND error_code IS NULL
                   AND checked > ? AND checked <= ?""", (_positive(repository_id), now - 86400, now))
             return {number: version for number, version in rows}
+
+    def repository_boundaries(self):
+        with closing(self._connect()) as db:
+            return {row[0] for row in db.execute("SELECT repository_id FROM project_boundaries")}
 
     def known_issue_numbers(self, repository_id):
         """Preserve every recorded issue during a bulk reconciliation scan."""

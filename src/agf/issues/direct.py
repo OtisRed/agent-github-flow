@@ -103,7 +103,9 @@ def _release_startup_pages():
 class Direct:
     def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=(), postgres=None, test_transport=None, test_api_port=None, test_binary=None):
         if postgres is None and (test_api_port is not None or test_binary is not None):
-            raise ValueError("Only the PostgreSQL test profile can override the worker entry point")
+            raise ValueError("Only PostgreSQL can select another worker entry point")
+        if postgres is not None and postgres.release and test_api_port is not None:
+            raise ValueError("The release worker cannot use a fixture endpoint")
         if test_api_port is not None and (type(test_api_port) is not int or not 1 <= test_api_port <= 65535):
             raise ValueError("Expected a loopback fixture port")
         self.test_binary = test_binary
@@ -122,7 +124,7 @@ class Direct:
             require(self.repo in repositories)
             setup["direct_owners"] = list(repositories)
         if postgres is not None:
-            setup['state_backend'] = 'postgres'
+            setup['state_backend'] = 'postgres-release' if postgres.release else 'postgres'
             if test_api_port is not None:
                 setup['lab_port'] = test_api_port
         self.start(setup, lock)
