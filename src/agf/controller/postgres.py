@@ -96,7 +96,7 @@ class PostgresState:
     def backup(self):
         if self.backup_path is None:
             raise ValueError("PostgreSQL backup path is not configured")
-        from agf.controller.postgres_migration import postgres_snapshot
+        from agf.controller.postgres_migration import postgres_snapshot, sync_directory
         target = Path(self.backup_path)
         snapshot = postgres_snapshot(self, stopped=False)
         temporary = None
@@ -107,6 +107,7 @@ class PostgresState:
                 file.flush()
                 os.fsync(file.fileno())
             os.replace(temporary, target)
+            sync_directory(target.parent)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)

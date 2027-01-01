@@ -22,6 +22,14 @@ TABLES = {
 APPLICATION_ID = 0x4147464D
 
 
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _validate(snapshot):
     if (snapshot.get("version") not in (14, 16) or set(snapshot.get("tables", ())) != set(TABLES)
             or type(snapshot.get("next_position")) is not int or snapshot["next_position"] < 1):
@@ -69,7 +77,8 @@ def sqlite_snapshot(source):
 
 
 def postgres_snapshot(store, *, stopped=True):
-    # All rows and the operation journal are read in one coherent snapshot.
+    # Acquire stopped-export leases before the snapshot starts. The same
+    # psql session holds the locks until its result is complete.
     # An online backup reserves the observed sequence high-water defensively,
     # because a concurrently allocated position must never be reused.
     tables = []
@@ -79,12 +88,12 @@ def postgres_snapshot(store, *, stopped=True):
     locks = """
       DO $$ DECLARE repo_id bigint; BEGIN
         FOR repo_id IN SELECT repository_id FROM agf_direct.project_boundaries ORDER BY repository_id LOOP
-          IF NOT pg_try_advisory_xact_lock(-repo_id) THEN RAISE EXCEPTION 'AGF worker still active'; END IF;
+          IF NOT pg_try_advisory_lock(-repo_id) THEN RAISE EXCEPTION 'AGF worker still active'; END IF;
         END LOOP;
       END $$;
     """ if stopped else ""
     result = store._query(
-        "BEGIN ISOLATION LEVEL REPEATABLE READ; " + locks + """
+        locks + "BEGIN ISOLATION LEVEL REPEATABLE READ; " + """
         SELECT json_build_object('version',(SELECT version FROM agf_direct.backend_version),
           'next_position',(SELECT last_value + CASE WHEN is_called THEN 1 ELSE 0 END
                            FROM agf_direct.work_queue_position_seq),
@@ -173,7 +182,10 @@ def restore_sqlite(template, destination, snapshot):
         # database before the exclusive link exposes it to the caller.
         if sqlite_snapshot(temporary) != snapshot:
             raise ValueError("SQLite restore did not preserve the AGF snapshot")
+        with temporary.open("rb") as output:
+            os.fsync(output.fileno())
         os.link(temporary, destination)
+        sync_directory(destination.parent)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

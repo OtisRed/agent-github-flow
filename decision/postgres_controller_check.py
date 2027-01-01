@@ -113,6 +113,34 @@ def listening(port):
         return False
 
 
+def stop_with_request_in_flight(pg, port, child):
+    import hashlib
+    import hmac
+    from http.client import HTTPResponse
+
+    body = json.dumps({"action": "opened", "repository": {"id": 22},
+                       "installation": {"id": 100}, "issue": {"number": 8}}).encode()
+    signature = hmac.new(SECRET, body, hashlib.sha256).hexdigest()
+    headers = ("POST /agent-github-flow/webhook HTTP/1.1\r\nHost: localhost\r\n"
+               f"X-Hub-Signature-256: sha256={signature}\r\nX-GitHub-Event: issues\r\n"
+               f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+        conn.sendall(headers + body[:-1])
+        time.sleep(0.35)
+        child.send_signal(signal.SIGTERM)
+        wait_until(lambda: not listening(port), child, seconds=5)
+        try:
+            postgres_snapshot(pg)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("Stopped export acquired leases before a pending webhook finished")
+        conn.sendall(body[-1:])
+        response = HTTPResponse(conn)
+        response.begin()
+        response.read()
+        assert response.status == 202
+
 def check(directory, binary):
     pg = PostgresState(os.environ)
     fixture_path = directory / "source.sqlite"
@@ -157,6 +185,7 @@ def check(directory, binary):
                 pass
             else:
                 raise AssertionError("Stopped export accepted an active worker")
+            stop_with_request_in_flight(pg, port, child)
         finally:
             if child.poll() is None:
                 child.send_signal(signal.SIGTERM)
@@ -176,7 +205,6 @@ def check(directory, binary):
     assert pg._query("""SELECT count(*) FROM agf_direct.native_log
                         WHERE event='receipt' AND num=7;""") == "3"
 
-    pg.enqueue(22, 8)
     pg.enqueue(21, 9)
     pg._query("""BEGIN;
       UPDATE agf_direct.issues SET error_code='v14-status',retry_after=253402300799,
@@ -203,7 +231,7 @@ def check(directory, binary):
     assert returned.get(22, 8)["generation"] == 1 and returned.next_pending()["issue_number"] == 8
     for repo in REPOS:
         assert returned.get(repo, 7)["completed_generation"] == pg.get(repo, 7)["completed_generation"]
-    print("full controller: three repositories and three effects, scan and backup, scope and active export fenced")
+    print("full controller: three repositories and three effects, scan and backup, scope and in-flight shutdown export fenced")
     print("rollback: three completions, a pending issue and v16 quarantine restored to SQLite; original source unchanged")
 
 

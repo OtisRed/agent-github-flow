@@ -384,7 +384,8 @@ def run(config, *, postgres_controller=None):
 
         server = make_server(store, webhook_secret, registry, port=config["port"],
                              wake_admission=wake_admission if readers else None,
-                             status_repositories=frozenset(clients), quickfix_closed=quickfix_closed)
+                             status_repositories=frozenset(clients), quickfix_closed=quickfix_closed,
+                             **({"drain_on_close": True} if postgres_controller is not None else {}))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         signal.signal(signal.SIGTERM, lambda *_: stop.set())
@@ -583,6 +584,15 @@ def run(config, *, postgres_controller=None):
             if result["kind"] in ("rescan", "read-failed", "waiting"):
                 stop.wait(1)
     finally:
+        if postgres_controller is not None and server is not None:
+            # Keep PostgreSQL repository leases until all accepted requests
+            # have either committed and answered or failed.
+            stop.set()
+            if thread is not None and thread.is_alive():
+                server.shutdown()
+                thread.join(timeout=10)
+            server.server_close()
+            server = None
         children.close()
         if engine is not None:
             engine.close()
