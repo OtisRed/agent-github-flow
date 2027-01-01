@@ -13,6 +13,56 @@ import unittest
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/github-flow/scripts/task.py"
 
 
+class PostgreSQLReleaseGrantReader(unittest.TestCase):
+    def test_release_entrypoint_uses_the_deployed_git_sha_format(self):
+        import io
+        from unittest.mock import Mock, patch
+
+        spec = importlib.util.spec_from_file_location("release_grants", SCRIPT)
+        task = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(task)
+        with patch.object(task.subprocess, "check_output", return_value="[]") as ssh:
+            self.assertEqual(task.ready_snapshot(), {})
+        program = compile(ssh.call_args.kwargs["input"], "<remote grant reader>", "exec")
+
+        def run(entry, *, resolved=None):
+            profile = "/etc/agent-github-flow-mvp/postgres-release.json"
+            config = "/etc/agent-github-flow-mvp/config.json"
+            argv = ["python3", entry, "run", config, "--postgres-release-profile", profile]
+            proc = io.BytesIO(("\0".join(argv) + "\0").encode())
+            db = Mock()
+            db.execute.return_value.fetchone.return_value = (1,)
+
+            def command(args, *, timeout):
+                if args[0] == "/usr/bin/systemctl":
+                    return b"42\n"
+                self.assertEqual(args[4:9], [entry, "workspace-ready-postgres-release", config,
+                                             "--postgres-release-profile", profile])
+                return json.dumps([[task.SECOSYSTEM_NEXT_ID, 41, 141]]).encode()
+
+            modules = {
+                "os": SimpleNamespace(stat=lambda _: SimpleNamespace(st_uid=0, st_mode=0o644),
+                                      path=SimpleNamespace(realpath=lambda value: resolved or value)),
+                "sqlite3": SimpleNamespace(connect=lambda *args, **kwargs: db),
+                "subprocess": SimpleNamespace(check_output=command),
+            }
+            stdout = io.StringIO()
+            with patch.dict(sys.modules, modules), contextlib.redirect_stdout(stdout):
+                exec(program, {"open": lambda *args: proc})
+            return task.split_snapshot(json.loads(stdout.getvalue()))
+
+        prefix = "/opt/agent-github-flow-mvp/releases/main-"
+        suffix = "/src/mvp_service.py"
+        entry = prefix + "a" * 40 + suffix
+        self.assertEqual(run(entry), {task.SECOSYSTEM_NEXT_ID: {41: 141}})
+        with self.assertRaises(ValueError):
+            run(prefix + "a" * 64 + suffix)
+        with self.assertRaises(ValueError):
+            run("/tmp/main-" + "a" * 40 + suffix)
+        with self.assertRaisesRegex(RuntimeError, "Untrusted entrypoint"):
+            run(entry, resolved="/tmp/mvp_service.py")
+
+
 class CleanupGuards(unittest.TestCase):
     def setUp(self):
         spec = importlib.util.spec_from_file_location("guards", SCRIPT)

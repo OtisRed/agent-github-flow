@@ -318,7 +318,7 @@ def ready_snapshot():
         "    pid=int(subprocess.check_output([unit,'show','agent-github-flow-mvp.service','-p','MainPID','--value'],timeout=5))\n"
         "    if pid<=1: raise RuntimeError('No active PostgreSQL release')\n"
         "    with open(f'/proc/{pid}/cmdline','rb') as f: argv=f.read().decode().rstrip('\\0').split('\\0')\n"
-        "    entry,=[a for a in argv if re.fullmatch(r'/opt/agent-github-flow-mvp/releases/main-[0-9a-f]{64}/src/mvp_service\\.py',a)]\n"
+        "    entry,=[a for a in argv if re.fullmatch(r'/opt/agent-github-flow-mvp/releases/main-[0-9a-f]{40}/src/mvp_service\\.py',a)]\n"
         "    stat=os.stat(entry)\n"
         "    if os.path.realpath(entry)!=entry or stat.st_uid!=0 or stat.st_mode&0o022: raise RuntimeError('Untrusted entrypoint')\n"
         "    profile='/etc/agent-github-flow-mvp/postgres-release.json'\n"
