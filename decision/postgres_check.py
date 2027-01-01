@@ -160,14 +160,15 @@ def check(binary):
                             raise AssertionError("One PostgreSQL repository allowed two direct workers")
                     finally:
                         os.close(other_lock)
-                    assert post(intake_port) == 202
+                    first.stage(7)
                     assert row() == "1|0|0"
                     assert pg.get(20, 7)["generation"] == 1 and pg.get(20, 8) is None
-                    assert first.pick([1,0,0],pg)["generation"] == 1
+                    picked = first.pick([1,0,0],pg)
+                    assert picked["generation"] == 1 and picked["foreground"] == 0
                     read_operation = first.gate.read_operation
 
                     def race(identity, revision):
-                        # The first operation is armed. Two signed deliveries advance
+                        # The scan's operation is armed. Two signed deliveries advance
                         # the same issue before the gate reads and before Rust settles it.
                         assert post(intake_port) == 202
                         operation = read_operation(identity, revision)
