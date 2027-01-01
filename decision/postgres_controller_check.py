@@ -65,7 +65,7 @@ def launch(port, directory, binary):
         for repo in REPOS:
             fixture = ControllerFixture(repo)
             endpoints[repo] = Endpoint(stack.enter_context(serve(fixture.listener())), fixture)
-        service.run(config, postgres_controller=PostgresController(pg, endpoints, binary))
+        service.run(config, postgres_controller=PostgresController(pg, endpoints, binary, native_ingress=os.environ.get("AGF_TEST_NATIVE_INGRESS") == "1"))
 
 
 def free_port():
@@ -85,17 +85,18 @@ def wait_until(predicate, child, seconds=100):
     raise TimeoutError("Controller acceptance condition not reached")
 
 
-def post(port, repo, number=7):
+def post(port, repo, number=7, *, installation=100, signed=True):
     import hashlib
     import hmac
     from http.client import HTTPConnection
 
     body = json.dumps({"action": "opened", "repository": {"id": repo},
-                       "installation": {"id": 100}, "issue": {"number": number}}).encode()
+                       "installation": {"id": installation}, "issue": {"number": number}}).encode()
+    signature = hmac.new(SECRET, body, hashlib.sha256).hexdigest() if signed else "0" * 64
     conn = HTTPConnection("127.0.0.1", port, timeout=16)
     try:
         conn.request("POST", "/agent-github-flow/webhook", body, {
-            "X-Hub-Signature-256": "sha256=" + hmac.new(SECRET, body, hashlib.sha256).hexdigest(),
+            "X-Hub-Signature-256": "sha256=" + signature,
             "X-GitHub-Event": "issues",
         })
         result = conn.getresponse()
@@ -168,6 +169,9 @@ def check(directory, binary):
         try:
             wait_until(lambda: listening(port), child)
             assert post(port, 99) == 204
+            assert post(port, 20, 99, signed=False) == 401
+            assert post(port, 20, 99, installation=999) == 403
+            assert pg.get(20, 99) is None
             for repo in REPOS:
                 assert post(port, repo) == 202
 
@@ -177,6 +181,39 @@ def check(directory, binary):
                            and row["comment_id"] == 71 for row in rows) and pg.queue_stats()[0] == 0
 
             wait_until(done, child)
+            if os.environ.get("AGF_TEST_INGRESS_MEASURE") == "1":
+                from postgres_ingress_measure import measure
+                idle = measure(child, lambda: time.sleep(6))
+
+                def burst():
+                    for _ in range(6):
+                        old = {repo: pg.get(repo, 7)["generation"] for repo in REPOS}
+                        for repo in REPOS:
+                            assert post(port, repo) == 202
+                        wait_until(lambda: done() and all(pg.get(repo, 7)["generation"] > old[repo]
+                                                        for repo in REPOS), child)
+
+                active = measure(child, burst)
+                print("ingress resources", json.dumps({
+                    "mode": "rust" if os.environ.get("AGF_TEST_NATIVE_INGRESS") == "1" else "python",
+                    "requests": 18, "idle": idle, "active": active,
+                }), flush=True)
+            if os.environ.get("AGF_TEST_NATIVE_INGRESS") == "1":
+                previous = pg.get(20, 7)["generation"]
+                # This write bypasses ingress IPC. The controller must pick
+                # it up using the bounded fallback, even without a wake.
+                pg.enqueue(20, 7)
+                wait_until(lambda: done() and pg.get(20, 7)["generation"] > previous, child)
+                previous = pg.get(20, 7)["generation"]
+                assert pg._query("""SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                     WHERE datname=current_database() AND usename=current_user
+                       AND application_name='agf-test-intake' AND pid<>pg_backend_pid();""") == "t"
+                deadline = time.monotonic() + 15
+                while post(port, 20) != 202:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Ingress did not reconnect")
+                    time.sleep(.2)
+                wait_until(lambda: done() and pg.get(20, 7)["generation"] > previous, child)
             wait_until(lambda: (directory / "controller-backup.json").is_file(), child)
             assert pg.get(99, 7) is None
             try:

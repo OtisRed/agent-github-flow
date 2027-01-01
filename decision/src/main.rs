@@ -6,6 +6,8 @@ use std::{collections::HashSet, io::Read};
 mod bridge;
 #[cfg(target_os = "linux")]
 mod direct;
+#[cfg(all(target_os = "linux", feature = "rust-ingress"))]
+mod ingress;
 mod policy;
 #[cfg(target_os = "linux")]
 mod worker;
@@ -30,6 +32,14 @@ fn re(p: &str) -> Regex {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(all(target_os = "linux", feature = "rust-ingress"))]
+    if args == ["issue-ingress-v1"] {
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(ingress::serve())
+            .map_err(|_| anyhow::anyhow!("test webhook service stopped"));
+    }
     #[cfg(target_os = "linux")]
     if args == ["issue-direct-v16"] {
         return direct::serve().map_err(|_| anyhow::anyhow!("direct worker stopped"));

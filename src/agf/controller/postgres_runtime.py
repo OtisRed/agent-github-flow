@@ -33,6 +33,7 @@ class PostgresController:
     store: object
     endpoints: dict
     binary: Path
+    native_ingress: bool = False
 
     def check(self, config, repositories, *, alternative_worker):
         projects = config["projects"]

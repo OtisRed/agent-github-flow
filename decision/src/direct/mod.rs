@@ -4,7 +4,7 @@ use std::{io::Write, os::unix::fs::MetadataExt};
 mod api;
 mod db;
 #[cfg(feature = "postgres-direct")]
-mod postgres;
+pub(crate) mod postgres;
 mod pr;
 mod storage;
 use api::Api;
