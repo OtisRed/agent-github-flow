@@ -22,7 +22,7 @@ from agf.issues import direct
 
 
 OWNERS = (20, 21, 22, 23, 24, 25, CANDIDATE)
-PYTHON = (30, 31)
+PYTHON = (1465201818, 31)
 ALL = (*OWNERS, *PYTHON)
 
 
@@ -143,11 +143,11 @@ def check(directory, binary):
 
     assert pg._query("SELECT count(*) FROM agf_direct.native_log WHERE event='receipt' AND num=7;") == "7"
     assert pg.get(99, 7) is None and local.get(99, 7) is None
-    assert set(map(tuple, ready_grants(local, pg, OWNERS, [CANDIDATE, 30]))) == {
-        (CANDIDATE, 7, 71), (30, 7, 71),
+    assert set(map(tuple, ready_grants(local, pg, OWNERS, [CANDIDATE, PYTHON[0]]))) == {
+        (CANDIDATE, 7, 71), (PYTHON[0], 7, 71),
     }
     pg.enqueue(CANDIDATE, 7)
-    assert ready_grants(local, pg, OWNERS, [CANDIDATE, 30]) == [[30, 7, 71]]
+    assert ready_grants(local, pg, OWNERS, [CANDIDATE, PYTHON[0]]) == [[PYTHON[0], 7, 71]]
     target = directory / "return.sqlite"
     rollback(pilot, target, pg, OWNERS)
     assert sqlite_snapshot(source) == before
