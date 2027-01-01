@@ -100,7 +100,12 @@ def _release_startup_pages():
 
 
 class Direct:
-    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=(), postgres=None, test_transport=None):
+    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=(), postgres=None, test_transport=None, test_api_port=None, test_binary=None):
+        if postgres is None and (test_api_port is not None or test_binary is not None):
+            raise ValueError("Only the PostgreSQL test profile can override the worker entry point")
+        if test_api_port is not None and (type(test_api_port) is not int or not 1 <= test_api_port <= 65535):
+            raise ValueError("Expected a loopback fixture port")
+        self.test_binary = test_binary
         self.repo = project["repository_id"]
         self.app, self.pr = app, pr
         self.offset = 0
@@ -117,13 +122,16 @@ class Direct:
             setup["direct_owners"] = list(repositories)
         if postgres is not None:
             setup['state_backend'] = 'postgres'
+            if test_api_port is not None:
+                setup['lab_port'] = test_api_port
         self.start(setup, lock)
         _release_startup_pages()
 
     def start(self, setup, lock):
         multi = "direct_owners" in setup
         large = len(setup.get("direct_owners", ())) > 3
-        binary = FLEET_BINARY if large else MULTI_BINARY if multi else BINARY
+        binary = self.test_binary if getattr(self, "test_binary", None) is not None else (
+            FLEET_BINARY if large else MULTI_BINARY if multi else BINARY)
         with open(binary, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as image:
             fd = image.fileno()
             m = os.fstat(fd)

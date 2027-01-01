@@ -7,9 +7,11 @@ from webhook_ingress import MAX_BODY
 PATH = "/agent-github-flow/webhook"
 
 
-def make_server(store, secret, registry, *, port=0, wake_admission=None, status_repositories=None, quickfix_closed=None):
+def make_server(store, secret, registry, *, port=0, wake_admission=None, status_repositories=None, quickfix_closed=None, drain_on_close=False):
     """Create a server but do not start it or load any secret from disk."""
     class Handler(BaseHTTPRequestHandler):
+        timeout = 10 if drain_on_close else None
+
         def log_message(self, *_args):
             # Request paths, metadata and bodies may contain private context.
             pass
@@ -47,4 +49,6 @@ def make_server(store, secret, registry, *, port=0, wake_admission=None, status_
                         "storage_unavailable": 503, "attention": 503}
             return self.respond(statuses.get(result, 503))
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = not drain_on_close
+    return server
