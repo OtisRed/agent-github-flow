@@ -36,6 +36,18 @@ def totals(root, *, memory):
     return pss if memory else ticks
 
 
+def context_switches(root):
+    counts = {}
+    for process in descendants(root):
+        try:
+            status = Path(f"/proc/{process}/status").read_text().splitlines()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        counts[process] = sum(int(line.split()[1]) for line in status
+                              if line.startswith(("voluntary_ctxt_switches:", "nonvoluntary_ctxt_switches:")))
+    return counts
+
+
 def measure(child, action):
     stop = threading.Event()
     memory = [totals(child.pid, memory=True)]
@@ -47,6 +59,7 @@ def measure(child, action):
     watcher = threading.Thread(target=sample)
     started = time.monotonic()
     cpu = totals(child.pid, memory=False)
+    switches = context_switches(child.pid)
     watcher.start()
     try:
         action()
@@ -55,6 +68,8 @@ def measure(child, action):
         cpu = totals(child.pid, memory=False) - cpu
         stop.set()
         watcher.join()
+    after = context_switches(child.pid)
+    switch_delta = sum(after[pid] - switches[pid] for pid in after.keys() & switches.keys())
     assert child.poll() is None
     return dict(cpu_ms=round(cpu * 1000 / os.sysconf("SC_CLK_TCK"), 1),
-                peak_pss_kib=max(memory), elapsed_s=round(elapsed, 3))
+                peak_pss_kib=max(memory), stable_context_switches=switch_delta, elapsed_s=round(elapsed, 3))
