@@ -171,6 +171,8 @@ def check(directory, binary):
                                   str(directory), str(binary)], stdout=stream, stderr=subprocess.STDOUT)
         try:
             wait_until(lambda: listening(port), child)
+            if os.environ.get("AGF_TEST_INGRESS_MEASURE") == "1":
+                wait_until(lambda: "FLOW scan: startup candidates queued" in logs.read_text(), child)
             assert post(port, 99) == 204
             assert post(port, 20, 99, signed=False) == 401
             assert post(port, 20, 99, installation=999) == 403
