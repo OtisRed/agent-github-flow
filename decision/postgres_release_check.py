@@ -103,15 +103,19 @@ def check(directory, binary):
             assert post(port, 99) == 204
             assert post(port, CANDIDATE, signed=False) == 401
             assert post(port, PYTHON[0], installation=999) == 403
+            def state(repo):
+                return (pg if repo in OWNERS else local).get(repo, 7)
+
+            baseline = {repo: (state(repo) or {}).get("generation", 0) for repo in ALL}
             for repo in ALL:
                 assert post(port, repo) == 202
 
             def done():
-                rows = [(pg if repo in OWNERS else local).get(repo, 7) for repo in ALL]
-                return all(row and row["generation"] == row["completed_generation"] == 1
-                           and row["comment_id"] == 71 for row in rows)
+                return all((row := state(repo)) and row["generation"] == row["completed_generation"]
+                           and row["generation"] > baseline[repo] and row["comment_id"] == 71 for repo in ALL)
 
             wait_until(done, child)
+            completed = {repo: state(repo)["completed_generation"] for repo in ALL}
             backup = pilot.with_name(pilot.name + ".backup")
             wait_until(backup.is_file, child)
             assert scope(sqlite_snapshot(backup)) == set(ALL)
@@ -131,9 +135,10 @@ def check(directory, binary):
 
     assert pg._query("SELECT count(*) FROM agf_direct.native_log WHERE event='receipt' AND num=7;") == "7"
     assert pg.get(99, 7) is None and local.get(99, 7) is None
-    pg._query(f"INSERT INTO agf_direct.workspace_ready VALUES ({CANDIDATE},7,1,71);")
+    pg._query(f"""INSERT INTO agf_direct.workspace_ready VALUES ({CANDIDATE},7,{completed[CANDIDATE]},71)
+        ON CONFLICT (repository_id,issue_number) DO UPDATE SET generation=excluded.generation;""")
     with closing(sqlite3.connect(pilot)) as db, db:
-        db.execute("INSERT INTO workspace_ready VALUES (30,7,1,71) ON CONFLICT DO NOTHING")
+        db.execute("INSERT OR REPLACE INTO workspace_ready VALUES (30,7,?,71)", (completed[30],))
     assert set(map(tuple, ready_grants(local, pg, OWNERS, [CANDIDATE, 30]))) == {
         (CANDIDATE, 7, 71), (30, 7, 71),
     }
@@ -144,9 +149,9 @@ def check(directory, binary):
     assert sqlite_snapshot(source) == before
     restored = Store(target)
     assert restored.release_binding() is None and local.release_binding() is not None
-    assert all(restored.get(repo, 7)["completed_generation"] == 1 for repo in ALL)
+    assert all(restored.get(repo, 7)["completed_generation"] == completed[repo] for repo in ALL)
     assert restored.get(22, 8)["generation"] == 1
-    assert restored.get(CANDIDATE, 7)["generation"] == 2
+    assert restored.get(CANDIDATE, 7)["generation"] == completed[CANDIDATE] + 1
     assert {row["issue_number"] for row in sqlite_snapshot(target)["tables"]["work_queue"]} == {7, 8}
     with closing(sqlite3.connect(target)) as db:
         assert db.execute("SELECT value FROM release_fixture").fetchone() == ("untouched",)
