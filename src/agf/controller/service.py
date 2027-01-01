@@ -273,7 +273,7 @@ def migrate_v1(config):
         os.close(fd)
 
 
-def run(config):
+def run(config, *, postgres_controller=None):
     engine = None
     children = direct.Fleet()
     state = Path(config["state_path"])
@@ -291,27 +291,39 @@ def run(config):
     stop = threading.Event()
     wake_admission = AdmissionWake()
     try:
-        store = Store(state)
-        guarded = direct.KEY not in config and store.direct_schema() is True
+        store = Store(state) if postgres_controller is None else postgres_controller.store
+        guarded = postgres_controller is None and direct.KEY not in config and store.direct_schema() is True
         selected = selection(config)
         owner = native.selection(config, selected)
-        engine = native.Worker(owner) if owner else None
         direct.selection(config, owner or selected)
         selected_direct = direct.owners(config)
-        project_token = None
-        if selected_direct or guarded:
-            project_token = project_gate.memory_token(config["project_token_path"], protected.profile(config))
-        elif protected.PROFILE in config:
-            raise protected.NotReady("unguarded-fallback")
-        if not selected_direct:
-            store.next_pending()  # fail closed on a missing or incompatible database
-        if owner is not None:
-            store.bind_native(owner)
-        store.enable_scheduling()
-        webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
-        if project_token is None:
-            project_token = Credential(read_private_file(config['project_token_path']).decode('utf-8').strip(), 'project-pat')
-        private_key = load_app_private_key(read_private_file(config["app_key_path"]))
+        if postgres_controller is None:
+            engine = native.Worker(owner) if owner else None
+            project_token = None
+            if selected_direct or guarded:
+                project_token = project_gate.memory_token(config["project_token_path"], protected.profile(config))
+            elif protected.PROFILE in config:
+                raise protected.NotReady("unguarded-fallback")
+            if not selected_direct:
+                store.next_pending()  # fail closed on a missing or incompatible database
+            if owner is not None:
+                store.bind_native(owner)
+            store.enable_scheduling()
+            webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
+            if project_token is None:
+                project_token = Credential(read_private_file(config["project_token_path"]).decode("utf-8").strip(), "project-pat")
+            private_key = load_app_private_key(read_private_file(config["app_key_path"]))
+        else:
+            postgres_controller.check(config, selected_direct, alternative_worker=owner or selected)
+            private_key = None
+            project_token = postgres_controller.project_token()
+            webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
+
+        def app_token(repository_id, **kwargs):
+            if postgres_controller is not None:
+                return postgres_controller.token()
+            return AppToken(config["app_id"], config["installation_id"], repository_id, private_key, **kwargs)
+
         registry = validate_registry([(config["installation_id"], p["repository_id"]) for p in config["projects"]])
         clients = {}
         scan_clients = {}
@@ -321,33 +333,39 @@ def run(config):
             if project.get("status_enabled") is False:
                 continue
             store.register_boundary(repository_id, project["enrolled_at"])
-            token = AppToken(config["app_id"], config["installation_id"], repository_id, private_key)
+            token = app_token(repository_id)
             pr_flow = None
             pr_flow_token = None
             if project.get("pr_flow_enabled") is True:
-                pr_flow_token = AppToken(config["app_id"], config["installation_id"], repository_id, private_key,
-                                         purpose="pr_handoff")
+                pr_flow_token = app_token(repository_id, purpose="pr_handoff")
                 pr_flow = {"enrolled_at": project["pr_flow_enrolled_at"],
                            "app_author_id": project["pr_flow_app_author_id"]}
             client = GitHub(repository_id=repository_id, owner=project["owner"], repository=project["repository"],
                             project_owner=project["project_owner"], project_number=project["project_number"],
                             app_token=token, project_token=project_token, pr_flow_token=pr_flow_token)
             clients[repository_id] = (client, project["enrolled_at"], frozenset(project["trusted_author_ids"]), pr_flow)
+            endpoint = None if postgres_controller is None else postgres_controller.endpoints[repository_id]
             if repository_id in selected_direct:
+                integration = {} if endpoint is None else {
+                    "postgres": store, "test_transport": endpoint.transport,
+                    "test_api_port": endpoint.port, "test_binary": postgres_controller.binary,
+                }
                 children[repository_id] = direct.Direct(state, fd, project, token, pr_flow_token,
-                                                        project_token=project_token, repositories=selected_direct)
-                store.live_worker = children
-                client.transport = project_gate.Pool()
+                                                        project_token=project_token, repositories=selected_direct,
+                                                        **integration)
+                if endpoint is None:
+                    store.live_worker = children
+                client.transport = project_gate.Pool() if endpoint is None else endpoint.transport
             if project.get("archive_require_evidence") is True:
                 archive_gates[repository_id] = archive_evidence(config, project, private_key)
             # A separate read-only client avoids sharing the worker's mutable
             # snapshot and token cache with the background collector.
-            scan_token = AppToken(config["app_id"], config["installation_id"], repository_id, private_key)
+            scan_token = app_token(repository_id)
             scan_client = GitHub(repository_id=repository_id, owner=project["owner"], repository=project["repository"],
                                  project_owner=project["project_owner"], project_number=project["project_number"],
                                  app_token=scan_token, project_token=project_token)
             if repository_id in selected_direct:
-                scan_client.transport = project_gate.Pool()
+                scan_client.transport = project_gate.Pool() if endpoint is None else endpoint.transport
             scan_clients[repository_id] = (scan_client, project["enrolled_at"])
         if set(selected_direct) != set(children):
             raise RuntimeError("Missing direct worker")
@@ -355,7 +373,7 @@ def run(config):
         def next_row():
             return children.pick(rotation.selection(), store) if children else store.next_pending(rotation.selection())
 
-        readers = build_readers(config, private_key, store=store, clients=clients)
+        readers = build_readers(config, private_key, store=store, clients=clients) if postgres_controller is None else {}
         quickfix_queue = queue.SimpleQueue()
         promotion_authors = {p['repository_id']: p['trusted_author_ids'] for p in config['projects']
                              if promotion_mode(p) != 'paused'}
@@ -424,8 +442,9 @@ def run(config):
         nightly_archive = NightlyArchive(
             {repository_id: client[0] for repository_id, client in clients.items()}, archive_gates,
             now=lambda: datetime.now(zone), lock=lambda: _lock(str(state) + ".archive.lock"),
-            enqueue=store.enqueue_now, wait=stop.wait,
-            store=store if owner or store.guarded() is True else None, direct=children,
+            enqueue=store.enqueue_now if postgres_controller is None else store.enqueue, wait=stop.wait,
+            store=store if postgres_controller is None and (owner or store.guarded() is True) else None,
+            direct=children,
         )
         backup_pending = True
         next_scan = time.monotonic()
@@ -469,6 +488,10 @@ def run(config):
                 except sqlite3.OperationalError as error:
                     _pause_busy_queue(error, stop)
                     continue
+                except OSError:
+                    if postgres_controller is None:
+                        raise
+                    print("FLOW attention: queue-report-unavailable", file=sys.stderr, flush=True)
             if rate_limits.issue_reads_paused():
                 if maintenance.backup and backup_pending:
                     next_scan = monotonic_now + 60
@@ -523,6 +546,8 @@ def run(config):
             rotation.served(row)
             project = clients.get(row["repository_id"])
             try:
+                if postgres_controller is not None and row["repository_id"] not in children:
+                    raise RuntimeError("Issue outside the PostgreSQL worker fleet")
                 if project is None:
                     store.block(row["repository_id"], row["issue_number"], row["generation"], "unknown-project")
                     continue
