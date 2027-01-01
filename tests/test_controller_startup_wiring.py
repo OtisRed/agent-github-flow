@@ -1,9 +1,11 @@
 import importlib.util
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +32,29 @@ def _config(directory, projects):
 @unittest.skipUnless(os.name == "posix" and importlib.util.find_spec("cryptography"),
                      "POSIX and cryptography required")
 class StartupWiringTests(unittest.TestCase):
+    def test_busy_pick_and_worker_checkpoint_return_to_fresh_queue_turns(self):
+        from agf.controller import service
+        with tempfile.TemporaryDirectory() as directory:
+            config = service.validate_config(_config(directory, [_project(11, 101, promotion=False)]))
+            service.initialize(config)
+            busy = sqlite3.OperationalError("synthetic queue contention")
+            busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            maintenance = SimpleNamespace(nightly=False, backup=False, collect=False, advance_deadline=False)
+            row = {"repository_id": 11, "issue_number": 14, "generation": 1, "foreground": 1}
+            new_row = {**row, "generation": 2}
+            with patch.object(service, "read_private_file", return_value=b"fixture"), \
+                    patch.object(service, "load_app_private_key"), patch.object(service, "AppToken"), \
+                    patch.object(service, "GitHub"), patch.object(service, "build_readers", return_value={}), \
+                    patch.object(service, "make_server"), patch.object(service.threading, "Thread"), \
+                    patch.object(service.signal, "signal"), patch.object(service, "NightlyArchive"), \
+                    patch.object(service, "plan_maintenance", side_effect=[maintenance] * 3 + [_Stop()]), \
+                    patch.object(service.Store, "next_pending", side_effect=[None, busy, row, new_row]) as pick, \
+                    patch.object(service, "process_one", side_effect=[busy, {"kind": "completed"}]) as process:
+                with self.assertRaises(_Stop):
+                    service.run(config)
+            self.assertEqual(pick.call_count, 4)
+            self.assertEqual([call.kwargs["row"] for call in process.call_args_list], [row, new_row])
+
     def test_duplicate_repository_id_is_rejected_by_config_validation(self):
         from agf.controller import service
         with tempfile.TemporaryDirectory() as directory:
