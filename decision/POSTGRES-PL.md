@@ -1,0 +1,9 @@
+# Magazyn PostgreSQL dla silnika decyzji AGF
+
+Profil integracyjny włącza się jawnie przez `state_backend=postgres` oraz funkcję kompilacji `postgres-direct`. Rust wykonuje istniejący silnik `issue-direct-v16`. PostgreSQL przejmuje kolejkę, generacje, checkpointy, dziennik operacji natywnych i opóźnienia. Python nadal obsługuje odbiór HTTP i niezależną autoryzację zmian w GitHub Projects. Obie ścieżki czytają ten sam stan w PostgreSQL. Każda zmiana stanu issue i dziennika blokuje wiersz issue w ramach transakcji.
+
+Profil #1074 akceptuje tylko wydzieloną bazę `agf_queue_test_*` i wymaga `verify-full`. `postgres-schema.sql` należy zastosować do pustej bazy testowej jako jej dedykowany właściciel. Użytkownik procesu potrzebuje dostępu do schematu `agf_direct`, jego tabel i sekwencji. Konfigurację połączenia przekazuje operator w standardowych zmiennych PostgreSQL. Nie zapisuje się jej w repozytorium i nie przekazuje w ramkach IPC. Właściwe uprawnienia, konfiguracja usługi i procedura importu produkcji wymagają osobnego odbioru.
+
+Na syntetycznej bazie kompiluje się `cargo build --locked --features postgres-direct,loopback-lab`. Test `python3 decision/postgres_check.py <binary>` uruchamia ten sam odbiornik Python, kontrolę autoryzacji Projects i właściwy silnik Rust. Lokalny adapter testowy zastępuje odpowiedzi GitHub. Test potwierdza zapis przed HTTP 202, zapis operacji przed próbą zmiany statusu, odzyskanie po utracie odpowiedzi oraz brak drugiej mutacji po ponownym dostarczeniu. Przed uruchomieniem należy zarejestrować w schemacie repozytorium testowe 20 z datą `2026-11-01T00:00:00Z`. Skrypt wymaga pustej tabeli issue.
+
+Kolejny etap to podłączenie tego magazynu w konfiguracji pełnego kontrolera i odtworzenie parytetu wielorepozytoryjnego. Osobno trzeba objąć planem uprawnienia, obserwację kosztu połączeń, import i powrót z przyrostem zapisanym od chwili przełączenia.

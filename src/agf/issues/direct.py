@@ -100,11 +100,11 @@ def _release_startup_pages():
 
 
 class Direct:
-    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=()):
+    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=(), postgres=None):
         self.repo = project["repository_id"]
         self.app, self.pr = app, pr
         self.offset = 0
-        self.gate = Gate(state,lock,project,project_token)
+        self.gate = Gate(state,lock,project,project_token,postgres=postgres)
         self.number = None
         setup = {k:project[k] for k in FIELDS if k in project}
         self.channel = threading.Lock()
@@ -115,6 +115,8 @@ class Direct:
         if len(repositories) > 1:
             require(self.repo in repositories)
             setup["direct_owners"] = list(repositories)
+        if postgres is not None:
+            setup['state_backend'] = 'postgres'
         self.start(setup, lock)
         _release_startup_pages()
 
@@ -129,8 +131,10 @@ class Direct:
                     and not m.st_mode & 0o6022 and m.st_mode & 0o100)
             self.pipe, peer = socket.socketpair()
             with peer:
+                postgres = getattr(self.gate, 'postgres', None)
                 self.child = subprocess.Popen([f"/proc/self/fd/{fd}", "issue-direct-v16"],
-                    cwd="/", env={}, start_new_session=True, pass_fds=(fd,lock),
+                    cwd="/", env=postgres.environment if postgres is not None else {},
+                    start_new_session=True, pass_fds=(fd,lock),
                     stdin=peer, stdout=peer, stderr=subprocess.DEVNULL)
         try:
             require(self.exchange(setup) == {"kind":"ready","repo":self.repo,"version":19 if large else 18 if multi else 16})
@@ -253,7 +257,11 @@ class Direct:
         require(result["kind"] in ("completed","rescan","blocked","waiting","read-failed","write-uncertain",
                                    "awaiting-card","archived","refused"))
         metrics = result.get("rust")
-        if metrics:
+        if metrics and self.gate.postgres is not None:
+            keys = ("http", "mutations", "pid")
+            require(set(metrics) == {*keys, "postgres"} and metrics["postgres"] is True
+                    and all(type(metrics[key]) is int for key in keys))
+        elif metrics:
             if action=="run":
                 metrics["sql_selects"] += self.pick_metrics["sql_selects"]
             keys = ("http","mutations","sqlite_changes","sql_selects","pid")
