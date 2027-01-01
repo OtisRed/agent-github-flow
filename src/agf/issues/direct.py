@@ -168,7 +168,7 @@ class Direct:
             return False
         try:
             result = self._exchange(dict(action="wake", repo=repo, number=number,
-                                         offset=self.offset))
+                                           offset=self.offset, sqlite_busy_v1=True))
             if result == {"kind": "wake-not-started"}:
                 self.gate.check_owner()
                 return False
@@ -218,7 +218,7 @@ class Direct:
         raise ValueError("Frame budget")
 
     def pick(self, rotation, store):
-        result = self.exchange(dict(action="pick",rotation=rotation,offset=self.offset))
+        result = self.exchange(dict(action="pick", rotation=rotation, offset=self.offset, sqlite_busy_v1=True))
         if result == {"kind": "queue-busy"}:
             self.number = None
             raise QueueBusy()
@@ -243,7 +243,10 @@ class Direct:
         n = extra.get("number",extra.get("key",{}).get("issue_number",self.number))
         self.gate.begin(action,n,extra.get("proof"))
         self.number=None
-        result = self.exchange(dict(action=action,auth=auth,offset=self.offset,**extra))
+        command = dict(action=action, auth=auth, offset=self.offset, **extra)
+        if action == "run":
+            command["sqlite_busy_v1"] = True
+        result = self.exchange(command)
         if action == "run" and result == {"kind": "queue-busy"}:
             raise QueueBusy()
         result["broker"]=dict(http=self.gate.pool.calls,mutations=self.gate.pool.writes)

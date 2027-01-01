@@ -479,7 +479,14 @@ impl Engine {
             "wake" => {
                 ensure!(cmd["repo"] == self.db.repo, "wrong repository");
                 let queued = self.db.enqueue(id(&cmd["number"])?, false, true)?;
-                return Ok(json!({"kind":if queued {"queued"} else {"wake-not-started"}}));
+                let kind = if queued {
+                    "queued"
+                } else if cmd["sqlite_busy_v1"] == true {
+                    "wake-not-started"
+                } else {
+                    "refused"
+                };
+                return Ok(json!({"kind": kind}));
             }
             "stage" => {
                 self.db.stage(id(&cmd["number"])?, false)?;
@@ -535,9 +542,9 @@ pub fn serve() -> Result<()> {
     loop {
         let cmd = frame(&mut input)?;
         lease(&worker.api.cfg)?;
-        let queue_action = match s(&cmd["action"]) {
-            "pick" => "pick",
-            "run" => "run",
+        let queue_action = match (cmd["sqlite_busy_v1"] == true, s(&cmd["action"])) {
+            (true, "pick") => "pick",
+            (true, "run") => "run",
             _ => "",
         };
         let result = match worker.command(cmd) {

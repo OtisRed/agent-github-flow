@@ -147,7 +147,15 @@ class WorkerSmoke(unittest.TestCase):
                     fleet[1].perform()
                 with self.assertRaises(direct.QueueBusy):
                     fleet.pick([1, 0, 0], store)
+                self.assertEqual(fleet[1].exchange({"action": "pick", "rotation": [1, 0, 0], "offset": 0}),
+                                 {"kind": "refused"})
+                self.assertEqual(fleet[1].exchange({"action": "run", "auth": {}, "offset": 0}),
+                                 {"kind": "refused"})
+                self.assertEqual(fleet[1].exchange({"action": "wake", "repo": 1, "number": 99, "offset": 0}),
+                                 {"kind": "refused"})
+                self.assertFalse(fleet[1].wake(1, 99))
                 holder.rollback()
+            self.assertIsNone(store.get(1, 99))
             for repo in range(1, size + 2):
                 row = fleet.pick([1, repo - 1, 0], store)
                 self.assertEqual((row["repository_id"], row["issue_number"]), (repo, 20 + repo))
