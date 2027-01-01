@@ -3,9 +3,13 @@ use super::*;
 use std::{io::Write, os::unix::fs::MetadataExt};
 mod api;
 mod db;
+#[cfg(feature = "postgres-storage")]
+pub(crate) mod postgres;
 mod pr;
+mod storage;
 use api::Api;
-use db::{Db, Row};
+use db::Row;
+use storage::Storage;
 
 #[cfg(feature = "loopback-lab")]
 static OFFSET: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
@@ -78,7 +82,7 @@ fn lease(p: &V) -> Result<()> {
     Ok(())
 }
 struct Engine {
-    db: Db,
+    db: Storage,
     api: Api,
     selected: V,
 }
@@ -87,7 +91,7 @@ impl Engine {
         lease(&p)?;
         date(&p["enrolled_at"])?;
         let api = Api::new(p)?;
-        let db = Db::open(&api.cfg)?;
+        let db = Storage::open(&api.cfg)?;
         Ok(Self {
             db,
             api,
@@ -179,7 +183,7 @@ impl Engine {
         target: &str,
     ) -> Result<&'static str> {
         let n = row.n;
-        let mut payload = json!({"version":14,"repo":self.db.repo,"num":n,"generation":row.g,"revision":1,
+        let mut payload = json!({"version":14,"repo":self.db.repo(),"num":n,"generation":row.g,"revision":1,
         "phase":"prepared","attempt":0,"review":false,"due":now()+120,"kind":kind,
         "card":hash(&card(x)),"before":snapshot_hash(x,prs),
         "effect":hash(&json!([card(x),kind,target])),"intent":hash(&json!([x["state"],x["comments"],x["latest_reopen"],x["archived_at"],x["closed_at"]]))});
@@ -215,7 +219,11 @@ impl Engine {
         op["phase"] = json!("sent");
         op["due"] = json!(now() + 120);
         self.db.save(row, &mut op, "armed", false)?;
-        self.api.write(n, x, &op, target)?;
+        if let Some(generation) = self.api.write(n, x, &op, target)? {
+            op["rejected_generation"] = json!(generation);
+            self.db.save(row, &mut op, "rejected-stale", true)?;
+            return Ok(if kind == "park" { "waiting" } else { "rescan" });
+        }
         if kind != "handoff" {
             let seen = self.api.read(n)?;
             ensure!(self.positive(&op, &seen, &V::Null)?, "unconfirmed");
@@ -417,7 +425,7 @@ impl Engine {
         })
     }
     fn process(&mut self, key: &V, manual: &V) -> Result<&'static str> {
-        ensure!(key["repository_id"] == self.db.repo, "owner");
+        ensure!(key["repository_id"] == self.db.repo(), "owner");
         let row = self.db.row(id(&key["issue_number"])?)?;
         if row.g != id(&key["generation"])? {
             return Ok(if manual.is_null() {
@@ -441,7 +449,7 @@ impl Engine {
                     return self.done(&again, &V::Null, "rescan", false);
                 }
                 self.db.defer(&row, (now() + 60).max(self.api.until))?;
-                Ok(if error.is::<rusqlite::Error>() {
+                Ok(if storage::database_error(&error) {
                     "waiting"
                 } else {
                     "read-failed"
@@ -455,14 +463,17 @@ impl Engine {
             cmd["offset"].as_i64().unwrap_or(0),
             std::sync::atomic::Ordering::Relaxed,
         );
-        let changes = self.db.c.total_changes();
-        let reads = db::READS.load(std::sync::atomic::Ordering::Relaxed);
+        if self.db.disconnected() {
+            self.selected = V::Null;
+            self.db = Storage::open(&self.api.cfg)?;
+        }
+        let measurements = self.db.measurements();
         self.api.begin(cmd["auth"].take());
         let action = s(&cmd["action"]);
         let mut row = V::Null;
         let kind = match action {
             "run" | "park" | "confirm" if !self.api.authorized() => {
-                self.api.until = self.db.pause()?.max(now() + 60);
+                self.api.until = self.db.resume_cooldown(self.api.until)?.max(now() + 60);
                 self.api.cause = "rate-deferred";
                 self.selected = V::Null;
                 "waiting"
@@ -477,21 +488,28 @@ impl Engine {
                 "picked"
             }
             "wake" => {
-                ensure!(cmd["repo"] == self.db.repo, "wrong repository");
-                self.db.enqueue(id(&cmd["number"])?, false, true)?;
-                return Ok(json!({"kind":"queued"}));
+                ensure!(cmd["repo"] == self.db.repo(), "wrong repository");
+                let queued = self.db.enqueue(id(&cmd["number"])?, false, true)?;
+                let kind = if queued {
+                    "queued"
+                } else if cmd["sqlite_busy_v1"] == true {
+                    "wake-not-started"
+                } else {
+                    "refused"
+                };
+                return Ok(json!({"kind": kind}));
             }
             "stage" => {
                 self.db.stage(id(&cmd["number"])?, false)?;
                 "staged"
             }
             "park" => {
-                self.api.until = self.db.pause()?;
+                self.api.until = self.db.resume_cooldown(self.api.until)?;
                 self.park(id(&cmd["number"])?, &cmd["proof"])
                     .unwrap_or("waiting")
             }
             "run" | "confirm" => {
-                self.api.until = self.db.pause()?;
+                self.api.until = self.db.resume_cooldown(self.api.until)?;
                 let key = if action == "run" {
                     self.selected.take()
                 } else {
@@ -506,19 +524,30 @@ impl Engine {
             self.db.cooldown(self.api.until)?;
         }
         self.api.auth = V::Null;
+        let mut metrics = self.db.metrics_since(measurements);
+        metrics["http"] = json!(self.api.calls);
+        metrics["mutations"] = json!(self.api.writes);
+        metrics["pid"] = json!(std::process::id());
         Ok(
-            json!({"kind":kind,"stage":self.api.stage,"cause":self.api.cause,"row":row,"rust":{"http":self.api.calls,"mutations":self.api.writes,
-        "sqlite_changes":self.db.c.total_changes()-changes,"sql_selects":db::READS.load(std::sync::atomic::Ordering::Relaxed).wrapping_sub(reads),"pid":std::process::id()}}),
+            json!({"kind":kind,"stage":self.api.stage,"cause":self.api.cause,"row":row,"rust":metrics}),
         )
     }
 }
+fn is_queue_busy(action: &str, error: &anyhow::Error) -> bool {
+    matches!(action, "pick" | "run")
+        && error
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code)
+            == Some(rusqlite::ErrorCode::DatabaseBusy)
+}
+
 pub fn serve() -> Result<()> {
     let mut input = std::io::stdin();
     let mut output = std::io::stdout();
     let mut worker = Engine::start(frame(&mut input)?)?;
     send(
         &mut output,
-        json!({"kind":"ready","repo":worker.db.repo,"version":match worker.api.cfg["direct_owners"].as_array() {
+        json!({"kind":"ready","repo":worker.db.repo(),"version":match worker.api.cfg["direct_owners"].as_array() {
             Some(ids) if ids.len() > 3 => 19,
             Some(_) => 18,
             None => 16,
@@ -527,9 +556,44 @@ pub fn serve() -> Result<()> {
     loop {
         let cmd = frame(&mut input)?;
         lease(&worker.api.cfg)?;
-        let result = worker
-            .command(cmd)
-            .unwrap_or_else(|_| json!({"kind":"refused"}));
+        let queue_action = match (cmd["sqlite_busy_v1"] == true, s(&cmd["action"])) {
+            (true, "pick") => "pick",
+            (true, "run") => "run",
+            _ => "",
+        };
+        let result = match worker.command(cmd) {
+            Ok(result) => result,
+            Err(error) if is_queue_busy(queue_action, &error) => {
+                worker.selected = V::Null;
+                worker.api.auth = V::Null;
+                json!({"kind":"queue-busy"})
+            }
+            Err(_) => json!({"kind":"refused"}),
+        };
         send(&mut output, result)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_busy_pick_or_run_defers_the_queue() {
+        let busy = anyhow::Error::new(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        ))
+        .context("queue access");
+        assert!(is_queue_busy("pick", &busy));
+        assert!(is_queue_busy("run", &busy));
+        for action in ["wake", "stage", "confirm", "park"] {
+            assert!(!is_queue_busy(action, &busy));
+        }
+        let io = anyhow::Error::new(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+            None,
+        ));
+        assert!(!is_queue_busy("run", &io));
     }
 }

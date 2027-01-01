@@ -151,11 +151,15 @@ def digest(value):
 
 
 class Gate:
-    def __init__(self, state, lock, project, token):
+    def __init__(self, state, lock, project, token, *, postgres=None, test_transport=None):
+        isolated = postgres is not None and not postgres.release
+        if isolated != callable(test_transport) or (not isolated and test_transport is not None):
+            raise ValueError("Projects transport does not match the PostgreSQL profile")
         self.state, self.lock = Path(state), lock
+        self.postgres = postgres
         self.repo = project["repository_id"]
         self.pool = Pool()
-        self.client = make_client(project,token,lambda: None,self.pool)
+        self.client = make_client(project, token, lambda: None, test_transport if isolated else self.pool)
         self.identity = os.stat(self.state,follow_symlinks=False)
 
     def begin(self, action, number, proof=None):
@@ -207,21 +211,26 @@ class Gate:
             else:
                 raise ValueError("Lost controller lease")
 
+    def read_operation(self, identity, rev):
+        if self.postgres is not None:
+            return self.postgres.operation(self.repo, self.number, identity, rev)
+        # Independent, read-only authorization check. Rust owns every journal update.
+        with closing(sqlite3.connect(self.state.absolute().as_uri()+"?mode=ro",uri=True,timeout=0.35)) as db:
+            return db.execute("""SELECT payload,generation,error_code FROM native_ops JOIN issues
+                ON repo=repository_id AND num=issue_number WHERE repo=? AND num=? AND id=? AND revision=?""",
+                (self.repo,self.number,identity,rev)).fetchone()
+
     def commit(self, identity, rev):
         require(self.action in ("run","park") and not self.used and self.latest and self.matched)
         self.used = True
         self.check_owner()
-        # Independent, read-only authorization check. Rust owns every journal update.
-        with closing(sqlite3.connect(self.state.absolute().as_uri()+"?mode=ro",uri=True,timeout=0.35)) as db:
-            row = db.execute("""SELECT payload,generation,error_code FROM native_ops JOIN issues
-                ON repo=repository_id AND num=issue_number WHERE repo=? AND num=? AND id=? AND revision=?""",
-                (self.repo,self.number,identity,rev)).fetchone()
+        row = self.read_operation(identity, rev)
         require(row)
         op=json.loads(row[0])
         issue,pid,item,created,field,options,status,archived = self.latest
         kind=op["kind"]
         require(op["version"]==14 and op["phase"]=="sent" and op["attempt"]==0 and op["id"]==identity
-                and rev==op["revision"]==2 and op["generation"]==row[1] and row[2]=="v14-"+kind
+                and rev==op["revision"]==2 and row[2]=="v14-"+kind
                 and op["card"]==digest([issue,pid,item,created]) and (kind=="park")== (self.action=="park"))
         params=dict(project=pid,item=item)
         if kind=="status":
@@ -236,6 +245,10 @@ class Gate:
             require(kind=="park" and status=="done" and archived is None and self.proof["item"]==item
                     and self.proof["issue"]==issue and self.proof["project"]==pid)
             query,key,slot=ARCHIVE_MUTATION,"archiveProjectV2Item","item"
+        if row[1] > op["generation"]:
+            # This exact armed operation was refused before any mutation call.
+            return dict(refused="stale-generation", id=identity, revision=rev, generation=row[1])
+        require(op["generation"] == row[1])
         result=self.client._graphql(query,params)
         require(result[key][slot]["id"]==item)
         return True

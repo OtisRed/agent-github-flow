@@ -22,7 +22,11 @@ FIELDS = ("owner", "repository", "repository_id", "trusted_author_ids", "enrolle
           "project_owner", "project_number", "pr_flow_enabled", "pr_flow_enrolled_at", "pr_flow_app_author_id")
 
 
-def selection(config, old):
+class QueueBusy(Exception):
+    """The native worker reported SQLite contention for this turn."""
+
+
+def selection(config, old, *, postgres_test=False):
     protected.profile(config)
     require(not any(k.startswith("rust_direct") and k not in (KEY, EXTRA, protected.PROFILE) for k in config))
     require(not any(k.startswith(("project_token_", "project_credential_", "credential_profile")) and k != "project_token_path"
@@ -32,7 +36,8 @@ def selection(config, old):
     require(not any(k.startswith("rust_direct") for p in config["projects"] for k in p))
     if EXTRA in config:
         extra = config[EXTRA]
-        require(KEY in config and type(extra) is list and 1 <= len(extra) <= 5)
+        max_additional = 6 if postgres_test else 5
+        require(KEY in config and type(extra) is list and 1 <= len(extra) <= max_additional)
         require(all(_id(repo) for repo in extra))
         require(len(set(extra)) == len(extra) and config[KEY] not in extra)
         for repo in extra:
@@ -96,11 +101,18 @@ def _release_startup_pages():
 
 
 class Direct:
-    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=()):
+    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=(), postgres=None, test_transport=None, test_api_port=None, test_binary=None):
+        if postgres is None and (test_api_port is not None or test_binary is not None):
+            raise ValueError("Only PostgreSQL can select another worker entry point")
+        if postgres is not None and postgres.release and test_api_port is not None:
+            raise ValueError("The release worker cannot use a fixture endpoint")
+        if test_api_port is not None and (type(test_api_port) is not int or not 1 <= test_api_port <= 65535):
+            raise ValueError("Expected a loopback fixture port")
+        self.test_binary = test_binary
         self.repo = project["repository_id"]
         self.app, self.pr = app, pr
         self.offset = 0
-        self.gate = Gate(state,lock,project,project_token)
+        self.gate = Gate(state, lock, project, project_token, postgres=postgres, test_transport=test_transport)
         self.number = None
         setup = {k:project[k] for k in FIELDS if k in project}
         self.channel = threading.Lock()
@@ -111,13 +123,18 @@ class Direct:
         if len(repositories) > 1:
             require(self.repo in repositories)
             setup["direct_owners"] = list(repositories)
+        if postgres is not None:
+            setup['state_backend'] = 'postgres-release' if postgres.release else 'postgres'
+            if test_api_port is not None:
+                setup['lab_port'] = test_api_port
         self.start(setup, lock)
         _release_startup_pages()
 
     def start(self, setup, lock):
         multi = "direct_owners" in setup
         large = len(setup.get("direct_owners", ())) > 3
-        binary = FLEET_BINARY if large else MULTI_BINARY if multi else BINARY
+        binary = self.test_binary if getattr(self, "test_binary", None) is not None else (
+            FLEET_BINARY if large else MULTI_BINARY if multi else BINARY)
         with open(binary, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as image:
             fd = image.fileno()
             m = os.fstat(fd)
@@ -125,8 +142,10 @@ class Direct:
                     and not m.st_mode & 0o6022 and m.st_mode & 0o100)
             self.pipe, peer = socket.socketpair()
             with peer:
+                postgres = getattr(self.gate, 'postgres', None)
                 self.child = subprocess.Popen([f"/proc/self/fd/{fd}", "issue-direct-v16"],
-                    cwd="/", env={}, start_new_session=True, pass_fds=(fd,lock),
+                    cwd="/", env=postgres.environment if postgres is not None else {},
+                    start_new_session=True, pass_fds=(fd,lock),
                     stdin=peer, stdout=peer, stderr=subprocess.DEVNULL)
         try:
             require(self.exchange(setup) == {"kind":"ready","repo":self.repo,"version":19 if large else 18 if multi else 16})
@@ -163,8 +182,12 @@ class Direct:
             self.gate.check_owner()
             return False
         try:
-            require(self._exchange(dict(action="wake", repo=repo, number=number,
-                                        offset=self.offset)) == {"kind":"queued"})
+            result = self._exchange(dict(action="wake", repo=repo, number=number,
+                                           offset=self.offset, sqlite_busy_v1=True))
+            if result == {"kind": "wake-not-started"}:
+                self.gate.check_owner()
+                return False
+            require(result == {"kind": "queued"})
             return True
         finally:
             self.channel.release()
@@ -210,7 +233,10 @@ class Direct:
         raise ValueError("Frame budget")
 
     def pick(self, rotation, store):
-        result = self.exchange(dict(action="pick",rotation=rotation,offset=self.offset))
+        result = self.exchange(dict(action="pick", rotation=rotation, offset=self.offset, sqlite_busy_v1=True))
+        if result == {"kind": "queue-busy"}:
+            self.number = None
+            raise QueueBusy()
         if result["kind"] != "picked":
             print("FLOW attention: direct queue unavailable",file=sys.stderr,flush=True)
             return None
@@ -232,12 +258,21 @@ class Direct:
         n = extra.get("number",extra.get("key",{}).get("issue_number",self.number))
         self.gate.begin(action,n,extra.get("proof"))
         self.number=None
-        result = self.exchange(dict(action=action,auth=auth,offset=self.offset,**extra))
+        command = dict(action=action, auth=auth, offset=self.offset, **extra)
+        if action == "run":
+            command["sqlite_busy_v1"] = True
+        result = self.exchange(command)
+        if action == "run" and result == {"kind": "queue-busy"}:
+            raise QueueBusy()
         result["broker"]=dict(http=self.gate.pool.calls,mutations=self.gate.pool.writes)
         require(result["kind"] in ("completed","rescan","blocked","waiting","read-failed","write-uncertain",
                                    "awaiting-card","archived","refused"))
         metrics = result.get("rust")
-        if metrics:
+        if metrics and self.gate.postgres is not None:
+            keys = ("http", "mutations", "pid")
+            require(set(metrics) == {*keys, "postgres"} and metrics["postgres"] is True
+                    and all(type(metrics[key]) is int for key in keys))
+        elif metrics:
             if action=="run":
                 metrics["sql_selects"] += self.pick_metrics["sql_selects"]
             keys = ("http","mutations","sqlite_changes","sql_selects","pid")

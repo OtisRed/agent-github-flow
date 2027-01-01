@@ -4,6 +4,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -20,6 +21,27 @@ def project(repo):
 
 
 class Routing(unittest.TestCase):
+    def test_native_busy_is_not_an_empty_queue_or_permission_to_replay(self):
+        worker = Mock(repo=1, number=10, offset=0, pr=None)
+        worker.exchange.return_value = {"kind": "queue-busy"}
+        with self.assertRaises(direct.QueueBusy):
+            direct.Direct.pick(worker, (), Mock())
+        self.assertIsNone(worker.number)
+        worker.exchange.assert_called_once()
+
+        worker.number = 10
+        worker.exchange.reset_mock()
+        with self.assertRaises(direct.QueueBusy):
+            direct.Direct.perform(worker)
+        self.assertIsNone(worker.number)
+        worker.exchange.assert_called_once()
+
+        worker.exchange.return_value = {"kind": "refused"}
+        self.assertEqual(direct.Direct.perform(worker)["kind"], "refused")
+        worker.exchange.return_value = {"kind": "queue-busy"}
+        with self.assertRaises(ValueError):
+            direct.Direct.perform(worker, "park", number=10, proof={})
+
     def test_selection(self):
         config = {"projects": [project(i) for i in range(1, 8)], direct.KEY: 1}
         self.assertEqual(direct.selection(config, None), 1)
@@ -31,6 +53,15 @@ class Routing(unittest.TestCase):
             config[direct.EXTRA] = list(range(2, size + 1))
             self.assertEqual(direct.selection(config, None), 1)
             self.assertEqual(direct.owners(config), tuple(range(1, size + 1)))
+        config[direct.EXTRA] = [2, 3, 4, 5, 6, 7]
+        self.assertEqual(direct.selection(config, None, postgres_test=True), 1)
+        self.assertEqual(len(direct.owners(config)), 7)
+        with self.assertRaises(ValueError):
+            direct.selection(config, None)
+        config["projects"].append(project(8))
+        config[direct.EXTRA].append(8)
+        with self.assertRaises(ValueError):
+            direct.selection(config, None, postgres_test=True)
         config[direct.EXTRA] = [2, 3]
         direct.selection(config, None)
         self.assertEqual(direct.owners(config), (1, 2, 3))
@@ -40,6 +71,22 @@ class Routing(unittest.TestCase):
         del config[direct.KEY]
         with self.assertRaises(ValueError):
             direct.selection(config, None)
+
+    def test_wake_only_falls_back_when_worker_confirms_no_write_started(self):
+        worker = Mock(repo=1, offset=0, closed=False, poisoned=False)
+        worker.channel.acquire.return_value = True
+        for outcome in ("wake-not-started", "queued", "refused"):
+            with self.subTest(outcome=outcome):
+                worker.reset_mock()
+                worker._exchange.return_value = {"kind": outcome}
+                if outcome == "refused":
+                    with self.assertRaises(ValueError):
+                        direct.Direct.wake(worker, 1, 10)
+                else:
+                    self.assertIs(direct.Direct.wake(worker, 1, 10), outcome == "queued")
+                self.assertEqual(worker.gate.check_owner.call_count, int(outcome == "wake-not-started"))
+                worker._exchange.assert_called_once()
+                worker.channel.release.assert_called_once()
 
     def test_waiting_archive_is_unconfirmed_without_replaying(self):
         from agf.archive.policy import ArchivePending, ArchiveProgress
@@ -101,6 +148,23 @@ class WorkerSmoke(unittest.TestCase):
             fleet = start()
             for repo in range(1, size + 2):
                 store.enqueue(repo, 20 + repo)
+            self.assertEqual(fleet.pick([1, 0, 0], store)["repository_id"], 1)
+            with closing(sqlite3.connect(state, isolation_level=None)) as holder:
+                self.assertEqual(holder.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+                holder.execute("BEGIN EXCLUSIVE")
+                with self.assertRaises(direct.QueueBusy):
+                    fleet[1].perform()
+                with self.assertRaises(direct.QueueBusy):
+                    fleet.pick([1, 0, 0], store)
+                self.assertEqual(fleet[1].exchange({"action": "pick", "rotation": [1, 0, 0], "offset": 0}),
+                                 {"kind": "refused"})
+                self.assertEqual(fleet[1].exchange({"action": "run", "auth": {}, "offset": 0}),
+                                 {"kind": "refused"})
+                self.assertEqual(fleet[1].exchange({"action": "wake", "repo": 1, "number": 99, "offset": 0}),
+                                 {"kind": "refused"})
+                self.assertFalse(fleet[1].wake(1, 99))
+                holder.rollback()
+            self.assertIsNone(store.get(1, 99))
             for repo in range(1, size + 2):
                 row = fleet.pick([1, repo - 1, 0], store)
                 self.assertEqual((row["repository_id"], row["issue_number"]), (repo, 20 + repo))
