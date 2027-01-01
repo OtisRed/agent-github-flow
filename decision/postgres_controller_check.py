@@ -22,7 +22,10 @@ from mvp_github import STATUS_MUTATION
 from test_mvp_github import FakeTransport
 
 
-REPOS = (20, 21, 22)
+REPO_COUNT = int(os.environ.get("AGF_TEST_REPO_COUNT", "3"))
+if REPO_COUNT not in (3, 6, 7):
+    raise ValueError("Expected three, six, or seven isolated repositories")
+REPOS = tuple(range(20, 20 + REPO_COUNT))
 BOUNDARY = PROJECT["enrolled_at"]
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -57,7 +60,7 @@ def launch(port, directory, binary):
         app_key_path=str(directory / "must-not-read-app-key"), archive_enabled=False,
         projects=[dict(PROJECT, repository_id=repo, promotion_enabled=False) for repo in REPOS],
         **{direct.KEY: REPOS[0], direct.EXTRA: list(REPOS[1:])},
-    ))
+    ), postgres_test=True)
     pg = PostgresState(os.environ)
     pg.backup_path = directory / "controller-backup.json"
     with ExitStack() as stack:
@@ -185,8 +188,10 @@ def check(directory, binary):
                 from postgres_ingress_measure import measure
                 idle = measure(child, lambda: time.sleep(6))
 
+                request_count = 42 if len(REPOS) > 3 else 18
+
                 def burst():
-                    for _ in range(6):
+                    for _ in range(request_count // len(REPOS)):
                         old = {repo: pg.get(repo, 7)["generation"] for repo in REPOS}
                         for repo in REPOS:
                             assert post(port, repo) == 202
@@ -196,7 +201,7 @@ def check(directory, binary):
                 active = measure(child, burst)
                 print("ingress resources", json.dumps({
                     "mode": "rust" if os.environ.get("AGF_TEST_NATIVE_INGRESS") == "1" else "python",
-                    "requests": 18, "idle": idle, "active": active,
+                    "requests": request_count, "repositories": len(REPOS), "idle": idle, "active": active,
                 }), flush=True)
             if os.environ.get("AGF_TEST_NATIVE_INGRESS") == "1":
                 previous = pg.get(20, 7)["generation"]
@@ -240,7 +245,7 @@ def check(directory, binary):
     assert not (directory / "must-not-read-app-key").exists()
     assert not (directory / "must-not-read-project-token").exists()
     assert pg._query("""SELECT count(*) FROM agf_direct.native_log
-                        WHERE event='receipt' AND num=7;""") == "3"
+                        WHERE event='receipt' AND num=7;""") == str(len(REPOS))
 
     pg.enqueue(21, 9)
     pg._query("""BEGIN;
@@ -268,8 +273,8 @@ def check(directory, binary):
     assert returned.get(22, 8)["generation"] == 1 and returned.next_pending()["issue_number"] == 8
     for repo in REPOS:
         assert returned.get(repo, 7)["completed_generation"] == pg.get(repo, 7)["completed_generation"]
-    print("full controller: three repositories and three effects, scan and backup, scope and in-flight shutdown export fenced")
-    print("rollback: three completions, a pending issue and v16 quarantine restored to SQLite; original source unchanged")
+    print(f"full controller: {len(REPOS)} repositories and {len(REPOS)} effects; scan, backup and in-flight export verified")
+    print(f"rollback: {len(REPOS)} completions, a pending issue and v16 quarantine restored; original SQLite unchanged")
 
 
 if __name__ == "__main__":

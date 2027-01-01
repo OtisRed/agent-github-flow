@@ -26,7 +26,7 @@ class QueueBusy(Exception):
     """The native worker reported SQLite contention for this turn."""
 
 
-def selection(config, old):
+def selection(config, old, *, postgres_test=False):
     protected.profile(config)
     require(not any(k.startswith("rust_direct") and k not in (KEY, EXTRA, protected.PROFILE) for k in config))
     require(not any(k.startswith(("project_token_", "project_credential_", "credential_profile")) and k != "project_token_path"
@@ -36,7 +36,8 @@ def selection(config, old):
     require(not any(k.startswith("rust_direct") for p in config["projects"] for k in p))
     if EXTRA in config:
         extra = config[EXTRA]
-        require(KEY in config and type(extra) is list and 1 <= len(extra) <= 5)
+        max_additional = 6 if postgres_test else 5
+        require(KEY in config and type(extra) is list and 1 <= len(extra) <= max_additional)
         require(all(_id(repo) for repo in extra))
         require(len(set(extra)) == len(extra) and config[KEY] not in extra)
         for repo in extra:
