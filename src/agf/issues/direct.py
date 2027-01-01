@@ -22,6 +22,10 @@ FIELDS = ("owner", "repository", "repository_id", "trusted_author_ids", "enrolle
           "project_owner", "project_number", "pr_flow_enabled", "pr_flow_enrolled_at", "pr_flow_app_author_id")
 
 
+class QueueBusy(Exception):
+    """The native worker reported SQLite contention for this turn."""
+
+
 def selection(config, old):
     protected.profile(config)
     require(not any(k.startswith("rust_direct") and k not in (KEY, EXTRA, protected.PROFILE) for k in config))
@@ -163,8 +167,12 @@ class Direct:
             self.gate.check_owner()
             return False
         try:
-            require(self._exchange(dict(action="wake", repo=repo, number=number,
-                                        offset=self.offset)) == {"kind":"queued"})
+            result = self._exchange(dict(action="wake", repo=repo, number=number,
+                                           offset=self.offset, sqlite_busy_v1=True))
+            if result == {"kind": "wake-not-started"}:
+                self.gate.check_owner()
+                return False
+            require(result == {"kind": "queued"})
             return True
         finally:
             self.channel.release()
@@ -210,7 +218,10 @@ class Direct:
         raise ValueError("Frame budget")
 
     def pick(self, rotation, store):
-        result = self.exchange(dict(action="pick",rotation=rotation,offset=self.offset))
+        result = self.exchange(dict(action="pick", rotation=rotation, offset=self.offset, sqlite_busy_v1=True))
+        if result == {"kind": "queue-busy"}:
+            self.number = None
+            raise QueueBusy()
         if result["kind"] != "picked":
             print("FLOW attention: direct queue unavailable",file=sys.stderr,flush=True)
             return None
@@ -232,7 +243,12 @@ class Direct:
         n = extra.get("number",extra.get("key",{}).get("issue_number",self.number))
         self.gate.begin(action,n,extra.get("proof"))
         self.number=None
-        result = self.exchange(dict(action=action,auth=auth,offset=self.offset,**extra))
+        command = dict(action=action, auth=auth, offset=self.offset, **extra)
+        if action == "run":
+            command["sqlite_busy_v1"] = True
+        result = self.exchange(command)
+        if action == "run" and result == {"kind": "queue-busy"}:
+            raise QueueBusy()
         result["broker"]=dict(http=self.gate.pool.calls,mutations=self.gate.pool.writes)
         require(result["kind"] in ("completed","rescan","blocked","waiting","read-failed","write-uncertain",
                                    "awaiting-card","archived","refused"))

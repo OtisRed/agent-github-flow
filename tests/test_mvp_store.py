@@ -36,6 +36,50 @@ class StoreTests(unittest.TestCase):
         self.store.complete(12, 34, 3)
         self.assertIsNone(self.store.next_pending())
 
+    def test_completion_retries_after_busy_commit_without_losing_new_generation(self):
+        self.store.enqueue(12, 34)
+        self.store.enqueue(12, 34)
+        self.store.enqueue(12, 34)
+        original_connect = self.store._connect
+        timeouts = []
+
+        def short_connect(*, timeout=10):
+            timeouts.append(timeout)
+            return original_connect(timeout=0)
+
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as reader:
+            self.assertEqual(reader.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+            reader.execute("BEGIN")
+            self.assertEqual(reader.execute("SELECT completed_generation FROM issues").fetchone()[0], 0)
+
+            def release(delay):
+                self.assertEqual(delay, 0.05)
+                self.assertEqual(reader.execute("SELECT completed_generation FROM issues").fetchone()[0], 0)
+                reader.rollback()
+
+            with patch.object(self.store, "_connect", side_effect=short_connect), \
+                    patch("agf.controller.store.time.sleep", side_effect=release):
+                self.store.complete(12, 34, 2, comment_id=99, comment_digest="a" * 64)
+
+        self.assertEqual(timeouts, [10, 0.25])
+        pending = self.store.next_pending()
+        self.assertEqual((pending["generation"], pending["completed_generation"], pending["comment_id"]),
+                         (3, 2, 99))
+
+    def test_persistent_busy_leaves_work_pending_and_other_errors_are_not_retried(self):
+        self.store.enqueue(12, 34)
+        for sqlite_code, attempts in ((sqlite3.SQLITE_BUSY, 2), (sqlite3.SQLITE_IOERR, 1)):
+            with self.subTest(sqlite_code=sqlite_code):
+                error = sqlite3.OperationalError("synthetic SQLite result")
+                error.sqlite_errorcode = sqlite_code
+                with patch.object(self.store, "_connect", side_effect=error) as connect, \
+                        patch("agf.controller.store.time.sleep"):
+                    with self.assertRaises(sqlite3.OperationalError) as caught:
+                        self.store.complete(12, 34, 1)
+                    self.assertIs(caught.exception, error)
+                self.assertEqual(connect.call_count, attempts)
+                self.assertEqual(self.store.next_pending()["completed_generation"], 0)
+
     def test_fifo_across_projects_and_coalesced_wakeups(self):
         self.store.enqueue(20, 5)
         self.store.enqueue(1, 1)
@@ -120,7 +164,7 @@ class KillAtCommit:
         if sys.argv[3] == 'before': os._exit(73)
         self.db.__exit__(*args)
         os._exit(73)
-store._connect = lambda: KillAtCommit(connect())
+store._connect = lambda **kwargs: KillAtCommit(connect(**kwargs))
 store.complete(1, 1, 1)
 os._exit(74)
 '''

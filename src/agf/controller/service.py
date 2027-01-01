@@ -6,6 +6,7 @@ import json
 import os
 import queue
 import signal
+import sqlite3
 import stat
 import sys
 import threading
@@ -26,7 +27,7 @@ from agf.controller.reconciliation import (
     Rotation, ScanBacklog, collect_in_background, drain_scan_results, initial_night,
     plan_maintenance, plan_work, queue_report, stage_one,
 )
-from agf.controller.store import Store
+from agf.controller.store import Store, sqlite_busy
 from agf.issues.worker import process_one
 from agf.issues.rust_decision import selection
 from agf.issues import direct, native, project_gate, protected
@@ -46,6 +47,17 @@ def _private_directory(path):
     info = os.stat(path, follow_symlinks=False)
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise ValueError("State directory must be private and service-owned")
+
+
+def _pause_busy_queue(error, stop):
+    if not _is_queue_busy(error):
+        raise error
+    print("FLOW attention: issue-queue-busy", file=sys.stderr, flush=True)
+    stop.wait(1)
+
+
+def _is_queue_busy(error):
+    return isinstance(error, direct.QueueBusy) or sqlite_busy(error)
 
 
 def _lock(path):
@@ -450,9 +462,13 @@ def run(config):
                     print("FLOW attention: backup-failed", file=sys.stderr, flush=True)
             if monotonic_now >= next_report:
                 report()
-                print(queue_report(store.queue_stats(), scan_backlog, pending_scans,
-                                   scan_results is not None), flush=True)
                 next_report = monotonic_now + 60
+                try:
+                    print(queue_report(store.queue_stats(), scan_backlog, pending_scans,
+                                       scan_results is not None), flush=True)
+                except sqlite3.OperationalError as error:
+                    _pause_busy_queue(error, stop)
+                    continue
             if rate_limits.issue_reads_paused():
                 if maintenance.backup and backup_pending:
                     next_scan = monotonic_now + 60
@@ -467,7 +483,11 @@ def run(config):
             if scan_results is not None:
                 scan_results = drain_scan_results(scan_results, clients, pending_scans, scan_backlog,
                                                   collection_epoch=scan_results_epoch, current_epoch=scan_epoch)
-            row = next_row()
+            try:
+                row = next_row()
+            except (sqlite3.OperationalError, direct.QueueBusy) as error:
+                _pause_busy_queue(error, stop)
+                continue
 
             def work_plan():
                 return plan_work(ready_issue=row is not None, scan_backlog=bool(scan_backlog),
@@ -484,7 +504,10 @@ def run(config):
                     else:
                         stage_one(store, scan_backlog)
                     row = next_row()
-                except Exception:
+                except Exception as error:
+                    if _is_queue_busy(error):
+                        _pause_busy_queue(error, stop)
+                        continue
                     print("FLOW attention: reconciliation-failed", file=sys.stderr, flush=True)
                     stop.wait(1)
                 work = work_plan()
@@ -499,26 +522,32 @@ def run(config):
                 continue
             rotation.served(row)
             project = clients.get(row["repository_id"])
-            if project is None:
-                store.block(row["repository_id"], row["issue_number"], row["generation"], "unknown-project")
+            try:
+                if project is None:
+                    store.block(row["repository_id"], row["issue_number"], row["generation"], "unknown-project")
+                    continue
+                client, enrolled_at, authors, pr_flow = project
+                print("FLOW worker: step started", flush=True)
+                step_started = time.monotonic()
+                work = 'event' if row['foreground'] else 'background'
+                with worker_step(work, row['repository_id']) as step:
+                    if row["repository_id"] in children:
+                        result = children[row["repository_id"]].perform()
+                        print("FLOW direct: " + json.dumps(dict(repository_id=row["repository_id"],
+                            rust=result.get("rust", {}), broker=result.get("broker", {}))), flush=True)
+                        if result["kind"] == "refused":
+                            raise RuntimeError("Direct worker refused")
+                    elif engine is not None and row["repository_id"] == owner:
+                        result = engine.process(store, client, row, enrolled_at, authors, pr_flow)
+                    else:
+                        result = process_one(store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
+                                             pr_flow=pr_flow, rust_repository_id=selected)
+                    step.finish(result)
+            except (sqlite3.OperationalError, direct.QueueBusy) as error:
+                # The next turn reselects persisted work and follows the
+                # existing uncertain-write recovery. Never replay this call.
+                _pause_busy_queue(error, stop)
                 continue
-            client, enrolled_at, authors, pr_flow = project
-            print("FLOW worker: step started", flush=True)
-            step_started = time.monotonic()
-            work = 'event' if row['foreground'] else 'background'
-            with worker_step(work, row['repository_id']) as step:
-                if row["repository_id"] in children:
-                    result = children[row["repository_id"]].perform()
-                    print("FLOW direct: " + json.dumps(dict(repository_id=row["repository_id"],
-                        rust=result.get("rust", {}), broker=result.get("broker", {}))), flush=True)
-                    if result["kind"] == "refused":
-                        raise RuntimeError("Direct worker refused")
-                elif engine is not None and row["repository_id"] == owner:
-                    result = engine.process(store, client, row, enrolled_at, authors, pr_flow)
-                else:
-                    result = process_one(store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
-                                         pr_flow=pr_flow, rust_repository_id=selected)
-                step.finish(result)
             print("FLOW worker: step seconds=" + str(round(time.monotonic() - step_started, 1)), flush=True)
             if result["kind"] in ("read-failed", "blocked", "write-uncertain", "awaiting-card"):
                 # No issue IDs, response bodies, tokens or comment contents.

@@ -1,4 +1,5 @@
 import copy
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -59,6 +60,42 @@ class WorkerTests(unittest.TestCase):
 
     def handoff(self, number=77, when="2026-11-02T00:00:00Z"):
         return {"id": number, "body": FLOW, "created_at": when, "updated_at": when, "author_id": 10}
+
+    def test_busy_checkpoint_after_github_write_retries_only_the_checkpoint(self):
+        self.store.enqueue(20, 7)
+        self.github.snapshot["comments"] = [self.handoff()]
+        original_complete = self.store._complete
+        error = sqlite3.OperationalError("synthetic busy before checkpoint write")
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        first = iter((True, False))
+
+        def checkpoint(*args, **kwargs):
+            if next(first):
+                raise error
+            return original_complete(*args, **kwargs)
+
+        with patch.object(self.store, "_complete", side_effect=checkpoint) as complete, \
+                patch("agf.controller.store.time.sleep"):
+            self.assertEqual(self.run_worker()["kind"], "completed")
+        self.assertEqual(self.github.writes, ["agent-ready"])
+        self.assertEqual(complete.call_count, 2)
+        self.assertIsNone(self.store.next_pending())
+
+    def test_exhausted_checkpoint_wait_reselects_and_observes_the_write(self):
+        self.store.enqueue(20, 7)
+        self.github.snapshot["comments"] = [self.handoff()]
+        error = sqlite3.OperationalError("synthetic busy before checkpoint write")
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        with patch.object(self.store, "_complete", side_effect=error) as complete, \
+                patch("agf.controller.store.time.sleep"):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.run_worker()
+        self.assertEqual(complete.call_count, 2)
+        self.assertEqual(self.github.writes, ["agent-ready"])
+        self.assertIsNotNone(self.store.next_pending())
+        self.assertEqual(self.run_worker()["kind"], "completed")
+        self.assertEqual(self.github.writes, ["agent-ready"])
+        self.assertIsNone(self.store.next_pending())
 
     def test_closed_done_scan_only_skips_redundant_read(self):
         self.store.enable_scheduling()

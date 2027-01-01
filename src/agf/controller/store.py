@@ -21,6 +21,12 @@ UNCERTAIN_WAIT_SECONDS = 120
 # Old readers see a future deadline, never a permission to repeat a v11 effect.
 NATIVE_FENCE = 253402300799
 
+
+def sqlite_busy(error):
+    """Match SQLite's primary BUSY code, including its extended variants."""
+    code = getattr(error, "sqlite_errorcode", None)
+    return isinstance(error, sqlite3.OperationalError) and code is not None and (code & 0xFF) == sqlite3.SQLITE_BUSY
+
 QUEUE_SQL = """CREATE TABLE work_queue (
     position INTEGER PRIMARY KEY AUTOINCREMENT,
     repository_id INTEGER NOT NULL,
@@ -156,9 +162,9 @@ class Store(journal.Journal):
         finally:
             db.close()
 
-    def _connect(self):
+    def _connect(self, *, timeout=10):
         # mode=rw is essential: an absent state file must never be recreated.
-        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=10)
+        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=timeout)
         try:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA synchronous=FULL")
@@ -513,7 +519,22 @@ class Store(journal.Journal):
             _positive(reopen_id)
         if type(recheck) is not bool or (recheck and reopen_id is None):
             raise ValueError("Invalid reopen recheck")
-        with closing(self._connect()) as db, db:
+        # A BUSY exit from the connection context rolls back the transaction.
+        # Retry only this checkpoint, never the caller's external operation.
+        for timeout in (10, 0.25):
+            try:
+                self._complete(key, generation, comment_id, comment_digest, reopen_id, recheck,
+                               scan_version, workspace_ready, timeout=timeout)
+                return
+            except sqlite3.OperationalError as error:
+                if timeout != 10 or not sqlite_busy(error):
+                    raise
+                time.sleep(0.05)
+
+    def _complete(self, key, generation, comment_id, comment_digest, reopen_id, recheck,
+                  scan_version, workspace_ready, *, timeout):
+        repository_id = key[0]
+        with closing(self._connect(timeout=timeout)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             result = db.execute("""UPDATE issues SET completed_generation=?,
                 comment_id=COALESCE(?, comment_id), comment_digest=COALESCE(?, comment_digest),
