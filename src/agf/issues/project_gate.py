@@ -151,11 +151,14 @@ def digest(value):
 
 
 class Gate:
-    def __init__(self, state, lock, project, token):
+    def __init__(self, state, lock, project, token, *, postgres=None, test_transport=None):
+        if (postgres is None and test_transport is not None) or (postgres is not None and not callable(test_transport)):
+            raise ValueError("PostgreSQL test profile requires an isolated Projects transport")
         self.state, self.lock = Path(state), lock
+        self.postgres = postgres
         self.repo = project["repository_id"]
         self.pool = Pool()
-        self.client = make_client(project,token,lambda: None,self.pool)
+        self.client = make_client(project, token, lambda: None, self.pool if postgres is None else test_transport)
         self.identity = os.stat(self.state,follow_symlinks=False)
 
     def begin(self, action, number, proof=None):
@@ -207,15 +210,20 @@ class Gate:
             else:
                 raise ValueError("Lost controller lease")
 
+    def read_operation(self, identity, rev):
+        if self.postgres is not None:
+            return self.postgres.operation(self.repo, self.number, identity, rev)
+        # Independent, read-only authorization check. Rust owns every journal update.
+        with closing(sqlite3.connect(self.state.absolute().as_uri()+"?mode=ro",uri=True,timeout=0.35)) as db:
+            return db.execute("""SELECT payload,generation,error_code FROM native_ops JOIN issues
+                ON repo=repository_id AND num=issue_number WHERE repo=? AND num=? AND id=? AND revision=?""",
+                (self.repo,self.number,identity,rev)).fetchone()
+
     def commit(self, identity, rev):
         require(self.action in ("run","park") and not self.used and self.latest and self.matched)
         self.used = True
         self.check_owner()
-        # Independent, read-only authorization check. Rust owns every journal update.
-        with closing(sqlite3.connect(self.state.absolute().as_uri()+"?mode=ro",uri=True,timeout=0.35)) as db:
-            row = db.execute("""SELECT payload,generation,error_code FROM native_ops JOIN issues
-                ON repo=repository_id AND num=issue_number WHERE repo=? AND num=? AND id=? AND revision=?""",
-                (self.repo,self.number,identity,rev)).fetchone()
+        row = self.read_operation(identity, rev)
         require(row)
         op=json.loads(row[0])
         issue,pid,item,created,field,options,status,archived = self.latest

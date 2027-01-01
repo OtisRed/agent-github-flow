@@ -3,9 +3,13 @@ use super::*;
 use std::{io::Write, os::unix::fs::MetadataExt};
 mod api;
 mod db;
+#[cfg(feature = "postgres-direct")]
+mod postgres;
 mod pr;
+mod storage;
 use api::Api;
-use db::{Db, Row};
+use db::Row;
+use storage::Storage;
 
 #[cfg(feature = "loopback-lab")]
 static OFFSET: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
@@ -78,7 +82,7 @@ fn lease(p: &V) -> Result<()> {
     Ok(())
 }
 struct Engine {
-    db: Db,
+    db: Storage,
     api: Api,
     selected: V,
 }
@@ -87,7 +91,7 @@ impl Engine {
         lease(&p)?;
         date(&p["enrolled_at"])?;
         let api = Api::new(p)?;
-        let db = Db::open(&api.cfg)?;
+        let db = Storage::open(&api.cfg)?;
         Ok(Self {
             db,
             api,
@@ -179,7 +183,7 @@ impl Engine {
         target: &str,
     ) -> Result<&'static str> {
         let n = row.n;
-        let mut payload = json!({"version":14,"repo":self.db.repo,"num":n,"generation":row.g,"revision":1,
+        let mut payload = json!({"version":14,"repo":self.db.repo(),"num":n,"generation":row.g,"revision":1,
         "phase":"prepared","attempt":0,"review":false,"due":now()+120,"kind":kind,
         "card":hash(&card(x)),"before":snapshot_hash(x,prs),
         "effect":hash(&json!([card(x),kind,target])),"intent":hash(&json!([x["state"],x["comments"],x["latest_reopen"],x["archived_at"],x["closed_at"]]))});
@@ -417,7 +421,7 @@ impl Engine {
         })
     }
     fn process(&mut self, key: &V, manual: &V) -> Result<&'static str> {
-        ensure!(key["repository_id"] == self.db.repo, "owner");
+        ensure!(key["repository_id"] == self.db.repo(), "owner");
         let row = self.db.row(id(&key["issue_number"])?)?;
         if row.g != id(&key["generation"])? {
             return Ok(if manual.is_null() {
@@ -441,7 +445,7 @@ impl Engine {
                     return self.done(&again, &V::Null, "rescan", false);
                 }
                 self.db.defer(&row, (now() + 60).max(self.api.until))?;
-                Ok(if error.is::<rusqlite::Error>() {
+                Ok(if storage::database_error(&error) {
                     "waiting"
                 } else {
                     "read-failed"
@@ -455,8 +459,11 @@ impl Engine {
             cmd["offset"].as_i64().unwrap_or(0),
             std::sync::atomic::Ordering::Relaxed,
         );
-        let changes = self.db.c.total_changes();
-        let reads = db::READS.load(std::sync::atomic::Ordering::Relaxed);
+        if self.db.disconnected() {
+            self.selected = V::Null;
+            self.db = Storage::open(&self.api.cfg)?;
+        }
+        let measurements = self.db.measurements();
         self.api.begin(cmd["auth"].take());
         let action = s(&cmd["action"]);
         let mut row = V::Null;
@@ -477,7 +484,7 @@ impl Engine {
                 "picked"
             }
             "wake" => {
-                ensure!(cmd["repo"] == self.db.repo, "wrong repository");
+                ensure!(cmd["repo"] == self.db.repo(), "wrong repository");
                 let queued = self.db.enqueue(id(&cmd["number"])?, false, true)?;
                 let kind = if queued {
                     "queued"
@@ -513,9 +520,12 @@ impl Engine {
             self.db.cooldown(self.api.until)?;
         }
         self.api.auth = V::Null;
+        let mut metrics = self.db.metrics_since(measurements);
+        metrics["http"] = json!(self.api.calls);
+        metrics["mutations"] = json!(self.api.writes);
+        metrics["pid"] = json!(std::process::id());
         Ok(
-            json!({"kind":kind,"stage":self.api.stage,"cause":self.api.cause,"row":row,"rust":{"http":self.api.calls,"mutations":self.api.writes,
-        "sqlite_changes":self.db.c.total_changes()-changes,"sql_selects":db::READS.load(std::sync::atomic::Ordering::Relaxed).wrapping_sub(reads),"pid":std::process::id()}}),
+            json!({"kind":kind,"stage":self.api.stage,"cause":self.api.cause,"row":row,"rust":metrics}),
         )
     }
 }
@@ -533,7 +543,7 @@ pub fn serve() -> Result<()> {
     let mut worker = Engine::start(frame(&mut input)?)?;
     send(
         &mut output,
-        json!({"kind":"ready","repo":worker.db.repo,"version":match worker.api.cfg["direct_owners"].as_array() {
+        json!({"kind":"ready","repo":worker.db.repo(),"version":match worker.api.cfg["direct_owners"].as_array() {
             Some(ids) if ids.len() > 3 => 19,
             Some(_) => 18,
             None => 16,

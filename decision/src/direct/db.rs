@@ -77,17 +77,7 @@ fn complete(t: &Transaction, repo: i64, row: &Row, d: &V, wake: bool) -> Result<
             params![repo, row.n, row.g, proof, now()],
         )?;
     }
-    if matches!(
-        repo,
-        1177770130
-            | 1389497586
-            | 1441717950
-            | 1444254170
-            | 1445437304
-            | 1450293166
-            | 1462623765
-            | 1465201818
-    ) {
+    if uses_workspace_ready(repo) {
         t.execute(
             "DELETE FROM workspace_ready WHERE repository_id=? AND issue_number=?",
             key,
@@ -103,18 +93,64 @@ fn complete(t: &Transaction, repo: i64, row: &Row, d: &V, wake: bool) -> Result<
     }
     Ok(())
 }
-fn owner_ids(p: &V, repo: i64) -> Result<String> {
+pub(super) fn uses_workspace_ready(repo: i64) -> bool {
+    matches!(
+        repo,
+        1177770130
+            | 1389497586
+            | 1441717950
+            | 1444254170
+            | 1445437304
+            | 1450293166
+            | 1462623765
+            | 1465201818
+    )
+}
+pub(super) fn owner_ids(p: &V, repo: i64) -> Result<String> {
     let Some(list) = p.get("direct_owners") else {
         return Ok(json!([repo]).to_string());
     };
     let ids = list.as_array().ok_or_else(|| anyhow::anyhow!("owners"))?;
-    ensure!((2..=6).contains(&ids.len()) && ids.contains(&json!(repo)), "owners");
+    ensure!(
+        (2..=6).contains(&ids.len()) && ids.contains(&json!(repo)),
+        "owners"
+    );
     for (i, item) in ids.iter().enumerate() {
         ensure!(id(item)? > 0 && !ids[..i].contains(item), "invalid owner");
     }
     Ok(list.to_string())
 }
 
+pub(super) fn validate_quarantine(
+    repo: i64,
+    n: i64,
+    row: &Row,
+    request: &V,
+    rev: i64,
+) -> Result<()> {
+    let op = &row.op;
+    ensure!(
+        request["repo"] == repo
+            && request["live"] == row.g
+            && op["repo"] == repo
+            && op["num"] == n
+            && op["version"] == 14
+            && op["phase"] == "sent"
+            && op["review"] == true
+            && op["attempt"] == 3
+            && matches!(s(&op["kind"]), "status" | "handoff")
+            && op["quarantine"].is_null()
+            && id(&op["generation"])? <= row.g
+            && id(&op["due"])? <= now()
+            && op["revision"] == rev
+            && op["id"] == request["id"]
+            && s(&op["id"]).len() == 64
+            && s(&op["effect"]).len() == 64
+            && s(&op["card"]).len() == 64,
+        "quarantine"
+    );
+    Ok(())
+}
 impl Db {
     pub fn open(p: &V) -> Result<Self> {
         let repo = id(&p["repository_id"])?;
@@ -186,7 +222,10 @@ impl Db {
         })
     }
     pub fn stage(&mut self, n: i64, nightly: bool) -> Result<()> {
-        ensure!(self.enqueue(n, nightly, false)?, "database busy before enqueue");
+        ensure!(
+            self.enqueue(n, nightly, false)?,
+            "database busy before enqueue"
+        );
         Ok(())
     }
 
@@ -194,9 +233,17 @@ impl Db {
     // Once a transaction starts, every error remains a refused operation.
     pub fn enqueue(&mut self, n: i64, nightly: bool, live: bool) -> Result<bool> {
         let repo = self.repo;
-        let t = match self.c.transaction_with_behavior(TransactionBehavior::Immediate) {
+        let t = match self
+            .c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+        {
             Ok(transaction) => transaction,
-            Err(error) if matches!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)) => {
+            Err(error)
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ) =>
+            {
                 return Ok(false);
             }
             Err(error) => return Err(error.into()),
@@ -298,26 +345,7 @@ impl Db {
         let mut op = row.op.clone();
         let rev = id(&request["revision"])?;
         let ticket = id(&request["ticket"])?;
-        ensure!(
-            request["repo"] == repo
-                && request["live"] == row.g
-                && op["repo"] == repo
-                && op["num"] == n
-                && op["version"] == 14
-                && op["phase"] == "sent"
-                && op["review"] == true
-                && op["attempt"] == 3
-                && matches!(s(&op["kind"]), "status" | "handoff")
-                && op["quarantine"].is_null()
-                && id(&op["generation"])? <= row.g
-                && id(&op["due"])? <= now()
-                && op["revision"] == rev
-                && op["id"] == request["id"]
-                && s(&op["id"]).len() == 64
-                && s(&op["effect"]).len() == 64
-                && s(&op["card"]).len() == 64,
-            "quarantine"
-        );
+        validate_quarantine(repo, n, &row, request, rev)?;
         let t = self.transaction(&row)?;
         let uid = std::fs::metadata("/proc/self")?.uid();
         op["quarantine"] = json!({"uid":uid,"ticket":ticket,"live":row.g,"checks":0,"at":now()});
@@ -418,8 +446,14 @@ mod tests {
     fn a_busy_cooldown_is_persisted_before_the_next_turn() -> Result<()> {
         let path = "file:agf-pending-cooldown-test?mode=memory&cache=shared";
         let holder = Connection::open(path)?;
-        holder.execute_batch("CREATE TABLE direct_budget(repo INTEGER PRIMARY KEY, until_time INTEGER NOT NULL)")?;
-        let db = Db { c: Connection::open(path)?, repo: 1, owners: "[1]".into() };
+        holder.execute_batch(
+            "CREATE TABLE direct_budget(repo INTEGER PRIMARY KEY, until_time INTEGER NOT NULL)",
+        )?;
+        let db = Db {
+            c: Connection::open(path)?,
+            repo: 1,
+            owners: "[1]".into(),
+        };
         let deadline = now() + 120;
         holder.execute_batch("BEGIN IMMEDIATE")?;
         assert!(db.resume_cooldown(deadline).is_err());
@@ -443,18 +477,24 @@ mod tests {
                 UNIQUE(repository_id, issue_number));
              CREATE TABLE queue_info(position INTEGER PRIMARY KEY, live, queued_at);",
         )?;
-        let mut db = Db { c: Connection::open(path)?, repo: 1, owners: "[1]".into() };
+        let mut db = Db {
+            c: Connection::open(path)?,
+            repo: 1,
+            owners: "[1]".into(),
+        };
         db.c.busy_timeout(Duration::ZERO)?;
         holder.execute_batch("BEGIN IMMEDIATE")?;
         assert!(!db.enqueue(9, false, true)?);
         holder.execute_batch("ROLLBACK")?;
         assert!(db.enqueue(9, false, true)?);
-        let generation: i64 = db.c.query_row("SELECT generation FROM issues", [], |row| row.get(0))?;
+        let generation: i64 =
+            db.c.query_row("SELECT generation FROM issues", [], |row| row.get(0))?;
         assert_eq!(generation, 1);
 
         holder.execute_batch("DROP TABLE queue_info")?;
         assert!(db.enqueue(9, false, true).is_err());
-        let generation: i64 = db.c.query_row("SELECT generation FROM issues", [], |row| row.get(0))?;
+        let generation: i64 =
+            db.c.query_row("SELECT generation FROM issues", [], |row| row.get(0))?;
         assert_eq!(generation, 1);
         Ok(())
     }
