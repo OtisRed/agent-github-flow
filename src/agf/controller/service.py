@@ -382,10 +382,16 @@ def run(config, *, postgres_controller=None):
             if sender_id in promotion_authors.get(repository_id, ()):
                 quickfix_queue.put(repository_id)
 
-        server = make_server(store, webhook_secret, registry, port=config["port"],
-                             wake_admission=wake_admission if readers else None,
-                             status_repositories=frozenset(clients), quickfix_closed=quickfix_closed,
-                             **({"drain_on_close": True} if postgres_controller is not None else {}))
+        native_ingress = postgres_controller is not None and postgres_controller.native_ingress
+        if native_ingress:
+            from agf.controller.native_ingress import NativeIngress
+            server = NativeIngress(postgres_controller.binary, store, config["webhook_secret_path"],
+                                   config["port"], registry)
+        else:
+            server = make_server(store, webhook_secret, registry, port=config["port"],
+                                 wake_admission=wake_admission if readers else None,
+                                 status_repositories=frozenset(clients), quickfix_closed=quickfix_closed,
+                                 **({"drain_on_close": True} if postgres_controller is not None else {}))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         signal.signal(signal.SIGTERM, lambda *_: stop.set())
@@ -542,7 +548,10 @@ def run(config, *, postgres_controller=None):
             if work == "archive" and nightly_archive.step():
                 continue
             if row is None:
-                stop.wait(1)
+                if native_ingress:
+                    server.wait(1)
+                else:
+                    stop.wait(1)
                 continue
             rotation.served(row)
             project = clients.get(row["repository_id"])

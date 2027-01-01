@@ -19,10 +19,15 @@ tokio-postgres = { version = "0.7", optional = true }
 tokio-postgres-rustls = { version = "0.13", default-features = false, optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 rustls-pemfile = { version = "2", optional = true }
+ring = { version = "0.17", optional = true }
+hyper = { version = "1", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+http-body-util = { version = "0.1", optional = true }
 
 [features]
 loopback-lab=[]
 postgres-direct = ["loopback-lab", "dep:tokio", "dep:tokio-postgres", "dep:tokio-postgres-rustls", "dep:rustls", "dep:rustls-pemfile"]
+rust-ingress = ["postgres-direct", "dep:ring", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "tokio/macros", "tokio/signal", "tokio/sync"]
 
 [profile.release]
 debug=0

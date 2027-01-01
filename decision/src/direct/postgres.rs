@@ -115,49 +115,57 @@ async fn issue_lock(tx: &Transaction<'_>, repo: i64, row: &Row) -> Result<()> {
     Ok(())
 }
 
+pub(crate) async fn connect_test_database() -> Result<Client> {
+    let env = |name| std::env::var(name).context(name);
+    let host = env("PGHOST")?;
+    let database = env("PGDATABASE")?;
+    // Until promotion defines the provisioned production identity, this
+    // profile can only open the dedicated AGF integration resources.
+    ensure!(
+        host == "mws03.mikr.us" && database.starts_with("agf_queue_test_"),
+        "test database boundary"
+    );
+    ensure!(env("PGSSLMODE")? == "verify-full", "verified TLS required");
+    let port = env("PGPORT")?.parse::<u16>()?;
+    let ca = std::fs::read(Path::new(&env("PGSSLROOTCERT")?))?;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_pemfile::certs(&mut ca.as_slice()) {
+        roots.add(cert?)?;
+    }
+    ensure!(!roots.is_empty(), "trust store empty");
+    let tls = MakeRustlsConnect::new(
+        rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    );
+    let mut config = Config::new();
+    config
+        .host(&host)
+        .port(port)
+        .dbname(&database)
+        .user(&env("PGUSER")?)
+        .password(env("PGPASSWORD")?)
+        .ssl_mode(SslMode::Require)
+        .connect_timeout(Duration::from_secs(8));
+    let (client, task) = config.connect(tls).await?;
+    tokio::spawn(async move {
+        let _ = task.await;
+    });
+    client
+        .batch_execute(
+            "SET search_path=agf_direct,pg_catalog; SET lock_timeout='1500ms';
+        SET statement_timeout='10000ms'; SET synchronous_commit=on",
+        )
+        .await?;
+    Ok(client)
+}
 impl Postgres {
     pub fn open(p: &V) -> Result<Self> {
         let repo = id(&p["repository_id"])?;
         let owners = owner_ids(p, repo)?;
-        let env = |name| std::env::var(name).context(name);
-        let host = env("PGHOST")?;
-        let database = env("PGDATABASE")?;
-        // Until promotion defines the provisioned production identity, this
-        // profile can only open the dedicated AGF integration resources.
-        ensure!(
-            host == "mws03.mikr.us" && database.starts_with("agf_queue_test_"),
-            "test database boundary"
-        );
-        ensure!(env("PGSSLMODE")? == "verify-full", "verified TLS required");
-        let port = env("PGPORT")?.parse::<u16>()?;
-        let ca = std::fs::read(Path::new(&env("PGSSLROOTCERT")?))?;
-        let mut roots = rustls::RootCertStore::empty();
-        for cert in rustls_pemfile::certs(&mut ca.as_slice()) {
-            roots.add(cert?)?;
-        }
-        ensure!(!roots.is_empty(), "trust store empty");
-        let tls = MakeRustlsConnect::new(
-            rustls::ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
-        );
-        let mut config = Config::new();
-        config
-            .host(&host)
-            .port(port)
-            .dbname(&database)
-            .user(&env("PGUSER")?)
-            .password(env("PGPASSWORD")?)
-            .ssl_mode(SslMode::Require)
-            .connect_timeout(Duration::from_secs(8));
         let runtime = Builder::new_current_thread().enable_all().build()?;
-        let (client, task) = runtime.block_on(config.connect(tls))?;
-        runtime.spawn(async move {
-            let _ = task.await;
-        });
+        let client = runtime.block_on(connect_test_database())?;
         runtime.block_on(async {
-            client.batch_execute("SET search_path=agf_direct,pg_catalog; SET lock_timeout='1500ms';
-                SET statement_timeout='10000ms'; SET synchronous_commit=on").await?;
             let acquired: bool = client.query_one("SELECT pg_try_advisory_lock(-$1::bigint)", &[&repo])
                 .await?.try_get(0)?;
             ensure!(acquired, "PostgreSQL repository already owned");
