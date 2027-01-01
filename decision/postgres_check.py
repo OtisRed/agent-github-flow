@@ -160,13 +160,36 @@ def check(binary):
                             raise AssertionError("One PostgreSQL repository allowed two direct workers")
                     finally:
                         os.close(other_lock)
-                    assert post(intake_port) == 202
+                    first.stage(7)
                     assert row() == "1|0|0"
                     assert pg.get(20, 7)["generation"] == 1 and pg.get(20, 8) is None
-                    assert first.pick([1,0,0],pg)["generation"] == 1
+                    picked = first.pick([1,0,0],pg)
+                    assert picked["generation"] == 1 and picked["foreground"] == 0
+                    read_operation = first.gate.read_operation
+
+                    def race(identity, revision):
+                        # The scan's operation is armed. Two signed deliveries advance
+                        # the same issue before the gate reads and before Rust settles it.
+                        assert post(intake_port) == 202
+                        operation = read_operation(identity, revision)
+                        assert operation[1] == 2 and json.loads(operation[0])["phase"] == "sent"
+                        assert post(intake_port) == 202
+                        return operation
+
+                    with patch.object(first.gate, "read_operation", side_effect=race):
+                        rejected = first.perform()
+                    assert rejected["kind"] == "rescan", rejected
+                    assert row() == "3|0|0" and fixture.writes == 0
+                    assert pg._query("SELECT count(*) FROM agf_direct.native_ops;") == "0"
+                    assert pg._query("""SELECT count(*) FROM agf_direct.native_log AS rejected
+                         JOIN agf_direct.native_log AS armed USING(id,repo,num)
+                         WHERE rejected.event='rejected-stale' AND rejected.revision=3
+                           AND rejected.payload::jsonb->>'rejected_generation'='2'
+                           AND armed.event='armed' AND armed.revision=2;""") == "1"
+                    assert first.pick([1,0,0],pg)["generation"] == 3
                     result = first.perform()
                     assert result["kind"] == "write-uncertain", result
-                    assert pg._query("SELECT string_agg(event,',' ORDER BY log_position) FROM agf_direct.native_log;") == "prepared,armed"
+                    assert pg._query("SELECT string_agg(event,',' ORDER BY log_position) FROM agf_direct.native_log;") == "prepared,armed,rejected-stale,prepared,armed"
                     assert fixture.writes == 1 and fixture.status == "agent-ready"
                 finally:
                     first.close()
@@ -178,22 +201,22 @@ def check(binary):
                     assert second.pick([1,0,0],pg)["issue_number"] == 7
                     resolved = second.perform()
                     assert resolved["kind"] == "completed", resolved
-                    assert row() == "1|1|71"
+                    assert row() == "3|3|71"
                     assert fixture.writes == 1
                     assert pg._query("SELECT count(*) FROM agf_direct.native_ops;") == "0"
-                    assert pg._query("SELECT string_agg(event,',' ORDER BY log_position) FROM agf_direct.native_log;") == "prepared,armed,read,observed"
+                    assert pg._query("SELECT string_agg(event,',' ORDER BY log_position) FROM agf_direct.native_log;") == "prepared,armed,rejected-stale,prepared,armed,read,observed"
                     assert post(intake_port) == 202
-                    assert second.pick([1,0,0],pg)["generation"] == 2
+                    assert second.pick([1,0,0],pg)["generation"] == 4
                     repeated = second.perform()
                     assert repeated["kind"] == "completed", repeated
-                    assert row() == "2|2|71" and fixture.writes == 1
+                    assert row() == "4|4|71" and fixture.writes == 1
                     assert pg._query("SELECT count(*) FROM agf_direct.work_queue;") == "0"
                 finally:
                     second.close()
         finally:
             os.close(lock)
 
-    print("full direct worker: signed HTTP 202; guarded status effect; restart and observed recovery; duplicate delivery completed; queue empty; one external effect")
+    print("full direct worker: stale pre-send rejection preserved newer generations; signed HTTP 202; guarded status effect; restart and observed recovery; duplicate delivery completed; queue empty; one external effect")
 
 
 if __name__ == "__main__":

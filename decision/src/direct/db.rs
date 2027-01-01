@@ -156,6 +156,22 @@ pub(super) fn validate_quarantine(
     );
     Ok(())
 }
+pub(super) fn rejected_generation(
+    row: &Row, op: &V, event: &str, finish: bool,
+) -> Result<Option<i64>> {
+    if event != "rejected-stale" {
+        return Ok(None);
+    }
+    let generation = id(&op["rejected_generation"])?;
+    ensure!(
+        finish && op["phase"] == "sent" && op["revision"] == 2 && op["attempt"] == 0
+            && matches!(s(&op["kind"]), "status" | "archive" | "park")
+            && op["generation"] == row.g && generation > row.g,
+        "unsafe refusal"
+    );
+    Ok(Some(generation))
+}
+
 impl Db {
     pub fn open(p: &V) -> Result<Self> {
         let repo = id(&p["repository_id"])?;
@@ -298,10 +314,16 @@ impl Db {
         Ok(pending.max(persisted))
     }
     fn transaction(&mut self, row: &Row) -> Result<Transaction<'_>> {
+        self.transaction_for(row, None)
+    }
+    fn transaction_for(&mut self, row: &Row, rejected: Option<i64>) -> Result<Transaction<'_>> {
         let t = self
             .c
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure!(t.query_row("SELECT EXISTS(SELECT 1 FROM issues WHERE repository_id=? AND issue_number=? AND generation=? AND generation>max(completed_generation,blocked_generation))",[self.repo,row.n,row.g],|r|r.get::<_,bool>(0))?,"generation");
+        let exact = rejected.is_none().then_some(row.g);
+        ensure!(t.query_row("SELECT EXISTS(SELECT 1 FROM issues WHERE repository_id=? AND issue_number=?
+            AND (generation=? OR generation>=?) AND generation>max(completed_generation,blocked_generation))",
+            params![self.repo,row.n,exact,rejected], |r|r.get::<_,bool>(0))?,"generation");
         Ok(t)
     }
     pub fn reserve(&mut self, row: &Row, mut op: V) -> Result<V> {
@@ -367,7 +389,8 @@ impl Db {
     }
     pub fn save(&mut self, row: &Row, op: &mut V, event: &str, finish: bool) -> Result<()> {
         let repo = self.repo;
-        let t = self.transaction(row)?;
+        let rejected = rejected_generation(row, op, event, finish)?;
+        let t = self.transaction_for(row, rejected)?;
         let rev = id(&op["revision"])?;
         require_one(t.execute(
             "DELETE FROM native_ops WHERE repo=? AND num=? AND id=? AND revision=?",
@@ -377,7 +400,7 @@ impl Db {
         audit(&t, op, event)?;
         if finish {
             let positive = matches!(event, "observed" | "receipt");
-            ensure!(positive || op["phase"] == "prepared", "unsafe");
+            ensure!(positive || rejected.is_some() || op["phase"] == "prepared", "unsafe");
             require_one(t.execute("UPDATE issues SET retry_after=NULL,error_code=NULL,
           comment_id=coalesce(CASE WHEN ? THEN uncertain_comment_id END,comment_id),comment_digest=coalesce(CASE WHEN ? THEN uncertain_comment_digest END,comment_digest),
           uncertain_since=NULL,uncertain_generation=NULL,uncertain_target=NULL,uncertain_comment_id=NULL,uncertain_comment_digest=NULL
