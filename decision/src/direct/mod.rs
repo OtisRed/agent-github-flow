@@ -462,7 +462,7 @@ impl Engine {
         let mut row = V::Null;
         let kind = match action {
             "run" | "park" | "confirm" if !self.api.authorized() => {
-                self.api.until = self.db.pause()?.max(now() + 60);
+                self.api.until = self.db.resume_cooldown(self.api.until)?.max(now() + 60);
                 self.api.cause = "rate-deferred";
                 self.selected = V::Null;
                 "waiting"
@@ -486,12 +486,12 @@ impl Engine {
                 "staged"
             }
             "park" => {
-                self.api.until = self.db.pause()?;
+                self.api.until = self.db.resume_cooldown(self.api.until)?;
                 self.park(id(&cmd["number"])?, &cmd["proof"])
                     .unwrap_or("waiting")
             }
             "run" | "confirm" => {
-                self.api.until = self.db.pause()?;
+                self.api.until = self.db.resume_cooldown(self.api.until)?;
                 let key = if action == "run" {
                     self.selected.take()
                 } else {
@@ -512,6 +512,14 @@ impl Engine {
         )
     }
 }
+fn is_queue_busy(action: &str, error: &anyhow::Error) -> bool {
+    matches!(action, "pick" | "run")
+        && error
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code)
+            == Some(rusqlite::ErrorCode::DatabaseBusy)
+}
+
 pub fn serve() -> Result<()> {
     let mut input = std::io::stdin();
     let mut output = std::io::stdout();
@@ -527,9 +535,44 @@ pub fn serve() -> Result<()> {
     loop {
         let cmd = frame(&mut input)?;
         lease(&worker.api.cfg)?;
-        let result = worker
-            .command(cmd)
-            .unwrap_or_else(|_| json!({"kind":"refused"}));
+        let queue_action = match s(&cmd["action"]) {
+            "pick" => "pick",
+            "run" => "run",
+            _ => "",
+        };
+        let result = match worker.command(cmd) {
+            Ok(result) => result,
+            Err(error) if is_queue_busy(queue_action, &error) => {
+                worker.selected = V::Null;
+                worker.api.auth = V::Null;
+                json!({"kind":"queue-busy"})
+            }
+            Err(_) => json!({"kind":"refused"}),
+        };
         send(&mut output, result)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_busy_pick_or_run_defers_the_queue() {
+        let busy = anyhow::Error::new(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        ))
+        .context("queue access");
+        assert!(is_queue_busy("pick", &busy));
+        assert!(is_queue_busy("run", &busy));
+        for action in ["wake", "stage", "confirm", "park"] {
+            assert!(!is_queue_busy(action, &busy));
+        }
+        let io = anyhow::Error::new(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+            None,
+        ));
+        assert!(!is_queue_busy("run", &io));
     }
 }

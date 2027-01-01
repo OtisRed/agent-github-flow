@@ -50,10 +50,14 @@ def _private_directory(path):
 
 
 def _pause_busy_queue(error, stop):
-    if not sqlite_busy(error):
+    if not _is_queue_busy(error):
         raise error
     print("FLOW attention: issue-queue-busy", file=sys.stderr, flush=True)
     stop.wait(1)
+
+
+def _is_queue_busy(error):
+    return isinstance(error, direct.QueueBusy) or sqlite_busy(error)
 
 
 def _lock(path):
@@ -481,7 +485,7 @@ def run(config):
                                                   collection_epoch=scan_results_epoch, current_epoch=scan_epoch)
             try:
                 row = next_row()
-            except sqlite3.OperationalError as error:
+            except (sqlite3.OperationalError, direct.QueueBusy) as error:
                 _pause_busy_queue(error, stop)
                 continue
 
@@ -501,7 +505,7 @@ def run(config):
                         stage_one(store, scan_backlog)
                     row = next_row()
                 except Exception as error:
-                    if sqlite_busy(error):
+                    if _is_queue_busy(error):
                         _pause_busy_queue(error, stop)
                         continue
                     print("FLOW attention: reconciliation-failed", file=sys.stderr, flush=True)
@@ -539,7 +543,7 @@ def run(config):
                         result = process_one(store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
                                              pr_flow=pr_flow, rust_repository_id=selected)
                     step.finish(result)
-            except sqlite3.OperationalError as error:
+            except (sqlite3.OperationalError, direct.QueueBusy) as error:
                 # The next turn reselects persisted work and follows the
                 # existing uncertain-write recovery. Never replay this call.
                 _pause_busy_queue(error, stop)

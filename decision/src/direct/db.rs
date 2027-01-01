@@ -236,6 +236,15 @@ impl Db {
             )?
             .query_row([self.repo], |r| r.get(0))?)
     }
+    pub fn resume_cooldown(&self, pending: i64) -> Result<i64> {
+        let persisted = self.pause()?;
+        // A previous turn could have received a rate limit and then failed
+        // to persist it. Keep the deadline until SQLite accepts the write.
+        if pending > persisted {
+            self.cooldown(pending)?;
+        }
+        Ok(pending.max(persisted))
+    }
     fn transaction(&mut self, row: &Row) -> Result<Transaction<'_>> {
         let t = self
             .c
@@ -404,6 +413,23 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_cooldown_is_persisted_before_the_next_turn() -> Result<()> {
+        let path = "file:agf-pending-cooldown-test?mode=memory&cache=shared";
+        let holder = Connection::open(path)?;
+        holder.execute_batch("CREATE TABLE direct_budget(repo INTEGER PRIMARY KEY, until_time INTEGER NOT NULL)")?;
+        let db = Db { c: Connection::open(path)?, repo: 1, owners: "[1]".into() };
+        let deadline = now() + 120;
+        holder.execute_batch("BEGIN IMMEDIATE")?;
+        assert!(db.resume_cooldown(deadline).is_err());
+        holder.execute_batch("ROLLBACK")?;
+        assert_eq!(db.pause()?, 0);
+        assert_eq!(db.resume_cooldown(deadline)?, deadline);
+        assert_eq!(db.pause()?, deadline);
+        assert_eq!(db.resume_cooldown(0)?, deadline);
+        Ok(())
+    }
 
     #[test]
     fn only_a_busy_begin_reports_not_started() -> Result<()> {

@@ -48,7 +48,8 @@ class StartupWiringTests(unittest.TestCase):
                     patch.object(service, "make_server"), patch.object(service.threading, "Thread"), \
                     patch.object(service.signal, "signal"), patch.object(service, "NightlyArchive"), \
                     patch.object(service, "plan_maintenance", side_effect=[maintenance] * 3 + [_Stop()]), \
-                    patch.object(service.Store, "next_pending", side_effect=[None, busy, row, new_row]) as pick, \
+                    patch.object(service.Store, "next_pending",
+                                 side_effect=[None, service.direct.QueueBusy(), row, new_row]) as pick, \
                     patch.object(service, "process_one", side_effect=[busy, {"kind": "completed"}]) as process:
                 with self.assertRaises(_Stop):
                     service.run(config)
