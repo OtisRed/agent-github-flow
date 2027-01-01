@@ -229,7 +229,7 @@ class Gate:
         issue,pid,item,created,field,options,status,archived = self.latest
         kind=op["kind"]
         require(op["version"]==14 and op["phase"]=="sent" and op["attempt"]==0 and op["id"]==identity
-                and rev==op["revision"]==2 and op["generation"]==row[1] and row[2]=="v14-"+kind
+                and rev==op["revision"]==2 and row[2]=="v14-"+kind
                 and op["card"]==digest([issue,pid,item,created]) and (kind=="park")== (self.action=="park"))
         params=dict(project=pid,item=item)
         if kind=="status":
@@ -244,6 +244,10 @@ class Gate:
             require(kind=="park" and status=="done" and archived is None and self.proof["item"]==item
                     and self.proof["issue"]==issue and self.proof["project"]==pid)
             query,key,slot=ARCHIVE_MUTATION,"archiveProjectV2Item","item"
+        if row[1] > op["generation"]:
+            # This exact armed operation was refused before any mutation call.
+            return dict(refused="stale-generation", id=identity, revision=rev, generation=row[1])
+        require(op["generation"] == row[1])
         result=self.client._graphql(query,params)
         require(result[key][slot]["id"]==item)
         return True

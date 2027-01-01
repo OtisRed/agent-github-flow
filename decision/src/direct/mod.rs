@@ -219,7 +219,11 @@ impl Engine {
         op["phase"] = json!("sent");
         op["due"] = json!(now() + 120);
         self.db.save(row, &mut op, "armed", false)?;
-        self.api.write(n, x, &op, target)?;
+        if let Some(generation) = self.api.write(n, x, &op, target)? {
+            op["rejected_generation"] = json!(generation);
+            self.db.save(row, &mut op, "rejected-stale", true)?;
+            return Ok(if kind == "park" { "waiting" } else { "rescan" });
+        }
         if kind != "handoff" {
             let seen = self.api.read(n)?;
             ensure!(self.positive(&op, &seen, &V::Null)?, "unconfirmed");

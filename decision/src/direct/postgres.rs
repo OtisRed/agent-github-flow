@@ -1,7 +1,7 @@
 //! PostgreSQL storage for the existing direct decision engine.
 //! Local process ownership and the wire protocol remain in the controller.
 use super::{
-    db::{Row, owner_ids},
+    db::{Row, owner_ids, rejected_generation},
     hash, id, now, s,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -109,9 +109,14 @@ async fn move_tail(tx: &Transaction<'_>, repo: i64, n: i64) -> Result<()> {
 }
 
 async fn issue_lock(tx: &Transaction<'_>, repo: i64, row: &Row) -> Result<()> {
+    issue_lock_for(tx, repo, row, None).await
+}
+
+async fn issue_lock_for(tx: &Transaction<'_>, repo: i64, row: &Row, rejected: Option<i64>) -> Result<()> {
+    let exact = rejected.is_none().then_some(row.g);
     ensure!(tx.query_opt("SELECT generation FROM issues WHERE repository_id=$1 AND issue_number=$2
-        AND generation=$3 AND generation>greatest(completed_generation,blocked_generation) FOR UPDATE",
-        &[&repo,&row.n,&row.g]).await?.is_some(), "generation");
+        AND (generation=$3 OR generation>=$4) AND generation>greatest(completed_generation,blocked_generation) FOR UPDATE",
+        &[&repo,&row.n,&exact,&rejected]).await?.is_some(), "generation");
     Ok(())
 }
 
@@ -357,7 +362,8 @@ impl Postgres {
         let repo = self.repo;
         self.runtime.block_on(async {
             let tx=self.client.transaction().await?;
-            issue_lock(&tx,repo,row).await?;
+            let rejected=rejected_generation(row,op,event,finish)?;
+            issue_lock_for(&tx,repo,row,rejected).await?;
             let rev=id(&op["revision"])?;
             required(tx.execute("DELETE FROM native_ops WHERE repo=$1 AND num=$2 AND id=$3 AND revision=$4",
                 &[&repo,&row.n,&s(&op["id"]),&rev]).await?)?;
@@ -365,7 +371,7 @@ impl Postgres {
             audit(&tx,op,event).await?;
             if finish {
                 let positive=matches!(event,"observed"|"receipt");
-                ensure!(positive||op["phase"]=="prepared","unsafe");
+                ensure!(positive||rejected.is_some()||op["phase"]=="prepared","unsafe");
                 required(tx.execute("UPDATE issues SET retry_after=NULL,error_code=NULL,
                     comment_id=coalesce(CASE WHEN $1::boolean THEN uncertain_comment_id END,comment_id),
                     comment_digest=coalesce(CASE WHEN $1::boolean THEN uncertain_comment_digest END,comment_digest),
