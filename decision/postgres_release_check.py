@@ -85,6 +85,14 @@ def check(directory, binary):
     seed(source)
     before = sqlite_snapshot(source)
     prepare(source, pilot, pg, OWNERS)
+    invalid = directory / "must-not-publish.sqlite"
+    try:
+        prepare(source, invalid, pg, OWNERS)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("Prepared a pilot against a populated PostgreSQL database")
+    assert not invalid.exists()
     assert scope(sqlite_snapshot(pilot)) == set(PYTHON)
     assert scope(postgres_snapshot(pg)) == set(OWNERS)
     local = Store(pilot)

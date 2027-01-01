@@ -85,6 +85,8 @@ def binding(postgres, repositories):
 
 
 def prepare(sqlite_source, sqlite_target, postgres, repositories):
+    if os.path.lexists(sqlite_target):
+        raise FileExistsError(sqlite_target)
     with _stopped_sqlite(sqlite_source) as source:
         snapshot = snapshot_from_sqlite(source)
         owners = scope(snapshot)
@@ -94,8 +96,13 @@ def prepare(sqlite_source, sqlite_target, postgres, repositories):
         local = project_snapshot(snapshot, owners - repositories)
         if local["tables"]["native_ops"] or any(row["event"] == "quarantine" for row in local["tables"]["native_log"]):
             raise ValueError("SQLite fallback contains a native recovery fence")
-        publish_sqlite(source, sqlite_target, local, release_binding=binding(postgres, repositories))
-        import_postgres(postgres, project_snapshot(snapshot, repositories))
+        # A failed import must never leave a launchable local half of the profile.
+        with tempfile.TemporaryDirectory(prefix=".pg-release-prepare-", dir=sqlite_target.parent) as directory:
+            staged = Path(directory) / "pilot.sqlite"
+            publish_sqlite(source, staged, local, release_binding=binding(postgres, repositories))
+            import_postgres(postgres, project_snapshot(snapshot, repositories))
+            os.link(staged, sqlite_target)
+            sync_directory(sqlite_target.parent)
 
 
 def rollback(sqlite_source, sqlite_target, postgres, repositories):
