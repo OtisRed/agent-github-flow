@@ -59,7 +59,9 @@ wersję czytnika z tego wydania. Na potrzeby Windows zachowaj ustalone
 `/etc/agent-github-flow-mvp/postgres-release.json`, a konfigurację pod
 `/etc/agent-github-flow-mvp/config.json`. Uruchamiaj wersjonowany skrypt
 `mvp_service.py` z argumentem `--postgres-release-profile` i odrębną
-wartością ścieżki. Utrzymuj dostęp do oryginalnej konfiguracji i pliku
+wartością ścieżki. Na czas pilota wstrzymaj automatyczne wdrożenia
+samego kontrolera AGF. Standardowy wykonawca przypina polecenie startu
+bez flagi pilota. Utrzymuj dostęp do oryginalnej konfiguracji i pliku
 źródłowego.
 
 ## Powrót do SQLite

@@ -143,10 +143,6 @@ def check(directory, binary):
 
     assert pg._query("SELECT count(*) FROM agf_direct.native_log WHERE event='receipt' AND num=7;") == "7"
     assert pg.get(99, 7) is None and local.get(99, 7) is None
-    pg._query(f"""INSERT INTO agf_direct.workspace_ready VALUES ({CANDIDATE},7,{completed[CANDIDATE]},71)
-        ON CONFLICT (repository_id,issue_number) DO UPDATE SET generation=excluded.generation;""")
-    with closing(sqlite3.connect(pilot)) as db, db:
-        db.execute("INSERT OR REPLACE INTO workspace_ready VALUES (30,7,?,71)", (completed[30],))
     assert set(map(tuple, ready_grants(local, pg, OWNERS, [CANDIDATE, 30]))) == {
         (CANDIDATE, 7, 71), (30, 7, 71),
     }

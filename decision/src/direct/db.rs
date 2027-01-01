@@ -104,6 +104,7 @@ pub(super) fn uses_workspace_ready(repo: i64) -> bool {
             | 1450293166
             | 1462623765
             | 1465201818
+            | 1519280514
     )
 }
 pub(super) fn owner_ids(p: &V, repo: i64) -> Result<String> {
