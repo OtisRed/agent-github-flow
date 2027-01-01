@@ -3,7 +3,7 @@ use super::*;
 use std::{io::Write, os::unix::fs::MetadataExt};
 mod api;
 mod db;
-#[cfg(feature = "postgres-direct")]
+#[cfg(feature = "postgres-storage")]
 pub(crate) mod postgres;
 mod pr;
 mod storage;

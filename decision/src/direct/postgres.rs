@@ -120,15 +120,18 @@ async fn issue_lock_for(tx: &Transaction<'_>, repo: i64, row: &Row, rejected: Op
     Ok(())
 }
 
-pub(crate) async fn connect_test_database() -> Result<Client> {
+pub(crate) async fn connect_database(release: bool) -> Result<Client> {
     let env = |name| std::env::var(name).context(name);
     let host = env("PGHOST")?;
     let database = env("PGDATABASE")?;
-    // Until promotion defines the provisioned production identity, this
-    // profile can only open the dedicated AGF integration resources.
+    let prefix = if release { "agf_queue_release_" } else { "agf_queue_test_" };
+    let username = env("PGUSER")?;
     ensure!(
-        host == "mws03.mikr.us" && database.starts_with("agf_queue_test_"),
-        "test database boundary"
+        release != cfg!(feature = "loopback-lab") && host == "mws03.mikr.us"
+            && database.strip_prefix(prefix).is_some_and(|suffix| !suffix.is_empty()
+                && suffix.bytes().all(|byte| byte.is_ascii_digit()))
+            && (!release || username == format!("{database}_worker")),
+        "PostgreSQL profile boundary"
     );
     ensure!(env("PGSSLMODE")? == "verify-full", "verified TLS required");
     let port = env("PGPORT")?.parse::<u16>()?;
@@ -148,7 +151,7 @@ pub(crate) async fn connect_test_database() -> Result<Client> {
         .host(&host)
         .port(port)
         .dbname(&database)
-        .user(&env("PGUSER")?)
+        .user(&username)
         .password(env("PGPASSWORD")?)
         .ssl_mode(SslMode::Require)
         .connect_timeout(Duration::from_secs(8));
@@ -169,7 +172,7 @@ impl Postgres {
         let repo = id(&p["repository_id"])?;
         let owners = owner_ids(p, repo)?;
         let runtime = Builder::new_current_thread().enable_all().build()?;
-        let client = runtime.block_on(connect_test_database())?;
+        let client = runtime.block_on(connect_database(p["state_backend"] == "postgres-release"))?;
         runtime.block_on(async {
             let acquired: bool = client.query_one("SELECT pg_try_advisory_lock(-$1::bigint)", &[&repo])
                 .await?.try_get(0)?;

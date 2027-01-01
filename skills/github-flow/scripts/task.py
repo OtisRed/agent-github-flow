@@ -306,9 +306,29 @@ READY_SQL = f"""SELECT w.repository_id, w.issue_number, w.comment_id
 
 def ready_snapshot():
     # Fixed read-only query under the service account. No remote input is code.
-    program = ("import json, sqlite3\n"
-               "db=sqlite3.connect('file:/var/lib/agent-github-flow-mvp/state.sqlite?mode=ro', uri=True)\n"
-               f"print(json.dumps(db.execute({READY_SQL!r}).fetchall()))\n")
+    program = (
+        "import json, os, re, sqlite3, subprocess, sys\n"
+        "db=sqlite3.connect('file:/var/lib/agent-github-flow-mvp/state.sqlite?mode=ro', uri=True)\n"
+        "marker=db.execute(\"SELECT 1 FROM sqlite_schema WHERE name='agf_postgres_release_binding'\").fetchone()\n"
+        "if not marker:\n"
+        f"    print(json.dumps(db.execute({READY_SQL!r}).fetchall()))\n"
+        "else:\n"
+        "    db.close()\n"
+        "    unit='/usr/bin/systemctl'\n"
+        "    pid=int(subprocess.check_output([unit,'show','agent-github-flow-mvp.service','-p','MainPID','--value'],timeout=5))\n"
+        "    if pid<=1: raise RuntimeError('No active PostgreSQL release')\n"
+        "    with open(f'/proc/{pid}/cmdline','rb') as f: argv=f.read().decode().rstrip('\\0').split('\\0')\n"
+        "    entry,=[a for a in argv if re.fullmatch(r'/opt/agent-github-flow-mvp/releases/main-[0-9a-f]{64}/src/mvp_service\\.py',a)]\n"
+        "    stat=os.stat(entry)\n"
+        "    if os.path.realpath(entry)!=entry or stat.st_uid!=0 or stat.st_mode&0o022: raise RuntimeError('Untrusted entrypoint')\n"
+        "    profile='/etc/agent-github-flow-mvp/postgres-release.json'\n"
+        "    config='/etc/agent-github-flow-mvp/config.json'\n"
+        "    if argv[argv.index('--postgres-release-profile')+1]!=profile or config not in argv: raise RuntimeError('Different active profile')\n"
+        f"    wanted={list(PROJECTS)!r}\n"
+        "    flags=[item for repo in wanted for item in ('--workspace-repository',str(repo))]\n"
+        "    output=subprocess.check_output([sys.executable,'-E','-s','-B',entry,'workspace-ready-postgres-release',config,'--postgres-release-profile',profile,*flags],timeout=18)\n"
+        "    print(output.decode(),end='')\n"
+    )
     raw = subprocess.check_output(
         ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
          "-o", "ConnectTimeout=10", "mikrus", "runuser -u agent-flow -- python3 -I -B -"],

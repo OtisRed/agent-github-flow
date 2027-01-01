@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 pub enum Storage {
     Sqlite(Db),
-    #[cfg(feature = "postgres-direct")]
+    #[cfg(feature = "postgres-storage")]
     Postgres(super::postgres::Postgres),
 }
 
@@ -16,7 +16,7 @@ macro_rules! storage_methods {
         $(pub fn $name($self: $borrow, $($arg:$kind),*) -> $output {
             match $self {
                 Self::Sqlite(db) => db.$name($($arg),*),
-                #[cfg(feature = "postgres-direct")]
+                #[cfg(feature = "postgres-storage")]
                 Self::Postgres(db) => db.$name($($arg),*),
             }
         })*
@@ -30,8 +30,8 @@ impl Storage {
         }
         match s(&p["state_backend"]) {
             "sqlite" => Ok(Self::Sqlite(Db::open(p)?)),
-            #[cfg(feature = "postgres-direct")]
-            "postgres" => Ok(Self::Postgres(super::postgres::Postgres::open(p)?)),
+            #[cfg(feature = "postgres-storage")]
+            "postgres" | "postgres-release" => Ok(Self::Postgres(super::postgres::Postgres::open(p)?)),
             _ => bail!("unsupported state backend"),
         }
     }
@@ -39,7 +39,7 @@ impl Storage {
     pub fn repo(&self) -> i64 {
         match self {
             Self::Sqlite(db) => db.repo,
-            #[cfg(feature = "postgres-direct")]
+            #[cfg(feature = "postgres-storage")]
             Self::Postgres(db) => db.repo,
         }
     }
@@ -47,7 +47,7 @@ impl Storage {
     pub fn disconnected(&self) -> bool {
         match self {
             Self::Sqlite(_) => false,
-            #[cfg(feature = "postgres-direct")]
+            #[cfg(feature = "postgres-storage")]
             Self::Postgres(db) => db.disconnected(),
         }
     }
@@ -58,7 +58,7 @@ impl Storage {
                 db.c.total_changes(),
                 u64::from(db::READS.load(Ordering::Relaxed)),
             ),
-            #[cfg(feature = "postgres-direct")]
+            #[cfg(feature = "postgres-storage")]
             Self::Postgres(_) => (0, 0),
         }
     }
@@ -68,7 +68,7 @@ impl Storage {
         match self {
             Self::Sqlite(_) => json!({"sqlite_changes":after.0-before.0,
                 "sql_selects": (after.1 as u32).wrapping_sub(before.1 as u32)}),
-            #[cfg(feature = "postgres-direct")]
+            #[cfg(feature = "postgres-storage")]
             Self::Postgres(_) => json!({"postgres":true}),
         }
     }
@@ -92,7 +92,7 @@ pub fn database_error(error: &anyhow::Error) -> bool {
     if error.is::<rusqlite::Error>() {
         return true;
     }
-    #[cfg(feature = "postgres-direct")]
+    #[cfg(feature = "postgres-storage")]
     if error.is::<tokio_postgres::Error>() {
         return true;
     }

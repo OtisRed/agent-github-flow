@@ -26,7 +26,8 @@ http-body-util = { version = "0.1", optional = true }
 
 [features]
 loopback-lab=[]
-postgres-direct = ["loopback-lab", "dep:tokio", "dep:tokio-postgres", "dep:tokio-postgres-rustls", "dep:rustls", "dep:rustls-pemfile"]
+postgres-storage = ["dep:tokio", "dep:tokio-postgres", "dep:tokio-postgres-rustls", "dep:rustls", "dep:rustls-pemfile"]
+postgres-direct = ["loopback-lab", "postgres-storage"]
 rust-ingress = ["postgres-direct", "dep:ring", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "tokio/macros", "tokio/signal", "tokio/sync"]
 
 [profile.release]

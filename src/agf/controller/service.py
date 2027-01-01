@@ -28,6 +28,7 @@ from agf.controller.reconciliation import (
     plan_maintenance, plan_work, queue_report, stage_one,
 )
 from agf.controller.store import Store, sqlite_busy
+from agf.controller.postgres_release import PostgresRelease, ReleaseQueue
 from agf.issues.worker import process_one
 from agf.issues.rust_decision import selection
 from agf.issues import direct, native, project_gate, protected
@@ -220,12 +221,13 @@ def _validate_admission(project):
                                 tuple((c["context"], c["app_id"]) for c in checks))
 
 
-def _load(path):
+def _load(path, *, postgres_release=False):
     def unique_selection(pairs):
         if any(sum(k == key for k, _ in pairs) > 1 for key in ("rust_decision_repository_id", native.KEY, direct.KEY, direct.EXTRA, protected.PROFILE, "project_token_path", "projects")):
             raise ValueError("Duplicate Rust decision selection")
         return dict(pairs)
-    return validate_config(json.loads(read_private_file(path), object_pairs_hook=unique_selection))
+    return validate_config(json.loads(read_private_file(path), object_pairs_hook=unique_selection),
+                           postgres_test=postgres_release)
 
 
 def _load_archive(path, *, standalone_report=False):
@@ -291,14 +293,25 @@ def run(config, *, postgres_controller=None):
     stop = threading.Event()
     wake_admission = AdmissionWake()
     try:
-        store = Store(state) if postgres_controller is None else postgres_controller.store
+        release = isinstance(postgres_controller, PostgresRelease)
+        isolated = postgres_controller is not None and postgres_controller.endpoints is not None
+        sqlite_store = Store(state) if release or postgres_controller is None else None
+        if not release and sqlite_store is not None and sqlite_store.release_binding() is not None:
+            raise ValueError("SQLite state requires its PostgreSQL release profile")
+        store = sqlite_store if postgres_controller is None else postgres_controller.store
         guarded = postgres_controller is None and direct.KEY not in config and store.direct_schema() is True
         selected = selection(config)
         owner = native.selection(config, selected)
         direct.selection(config, owner or selected,
                          **({"postgres_test": True} if postgres_controller is not None else {}))
         selected_direct = direct.owners(config)
-        if postgres_controller is None:
+        if postgres_controller is not None:
+            postgres_controller.check(config, selected_direct, alternative_worker=owner or selected)
+        if release:
+            store = ReleaseQueue(sqlite_store, postgres_controller.store, selected_direct)
+            store.check(p["repository_id"] for p in config["projects"] if p.get("status_enabled") is not False)
+            sqlite_store.enable_scheduling()
+        if not isolated:
             engine = native.Worker(owner) if owner else None
             project_token = None
             if selected_direct or guarded:
@@ -309,20 +322,20 @@ def run(config, *, postgres_controller=None):
                 store.next_pending()  # fail closed on a missing or incompatible database
             if owner is not None:
                 store.bind_native(owner)
-            store.enable_scheduling()
-            webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
+            if not release:
+                store.enable_scheduling()
             if project_token is None:
                 project_token = Credential(read_private_file(config["project_token_path"]).decode("utf-8").strip(), "project-pat")
             private_key = load_app_private_key(read_private_file(config["app_key_path"]))
         else:
-            postgres_controller.check(config, selected_direct, alternative_worker=owner or selected)
             private_key = None
-            project_token = postgres_controller.project_token()
-            webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
+            from agf.controller.postgres_runtime import PostgresController
+            project_token = PostgresController.project_token()
+        webhook_secret = read_private_file(config["webhook_secret_path"]).strip()
 
         def app_token(repository_id, **kwargs):
-            if postgres_controller is not None:
-                return postgres_controller.token()
+            if isolated:
+                return PostgresController.token()
             return AppToken(config["app_id"], config["installation_id"], repository_id, private_key, **kwargs)
 
         registry = validate_registry([(config["installation_id"], p["repository_id"]) for p in config["projects"]])
@@ -333,7 +346,8 @@ def run(config, *, postgres_controller=None):
             repository_id = project["repository_id"]
             if project.get("status_enabled") is False:
                 continue
-            store.register_boundary(repository_id, project["enrolled_at"])
+            lane = store.lane(repository_id) if release else store
+            lane.register_boundary(repository_id, project["enrolled_at"])
             token = app_token(repository_id)
             pr_flow = None
             pr_flow_token = None
@@ -345,18 +359,22 @@ def run(config, *, postgres_controller=None):
                             project_owner=project["project_owner"], project_number=project["project_number"],
                             app_token=token, project_token=project_token, pr_flow_token=pr_flow_token)
             clients[repository_id] = (client, project["enrolled_at"], frozenset(project["trusted_author_ids"]), pr_flow)
-            endpoint = None if postgres_controller is None else postgres_controller.endpoints[repository_id]
+            endpoint = postgres_controller.endpoints[repository_id] if isolated else None
+            if endpoint is not None:
+                client.transport = endpoint.transport
             if repository_id in selected_direct:
-                integration = {} if endpoint is None else {
-                    "postgres": store, "test_transport": endpoint.transport,
-                    "test_api_port": endpoint.port, "test_binary": postgres_controller.binary,
+                integration = {} if postgres_controller is None else {
+                    "postgres": postgres_controller.store, "test_binary": postgres_controller.binary,
                 }
+                if endpoint is not None:
+                    integration.update(test_transport=endpoint.transport, test_api_port=endpoint.port)
                 children[repository_id] = direct.Direct(state, fd, project, token, pr_flow_token,
                                                         project_token=project_token, repositories=selected_direct,
                                                         **integration)
-                if endpoint is None:
+                if postgres_controller is None:
                     store.live_worker = children
-                client.transport = project_gate.Pool() if endpoint is None else endpoint.transport
+                if endpoint is None:
+                    client.transport = project_gate.Pool()
             if project.get("archive_require_evidence") is True:
                 archive_gates[repository_id] = archive_evidence(config, project, private_key)
             # A separate read-only client avoids sharing the worker's mutable
@@ -365,16 +383,20 @@ def run(config, *, postgres_controller=None):
             scan_client = GitHub(repository_id=repository_id, owner=project["owner"], repository=project["repository"],
                                  project_owner=project["project_owner"], project_number=project["project_number"],
                                  app_token=scan_token, project_token=project_token)
-            if repository_id in selected_direct:
-                scan_client.transport = project_gate.Pool() if endpoint is None else endpoint.transport
+            if endpoint is not None:
+                scan_client.transport = endpoint.transport
+            elif repository_id in selected_direct:
+                scan_client.transport = project_gate.Pool()
             scan_clients[repository_id] = (scan_client, project["enrolled_at"])
         if set(selected_direct) != set(children):
             raise RuntimeError("Missing direct worker")
 
         def next_row():
+            if release:
+                return store.pick(rotation.selection(), children)
             return children.pick(rotation.selection(), store) if children else store.next_pending(rotation.selection())
 
-        readers = build_readers(config, private_key, store=store, clients=clients) if postgres_controller is None else {}
+        readers = build_readers(config, private_key, store=sqlite_store, clients=clients) if not isolated else {}
         quickfix_queue = queue.SimpleQueue()
         promotion_authors = {p['repository_id']: p['trusted_author_ids'] for p in config['projects']
                              if promotion_mode(p) != 'paused'}
@@ -383,7 +405,7 @@ def run(config, *, postgres_controller=None):
             if sender_id in promotion_authors.get(repository_id, ()):
                 quickfix_queue.put(repository_id)
 
-        native_ingress = postgres_controller is not None and postgres_controller.native_ingress
+        native_ingress = postgres_controller is not None and not release and postgres_controller.native_ingress
         if native_ingress:
             from agf.controller.native_ingress import NativeIngress
             server = NativeIngress(postgres_controller.binary, store, config["webhook_secret_path"],
@@ -450,8 +472,8 @@ def run(config, *, postgres_controller=None):
         nightly_archive = NightlyArchive(
             {repository_id: client[0] for repository_id, client in clients.items()}, archive_gates,
             now=lambda: datetime.now(zone), lock=lambda: _lock(str(state) + ".archive.lock"),
-            enqueue=store.enqueue_now if postgres_controller is None else store.enqueue, wait=stop.wait,
-            store=store if postgres_controller is None and (owner or store.guarded() is True) else None,
+            enqueue=store.enqueue_now if release or postgres_controller is None else store.enqueue, wait=stop.wait,
+            store=sqlite_store if sqlite_store is not None and (owner or sqlite_store.guarded() is True) else None,
             direct=children,
         )
         backup_pending = True
@@ -533,7 +555,7 @@ def run(config, *, postgres_controller=None):
                         children[repo].stage(number)
                         scan_backlog.popleft()
                     else:
-                        stage_one(store, scan_backlog)
+                        stage_one(sqlite_store if release else store, scan_backlog)
                     row = next_row()
                 except Exception as error:
                     if _is_queue_busy(error):
@@ -557,10 +579,12 @@ def run(config, *, postgres_controller=None):
             rotation.served(row)
             project = clients.get(row["repository_id"])
             try:
-                if postgres_controller is not None and row["repository_id"] not in children:
+                if postgres_controller is not None and not release and row["repository_id"] not in children:
                     raise RuntimeError("Issue outside the PostgreSQL worker fleet")
                 if project is None:
-                    store.block(row["repository_id"], row["issue_number"], row["generation"], "unknown-project")
+                    if sqlite_store is None or row["repository_id"] in selected_direct:
+                        raise RuntimeError("Unknown direct worker project")
+                    sqlite_store.block(row["repository_id"], row["issue_number"], row["generation"], "unknown-project")
                     continue
                 client, enrolled_at, authors, pr_flow = project
                 print("FLOW worker: step started", flush=True)
@@ -576,7 +600,7 @@ def run(config, *, postgres_controller=None):
                     elif engine is not None and row["repository_id"] == owner:
                         result = engine.process(store, client, row, enrolled_at, authors, pr_flow)
                     else:
-                        result = process_one(store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
+                        result = process_one(sqlite_store, client, enrolled_at=enrolled_at, trusted_authors=authors, row=row,
                                              pr_flow=pr_flow, rust_repository_id=selected)
                     step.finish(result)
             except (sqlite3.OperationalError, direct.QueueBusy) as error:
@@ -622,7 +646,7 @@ def run(config, *, postgres_controller=None):
         os.close(fd)
 
 
-def operations(config, args):
+def operations(config, args, *, release=None):
     state = Path(config["state_path"])
     _private_directory(state.parent)
     info = os.stat(state, follow_symlinks=False)
@@ -631,12 +655,23 @@ def operations(config, args):
     fd = _lock(str(state) + ".lock")
     try:
         store = Store(state)
+        integration = {}
+        if release is not None:
+            from agf.controller.postgres_release import binding
+            repositories = direct.owners(config)
+            release.check(config, repositories, alternative_worker=False)
+            if store.release_binding() != binding(release.store, repositories):
+                raise ValueError("SQLite is not bound to this PostgreSQL release")
+            integration = {"postgres": release.store, "test_binary": release.binary}
+            store = release.store
+        elif store.release_binding() is not None:
+            raise ValueError("Use the PostgreSQL release recovery profile")
         if args.action == "inspect-native":
             print(json.dumps(dict(operations=store.inspect_native(), errors=store.errors(),
                                   history=store.history(args.operation) if args.operation else [])))
             return
         owner = native.selection(config, selection(config))
-        direct_id = direct.selection(config, owner or selection(config))
+        direct_id = direct.selection(config, owner or selection(config), postgres_test=release is not None)
         if args.action == "downgrade-native":
             if owner is not None or direct_id is not None:
                 raise ValueError("Disable worker first")
@@ -655,9 +690,12 @@ def operations(config, args):
                 raise ValueError("Missing change number")
             protected_token = project_gate.memory_token(config["project_token_path"], protected.profile(config))
             if args.action == "quarantine-native":
+                if release is not None and op["repo"] == repositories[-1]:
+                    raise ValueError("The pilot owner must stay eligible for SQLite rollback")
                 if args.issue != op["num"]:
                     raise ValueError("Issue mismatch")
-                child = direct.Direct(state,fd,project,None,project_token=protected_token, repositories=repositories)
+                child = direct.Direct(state,fd,project,None,project_token=protected_token,
+                                      repositories=repositories, **integration)
                 try:
                     reply = child.exchange(dict(action="quarantine",repo=direct_id,num=args.issue,
                         id=args.operation,revision=args.revision,live=args.generation,ticket=args.ticket))
@@ -671,7 +709,7 @@ def operations(config, args):
             app_args = config["app_id"], config["installation_id"], direct_id, key
             pr = AppToken(*app_args,purpose="pr_handoff") if project.get("pr_flow_enabled") else None
             child = direct.Direct(state,fd,project,AppToken(*app_args),pr,
-                                  project_token=protected_token, repositories=repositories)
+                                  project_token=protected_token, repositories=repositories, **integration)
             try:
                 result = child.perform("confirm",key=dict(repository_id=direct_id,issue_number=op["num"],generation=args.generation),
                                        manual=dict(id=args.operation,revision=args.revision,live=args.generation,ticket=args.ticket))
@@ -714,14 +752,53 @@ def operations(config, args):
 def main():
     parser = argparse.ArgumentParser(description="Private agent-github-flow MVP service")
     parser.add_argument("action", choices=("initialize", "initialize-deployment", "migrate-v1", "run",
-                                           "inspect-native", "confirm-native", "downgrade-native", "quarantine-native", "readiness-native"))
+                                           "inspect-native", "confirm-native", "downgrade-native", "quarantine-native", "readiness-native",
+                                           "prepare-postgres-release", "rollback-postgres-release",
+                                           "workspace-ready-postgres-release"))
     parser.add_argument("--operation")
+    parser.add_argument("--postgres-release-profile")
+    parser.add_argument("--sqlite-target", type=Path)
+    parser.add_argument("--postgres-migration-connection", type=Path)
+    parser.add_argument("--workspace-repository", type=int, action="append")
     for flag in ("revision", "generation", "ticket", "issue"):
         parser.add_argument("--"+flag, type=int)
     parser.add_argument("config", help="Path to a private service-owned JSON config")
     args = parser.parse_args()
     try:
-        config = _load(args.config)
+        profile = args.postgres_release_profile
+        if profile and args.action not in ("run", "prepare-postgres-release", "rollback-postgres-release",
+                                            "workspace-ready-postgres-release", "inspect-native",
+                                            "confirm-native", "quarantine-native"):
+            raise ValueError("PostgreSQL release profile does not apply to this action")
+        config = _load(args.config, postgres_release=bool(profile))
+        if args.action == "workspace-ready-postgres-release":
+            if not profile:
+                raise ValueError("Workspace query requires the PostgreSQL release profile")
+            from agf.controller.postgres_release import ready_grants
+            release = PostgresRelease.load(profile)
+            repositories = direct.owners(config)
+            release.check(config, repositories, alternative_worker=False)
+            print(json.dumps(ready_grants(Store(Path(config["state_path"])), release.store,
+                                          repositories, args.workspace_repository)))
+            return
+        if args.workspace_repository:
+            raise ValueError("Unexpected workspace repository")
+        if args.action in ("prepare-postgres-release", "rollback-postgres-release"):
+            if not profile or args.sqlite_target is None or not args.sqlite_target.is_absolute():
+                raise ValueError("PostgreSQL release needs a profile and a new absolute SQLite path")
+            from agf.controller.postgres_release import prepare, rollback, check_selection
+            repositories = direct.owners(config)
+            check_selection(config, repositories, alternative_worker=False)
+            moving = args.action == "prepare-postgres-release"
+            migration_path = args.postgres_migration_connection
+            if moving != (migration_path is not None) or (migration_path and not migration_path.is_absolute()):
+                raise ValueError("Only PostgreSQL preparation requires a private migration connection")
+            postgres = PostgresRelease.load(profile, migration_path=migration_path).store
+            (prepare if moving else rollback)(Path(config["state_path"]), args.sqlite_target, postgres, repositories)
+            print("FLOW PostgreSQL release state verified")
+            return
+        if args.sqlite_target is not None or args.postgres_migration_connection is not None:
+            raise ValueError("Unexpected PostgreSQL migration argument")
         if args.action in ("initialize","initialize-deployment","migrate-v1") and protected.PROFILE in config:
             protected.check(direct.KEY in config, "unguarded-fallback")
         if direct.KEY in config and args.action in ("initialize","initialize-deployment","migrate-v1"):
@@ -729,7 +806,7 @@ def main():
         if args.action == "readiness-native":
             print("FLOW storage and process ready:", protected.readiness(config["project_token_path"], protected.profile(config)))
         elif args.action.endswith("-native"):
-            operations(config, args)
+            operations(config, args, release=PostgresRelease.load(profile) if profile else None)
         elif args.action == "initialize":
             initialize(config)
         elif args.action == "initialize-deployment":
@@ -741,7 +818,7 @@ def main():
         elif args.action == "migrate-v1":
             migrate_v1(config)
         else:
-            run(config)
+            run(config, postgres_controller=PostgresRelease.load(profile) if profile else None)
     except protected.NotReady as exc:
         raise SystemExit("FLOW protection blocked: " + str(exc)) from None
     except Exception as exc:

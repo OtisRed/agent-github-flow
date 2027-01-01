@@ -20,6 +20,7 @@ TABLES = {
     "direct_budget": ("repo",),
 }
 APPLICATION_ID = 0x4147464D
+RELEASE_MARKER = "agf_postgres_release_binding"
 
 
 def sync_directory(path):
@@ -61,7 +62,12 @@ def _stopped_sqlite(source):
 def sqlite_snapshot(source):
     source = Path(source)
     with _stopped_sqlite(source) as db:
-        db.row_factory = sqlite3.Row
+        return snapshot_from_sqlite(db)
+
+
+def snapshot_from_sqlite(db):
+    db.row_factory = sqlite3.Row
+    with db:
         db.execute("BEGIN")
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version not in (14, 16):
@@ -147,7 +153,13 @@ def import_postgres(store, snapshot):
         raise ValueError("PostgreSQL import did not preserve the AGF snapshot")
 
 
-def restore_sqlite(template, destination, snapshot):
+def restore_sqlite(template, destination, snapshot, *, release_binding=None, clear_release_binding=False):
+    with _stopped_sqlite(Path(template)) as source:
+        publish_sqlite(source, destination, snapshot, release_binding=release_binding,
+                       clear_release_binding=clear_release_binding)
+
+
+def publish_sqlite(source, destination, snapshot, *, release_binding=None, clear_release_binding=False):
     """Preserve unrelated SQLite tables and publish a new, checked database."""
     destination = Path(destination)
     if os.path.lexists(destination):
@@ -157,7 +169,7 @@ def restore_sqlite(template, destination, snapshot):
     try:
         with tempfile.NamedTemporaryFile(prefix=".agf-restore-", dir=destination.parent, delete=False) as file:
             temporary = Path(file.name)
-        with _stopped_sqlite(Path(template)) as source, closing(sqlite3.connect(temporary)) as target:
+        with closing(sqlite3.connect(temporary)) as target:
             source.backup(target)
             with target:
                 target.execute("BEGIN IMMEDIATE")
@@ -177,6 +189,11 @@ def restore_sqlite(template, destination, snapshot):
                 target.execute("DELETE FROM sqlite_sequence WHERE name='work_queue'")
                 target.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('work_queue',?)",
                                (snapshot["next_position"] - 1,))
+                if release_binding is not None:
+                    target.execute(f"CREATE TABLE {RELEASE_MARKER} (binding TEXT NOT NULL)")
+                    target.execute(f"INSERT INTO {RELEASE_MARKER} VALUES (?)", (release_binding,))
+                elif clear_release_binding:
+                    target.execute(f"DROP TABLE {RELEASE_MARKER}")
                 target.execute(f"PRAGMA user_version={snapshot['version']}")
         # Keep the existing source and any unrelated data. Validate the new
         # database before the exclusive link exposes it to the caller.

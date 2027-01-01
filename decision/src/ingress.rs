@@ -144,7 +144,7 @@ fn read_secret() -> Result<hmac::Key> {
 }
 
 async fn connect_intake() -> Result<Client> {
-    let client = crate::direct::postgres::connect_test_database().await?;
+    let client = crate::direct::postgres::connect_database(false).await?;
     client.batch_execute("SET application_name='agf-test-intake'").await?;
     Ok(client)
 }
