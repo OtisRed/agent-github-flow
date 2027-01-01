@@ -53,6 +53,15 @@ class Routing(unittest.TestCase):
             config[direct.EXTRA] = list(range(2, size + 1))
             self.assertEqual(direct.selection(config, None), 1)
             self.assertEqual(direct.owners(config), tuple(range(1, size + 1)))
+        config[direct.EXTRA] = [2, 3, 4, 5, 6, 7]
+        self.assertEqual(direct.selection(config, None, postgres_test=True), 1)
+        self.assertEqual(len(direct.owners(config)), 7)
+        with self.assertRaises(ValueError):
+            direct.selection(config, None)
+        config["projects"].append(project(8))
+        config[direct.EXTRA].append(8)
+        with self.assertRaises(ValueError):
+            direct.selection(config, None, postgres_test=True)
         config[direct.EXTRA] = [2, 3]
         direct.selection(config, None)
         self.assertEqual(direct.owners(config), (1, 2, 3))

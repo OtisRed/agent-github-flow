@@ -13,3 +13,7 @@ Pełna pętla kontrolera przyjmuje jawny obiekt `PostgresController`, zawierają
 ### Natywne wejście statusów
 
 Kompilacja `--features rust-ingress` udostępnia profil testowy odbiornika Rust. `AGF_TEST_NATIVE_INGRESS=1` w teście pełnego kontrolera uruchamia ten odbiornik na loopback z wydzielonym PostgreSQL i kluczem syntetycznym. Jedno połączenie PostgreSQL obsługuje trwały zapis. Sygnał przez prywatny kanał procesu wybudza kontroler po COMMIT. Kontroler nadal odczytuje stan po rozruchu i ma okresowy bezpiecznik, jeśli sygnał się zgubi. Zamykanie nie oddaje blokad workerów przed zakończeniem przyjętych żądań. Profil obsługuje kolejkę statusów. Integracja przyjęcia zdarzeń admission i promocji jest osobnym etapem.
+
+### Limit floty
+
+Profil testowy dopuszcza do siedmiu workerów, gdy wszystkie repozytoria należą do tej samej odizolowanej kolejki. Standardowy kontroler SQLite nadal dopuszcza sześć. Test pojemności ze zmienną `AGF_TEST_REPO_COUNT` ustawioną na `6` lub `7` porównuje po 42 ukończone dostawy przy włączonym pomiarze i natywnym odbiorniku. Odmowa ósmego workera oraz brak dostępu do obcego repozytorium pozostają warunkami odbioru.

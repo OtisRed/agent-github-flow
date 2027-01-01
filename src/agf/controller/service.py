@@ -73,7 +73,7 @@ def _lock(path):
         raise
 
 
-def validate_config(config):
+def validate_config(config, *, postgres_test=False):
     if not isinstance(config, dict):
         raise ValueError("Invalid config")
     if 'archive_enabled' in config and type(config['archive_enabled']) is not bool:
@@ -125,7 +125,7 @@ def validate_config(config):
                 raise ValueError("Invalid PR handoff configuration")
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate project")
-    direct.selection(config, native.selection(config, selection(config)) or selection(config))
+    direct.selection(config, native.selection(config, selection(config)) or selection(config), postgres_test=postgres_test)
     return config
 
 
@@ -295,7 +295,8 @@ def run(config, *, postgres_controller=None):
         guarded = postgres_controller is None and direct.KEY not in config and store.direct_schema() is True
         selected = selection(config)
         owner = native.selection(config, selected)
-        direct.selection(config, owner or selected)
+        direct.selection(config, owner or selected,
+                         **({"postgres_test": True} if postgres_controller is not None else {}))
         selected_direct = direct.owners(config)
         if postgres_controller is None:
             engine = native.Worker(owner) if owner else None
