@@ -38,6 +38,12 @@ class PostgresState:
         self._query("SELECT agf_direct.enqueue_live(:'repo'::bigint, :'number'::bigint);",
                     repo=repo, number=number)
 
+    def get(self, repo, number):
+        row = self._query("""SELECT to_jsonb(issues) FROM agf_direct.issues
+                             WHERE repository_id=:'repo'::bigint AND issue_number=:'number'::bigint;""",
+                          repo=repo, number=number)
+        return json.loads(row) if row else None
+
     def operation(self, repo, number, identity, revision):
         row = self._query(
             """SELECT json_build_array(payload,generation,error_code)

@@ -158,6 +158,9 @@ impl Postgres {
         runtime.block_on(async {
             client.batch_execute("SET search_path=agf_direct,pg_catalog; SET lock_timeout='1500ms';
                 SET statement_timeout='10000ms'; SET synchronous_commit=on").await?;
+            let acquired: bool = client.query_one("SELECT pg_try_advisory_lock(-$1::bigint)", &[&repo])
+                .await?.try_get(0)?;
+            ensure!(acquired, "PostgreSQL repository already owned");
             let metadata=client.query_one("SELECT version FROM backend_version", &[]).await?;
             let version: i64=metadata.try_get(0)?;
             ensure!(matches!(version,14|16),"postgres backend version");

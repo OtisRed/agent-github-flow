@@ -100,11 +100,11 @@ def _release_startup_pages():
 
 
 class Direct:
-    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=(), postgres=None):
+    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=(), postgres=None, test_transport=None):
         self.repo = project["repository_id"]
         self.app, self.pr = app, pr
         self.offset = 0
-        self.gate = Gate(state,lock,project,project_token,postgres=postgres)
+        self.gate = Gate(state, lock, project, project_token, postgres=postgres, test_transport=test_transport)
         self.number = None
         setup = {k:project[k] for k in FIELDS if k in project}
         self.channel = threading.Lock()

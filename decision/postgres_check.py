@@ -123,30 +123,46 @@ def check(binary):
         anchor.touch(mode=0o600)
         lock = os.open(str(anchor) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
         original_start = direct.Direct.start
-        original_client = direct.Gate.__init__
 
         def start(worker, setup, fd):
             return original_start(worker, dict(setup, lab_port=api_port), fd)
 
-        def gate_init(gate, *args, **kwargs):
-            original_client(gate, *args, **kwargs)
-            gate.client.transport = fixture
-
-        def worker():
-            return direct.Direct(anchor, lock, PROJECT, App(),
-                                 project_token=Credential("synthetic-project-token", "project-pat"), postgres=pg)
+        def worker(state=anchor, fd=lock, transport=fixture):
+            return direct.Direct(state, fd, PROJECT, App(),
+                                 project_token=Credential("synthetic-project-token", "project-pat"),
+                                 postgres=pg, test_transport=transport)
 
         def row():
             return pg._query("SELECT generation,completed_generation,coalesce(comment_id,0) FROM agf_direct.issues;")
 
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with patch.object(direct,"BINARY",binary), patch.object(direct.Direct,"start",start), \
-                    patch.object(direct.Gate,"__init__",gate_init):
+            with patch.object(direct,"BINARY",binary), patch.object(direct.Direct,"start",start):
+                try:
+                    worker(transport=None)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Test PostgreSQL profile accepted the default Projects transport")
                 first = worker()
                 try:
+                    other_anchor = Path(directory) / "other-state"
+                    other_anchor.touch(mode=0o600)
+                    other_lock = os.open(str(other_anchor) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+                    try:
+                        fcntl.flock(other_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        try:
+                            duplicate = worker(other_anchor, other_lock)
+                        except (ValueError, EOFError, OSError):
+                            pass
+                        else:
+                            duplicate.close()
+                            raise AssertionError("One PostgreSQL repository allowed two direct workers")
+                    finally:
+                        os.close(other_lock)
                     assert post(intake_port) == 202
                     assert row() == "1|0|0"
+                    assert pg.get(20, 7)["generation"] == 1 and pg.get(20, 8) is None
                     assert first.pick([1,0,0],pg)["generation"] == 1
                     result = first.perform()
                     assert result["kind"] == "write-uncertain", result

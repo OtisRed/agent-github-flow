@@ -151,12 +151,14 @@ def digest(value):
 
 
 class Gate:
-    def __init__(self, state, lock, project, token, *, postgres=None):
+    def __init__(self, state, lock, project, token, *, postgres=None, test_transport=None):
+        if (postgres is None and test_transport is not None) or (postgres is not None and not callable(test_transport)):
+            raise ValueError("PostgreSQL test profile requires an isolated Projects transport")
         self.state, self.lock = Path(state), lock
         self.postgres = postgres
         self.repo = project["repository_id"]
         self.pool = Pool()
-        self.client = make_client(project,token,lambda: None,self.pool)
+        self.client = make_client(project, token, lambda: None, self.pool if postgres is None else test_transport)
         self.identity = os.stat(self.state,follow_symlinks=False)
 
     def begin(self, action, number, proof=None):
