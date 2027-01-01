@@ -6,8 +6,9 @@ działa w dedykowanej bazie PostgreSQL. Pozostałe repozytoria Python
 i rejestry kontrolera, w tym rejestr promocji, pozostają w SQLite.
 Kontroler odbiera podpisane zdarzenia na istniejącym wejściu HTTP
 i kieruje pracę po identyfikatorze repozytorium. Zachowuje dotychczasową
-rotację zdarzeń i skanów między obiema kolejkami. Kopia SQLite dla
-czytnika Windows obejmuje obie kolejki, bez zmiany formatu pliku.
+rotację zdarzeń i skanów między obiema kolejkami. Kopia SQLite zawiera
+obie kolejki. Czytnik grantów Windows pyta właściwy backend na żywo,
+sprawdzając zgodność generacji przed użyciem grantu.
 
 ## Przygotowanie
 
@@ -52,8 +53,14 @@ python3 -m agf.controller.service prepare-postgres-release \
 Dopiero po potwierdzeniu rozłączenia poprzedniej instancji można uruchomić
 kandydata przez `run --postgres-release-profile /private/agf-release.json`
 z konfiguracją wskazującą nową SQLite. Zmiana konfiguracji produkcyjnej
-i aktywacja wymagają decyzji właściciela. Utrzymuj dostęp do oryginalnej
-konfiguracji i pliku źródłowego.
+i aktywacja wymagają decyzji właściciela. Przed aktywacją zainstaluj
+wersję czytnika z tego wydania. Na potrzeby Windows zachowaj ustalone
+ścieżki aktywnej SQLite i kopii. Umieść profil pod
+`/etc/agent-github-flow-mvp/postgres-release.json`, a konfigurację pod
+`/etc/agent-github-flow-mvp/config.json`. Uruchamiaj wersjonowany skrypt
+`mvp_service.py` z argumentem `--postgres-release-profile` i odrębną
+wartością ścieżki. Utrzymuj dostęp do oryginalnej konfiguracji i pliku
+źródłowego.
 
 ## Powrót do SQLite
 
@@ -72,8 +79,10 @@ Operacja zachowuje pracę przyjętą po zmianie, poświadczenia efektów,
 archiwum operacji i boczne rejestry SQLite. Przy nierozliczonej operacji
 Rust lub kwarantannie SEcosystem-Next powrót jest wstrzymany, ponieważ
 poprzedni worker Python nie może przejąć takiej blokady. Zachowaj obie
-bazy i rozlicz efekt odczytem w ramach odrębnej procedury operatorskiej
-przed zdjęciem przypisania Rust. Dopiero po zweryfikowanym odtworzeniu
+bazy. Użyj `inspect-native` i po decyzji operatora `confirm-native` z tym
+samym `--postgres-release-profile`, numerem sprawy, ID, rewizją i
+generacją operacji. Potwierdzenie rozlicza efekt odczytem i nie ponawia
+zapisów. Dopiero po zweryfikowanym odtworzeniu
 przywróć poprzednią konfigurację sześciu workerów i wskaż w niej
 `return.sqlite`.
 

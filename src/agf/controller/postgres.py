@@ -67,11 +67,33 @@ class PostgresState:
             AND NOT has_database_privilege(current_user,current_database(),'CREATE')
             AND NOT has_schema_privilege(current_user,'agf_direct','CREATE')
             AND has_schema_privilege(current_user,'agf_direct','USAGE')
-            AND (SELECT datdba<>r.oid FROM pg_database WHERE datname=current_database())
+            AND (SELECT NOT pg_has_role(r.oid,datdba,'MEMBER') FROM pg_database WHERE datname=current_database())
             AND (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid())
             FROM pg_roles r WHERE rolname=current_user;""")
         if valid != "t":
             raise ValueError("Unsafe PostgreSQL release worker privileges")
+
+    def ready_grants(self, repositories):
+        from agf.controller.postgres_release import READY_GRANTS
+        sql = READY_GRANTS.format(schema="agf_direct.", scope="w.repository_id=ANY(:'repositories'::bigint[])")
+        raw = self._query("SELECT coalesce(json_agg(row_to_json(ready)),'[]') FROM (" + sql + ") ready;",
+                          repositories="{" + ",".join(map(str, repositories)) + "}")
+        return [[item[key] for key in ("repository_id", "issue_number", "comment_id")] for item in json.loads(raw)]
+
+    def inspect_native(self):
+        raw = self._query("""SELECT coalesce(json_agg(payload::jsonb||jsonb_build_object('live',generation)),'[]')
+            FROM agf_direct.native_ops JOIN agf_direct.issues ON repo=repository_id AND num=issue_number;""")
+        return json.loads(raw)
+
+    def errors(self):
+        return json.loads(self._query("""SELECT coalesce(json_agg(row_to_json(issue)),'[]') FROM (
+            SELECT repository_id,issue_number,error_code FROM agf_direct.issues
+            WHERE error_code IS NOT NULL) issue;"""))
+
+    def history(self, identity):
+        return json.loads(self._query("""SELECT coalesce(json_agg(json_build_object(
+            'event',event,'at',at,'operation',payload::jsonb) ORDER BY revision),'[]')
+            FROM agf_direct.native_log WHERE id=:'identity';""", identity=identity))
 
     def register_boundary(self, repo, enrolled):
         known = self._query("""SELECT enrolled_at FROM agf_direct.project_boundaries

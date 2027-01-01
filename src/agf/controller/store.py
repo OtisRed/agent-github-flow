@@ -338,6 +338,14 @@ class Store(journal.Journal):
                   AND checked > ? AND checked <= ?""", (_positive(repository_id), now - 86400, now))
             return {number: version for number, version in rows}
 
+    def release_binding(self):
+        from agf.controller.postgres_migration import RELEASE_MARKER
+        with closing(self._connect()) as db:
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (RELEASE_MARKER,)).fetchone():
+                return None
+            row, = db.execute(f"SELECT binding FROM {RELEASE_MARKER}")
+            return row[0]
+
     def repository_boundaries(self):
         with closing(self._connect()) as db:
             return {row[0] for row in db.execute("SELECT repository_id FROM project_boundaries")}

@@ -3,17 +3,41 @@
 import json
 import os
 import tempfile
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
 from mvp_credentials import read_private_file
 from agf.controller.postgres import PostgresState
+from agf.controller.store import Store
 from agf.controller.postgres_migration import (
-    TABLES, import_postgres, postgres_snapshot, restore_sqlite, sqlite_snapshot, sync_directory,
+    TABLES, _stopped_sqlite, import_postgres, postgres_snapshot, publish_sqlite, restore_sqlite,
+    snapshot_from_sqlite, sqlite_snapshot, sync_directory,
 )
 
 
 CANDIDATE = 1519280514
+READY_GRANTS = """SELECT w.repository_id,w.issue_number,w.comment_id
+    FROM {schema}workspace_ready w JOIN {schema}issues i USING(repository_id,issue_number)
+    WHERE {scope} AND i.generation=w.generation AND i.completed_generation=w.generation
+      AND i.comment_id=w.comment_id AND i.blocked_generation<w.generation
+      AND i.uncertain_since IS NULL AND i.error_code IS NULL"""
+
+
+def ready_grants(sqlite, release, repositories, requested):
+    if not requested or any(type(repo) is not int or repo <= 0 for repo in requested):
+        raise ValueError("Invalid workspace repository scope")
+    if sqlite.release_binding() != binding(release, repositories):
+        raise ValueError("SQLite is not bound to this PostgreSQL release")
+    remote = set(requested) & set(repositories)
+    local = set(requested) - remote
+    rows = release.ready_grants(sorted(remote)) if remote else []
+    if local:
+        condition = "w.repository_id IN (" + ",".join("?" for _ in local) + ")"
+        sql = READY_GRANTS.format(schema="", scope=condition)
+        with closing(sqlite._connect()) as db:
+            rows.extend(list(row) for row in db.execute(sql, sorted(local)))
+    return sorted(rows, key=lambda row: row[2])
 
 
 def scope(snapshot):
@@ -33,8 +57,10 @@ def project_snapshot(snapshot, repositories):
 
 
 def join_snapshots(local, remote):
-    if scope(local) & scope(remote):
-        raise ValueError("Overlapping SQLite and PostgreSQL queue owners")
+    local_scope, remote_scope = scope(local), scope(remote)
+    if (local_scope & remote_scope or project_snapshot(local, local_scope) != local
+            or project_snapshot(remote, remote_scope) != remote):
+        raise ValueError("Unassigned or overlapping SQLite and PostgreSQL queue records")
     left, right = local["tables"], remote["tables"]
     queue_offset = local["next_position"] - 1
     log_offset = max((row["log_position"] for row in left["native_log"]), default=0)
@@ -53,29 +79,38 @@ def join_snapshots(local, remote):
                 next_position=queue_offset + remote["next_position"], tables=tables)
 
 
+def binding(postgres, repositories):
+    target = [postgres.environment[key] for key in ("PGHOST", "PGPORT", "PGDATABASE")]
+    return json.dumps([*target, *sorted(repositories)], separators=(",", ":"))
+
+
 def prepare(sqlite_source, sqlite_target, postgres, repositories):
-    snapshot = sqlite_snapshot(sqlite_source)
-    owners = scope(snapshot)
-    repositories = set(repositories)
-    if not repositories < owners or project_snapshot(snapshot, owners) != snapshot:
-        raise ValueError("Expected separate and fully assigned Rust and SQLite repositories")
-    local = project_snapshot(snapshot, owners - repositories)
-    if local["tables"]["native_ops"] or any(row["event"] == "quarantine" for row in local["tables"]["native_log"]):
-        raise ValueError("SQLite fallback contains a native recovery fence")
-    restore_sqlite(sqlite_source, sqlite_target, local)
-    import_postgres(postgres, project_snapshot(snapshot, repositories))
+    with _stopped_sqlite(sqlite_source) as source:
+        snapshot = snapshot_from_sqlite(source)
+        owners = scope(snapshot)
+        repositories = set(repositories)
+        if not repositories < owners or project_snapshot(snapshot, owners) != snapshot:
+            raise ValueError("Expected separate and fully assigned Rust and SQLite repositories")
+        local = project_snapshot(snapshot, owners - repositories)
+        if local["tables"]["native_ops"] or any(row["event"] == "quarantine" for row in local["tables"]["native_log"]):
+            raise ValueError("SQLite fallback contains a native recovery fence")
+        publish_sqlite(source, sqlite_target, local, release_binding=binding(postgres, repositories))
+        import_postgres(postgres, project_snapshot(snapshot, repositories))
 
 
 def rollback(sqlite_source, sqlite_target, postgres, repositories):
-    local = sqlite_snapshot(sqlite_source)
-    remote = postgres_snapshot(postgres)
-    if scope(remote) != set(repositories):
-        raise ValueError("PostgreSQL rollback repository scope differs")
-    if (any(row["repo"] == CANDIDATE for row in remote["tables"]["native_ops"])
-            or any(row["repo"] == CANDIDATE and row["event"] == "quarantine"
-                   for row in remote["tables"]["native_log"])):
-        raise ValueError("SEcosystem-Next has a native recovery fence")
-    restore_sqlite(sqlite_source, sqlite_target, join_snapshots(local, remote))
+    with _stopped_sqlite(sqlite_source) as source:
+        local = snapshot_from_sqlite(source)
+        if Store(sqlite_source).release_binding() != binding(postgres, repositories):
+            raise ValueError("SQLite source is not bound to this PostgreSQL release")
+        remote = postgres_snapshot(postgres)
+        if scope(remote) != set(repositories):
+            raise ValueError("PostgreSQL rollback repository scope differs")
+        if (any(row["repo"] == CANDIDATE for row in remote["tables"]["native_ops"])
+                or any(row["repo"] == CANDIDATE and row["event"] == "quarantine"
+                       for row in remote["tables"]["native_log"])):
+            raise ValueError("SEcosystem-Next has a native recovery fence")
+        publish_sqlite(source, sqlite_target, join_snapshots(local, remote), clear_release_binding=True)
 
 
 def check_selection(config, repositories, *, alternative_worker):
@@ -133,7 +168,8 @@ class ReleaseQueue:
 
     def check(self, active):
         registered = self.sqlite.repository_boundaries()
-        if self.owners & registered or not (set(active) - self.owners) <= registered:
+        if (self.sqlite.release_binding() != binding(self.postgres, self.owners)
+                or self.owners & registered or not (set(active) - self.owners) <= registered):
             raise ValueError("SQLite pilot boundaries overlap or are incomplete")
 
     def lane(self, repo):
@@ -163,6 +199,9 @@ class ReleaseQueue:
 
         native = children.pick(rotation, self.postgres)
         local = self.sqlite.next_pending(rotation)
+        if (native and native["repository_id"] not in self.owners
+                or local and local["repository_id"] in self.owners):
+            raise RuntimeError("Issue returned by a queue without ownership")
         choices = [row for row in (native, local) if row is not None]
         return min(choices, key=priority, default=None)
 

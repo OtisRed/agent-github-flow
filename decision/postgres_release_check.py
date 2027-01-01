@@ -15,7 +15,7 @@ from postgres_controller_check import (
 from agf.controller import service
 from agf.controller.postgres import PostgresState
 from agf.controller.postgres_migration import postgres_snapshot, sqlite_snapshot
-from agf.controller.postgres_release import CANDIDATE, PostgresRelease, prepare, rollback, scope
+from agf.controller.postgres_release import CANDIDATE, PostgresRelease, prepare, ready_grants, rollback, scope
 from agf.controller.postgres_runtime import Endpoint
 from agf.controller.store import Store
 from agf.issues import direct
@@ -131,17 +131,37 @@ def check(directory, binary):
 
     assert pg._query("SELECT count(*) FROM agf_direct.native_log WHERE event='receipt' AND num=7;") == "7"
     assert pg.get(99, 7) is None and local.get(99, 7) is None
+    pg._query(f"INSERT INTO agf_direct.workspace_ready VALUES ({CANDIDATE},7,1,71);")
+    with closing(sqlite3.connect(pilot)) as db, db:
+        db.execute("INSERT INTO workspace_ready VALUES (30,7,1,71) ON CONFLICT DO NOTHING")
+    assert set(map(tuple, ready_grants(local, pg, OWNERS, [CANDIDATE, 30]))) == {
+        (CANDIDATE, 7, 71), (30, 7, 71),
+    }
+    pg.enqueue(CANDIDATE, 7)
+    assert ready_grants(local, pg, OWNERS, [CANDIDATE, 30]) == [[30, 7, 71]]
     target = directory / "return.sqlite"
     rollback(pilot, target, pg, OWNERS)
     assert sqlite_snapshot(source) == before
     restored = Store(target)
+    assert restored.release_binding() is None and local.release_binding() is not None
     assert all(restored.get(repo, 7)["completed_generation"] == 1 for repo in ALL)
     assert restored.get(22, 8)["generation"] == 1
-    assert restored.next_pending()["issue_number"] == 8
+    assert restored.get(CANDIDATE, 7)["generation"] == 2
+    assert {row["issue_number"] for row in sqlite_snapshot(target)["tables"]["work_queue"]} == {7, 8}
     with closing(sqlite3.connect(target)) as db:
         assert db.execute("SELECT value FROM release_fixture").fetchone() == ("untouched",)
         assert db.execute("SELECT count(*) FROM native_log WHERE event='receipt'").fetchone() == (7,)
-    print("release topology: 7 Rust plus 2 Python, 9 completions, 7 receipts and unified backup")
+    pg._query(f"""INSERT INTO agf_direct.native_log(repo,num,id,revision,event,at,payload)
+        VALUES ({CANDIDATE},7,'synthetic-fence',2,'quarantine',0,'{{}}');""")
+    blocked = directory / "must-not-restore-fence.sqlite"
+    try:
+        rollback(pilot, blocked, pg, OWNERS)
+    except ValueError as exc:
+        assert "native recovery fence" in str(exc)
+    else:
+        raise AssertionError("SQLite rollback crossed a native recovery fence")
+    assert not blocked.exists()
+    print("release topology: 7 Rust plus 2 Python, 9 completions, 7 receipts, current grants and unified backup")
     print("rollback: in-flight signed request preserved, distinct SQLite restored, original and auxiliary data preserved")
 
 
