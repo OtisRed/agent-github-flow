@@ -13,7 +13,8 @@ class ExecutorPostgresProfileTests(unittest.TestCase):
         self.service = b"MainPID=123\nActiveState=active\nInvocationID=invocation\n"
 
     def test_sqlite_pin_and_identity_remain_valid(self):
-        with patch.object(runtime, "load_json", side_effect=FileNotFoundError):
+        with patch.object(runtime, "load_json", side_effect=FileNotFoundError), \
+                patch.object(runtime.os.path, "lexists", return_value=False):
             arguments = [str(runtime.entry(self.sha)), "run", str(runtime.CONFIG)]
             self.assertNotIn(b"postgres-release", runtime.pin_text(self.sha))
             self.assertEqual(self.identity(arguments), (123, "invocation"))
