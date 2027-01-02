@@ -39,7 +39,8 @@ def archive(name='src/mvp_service.py', kind=tarfile.REGTYPE):
 class ExecutorLayoutTests(unittest.TestCase):
     def test_helpers_resolve_to_the_installed_release_entry_points(self):
         src = Path(__file__).resolve().parents[1] / 'src'
-        with patch.object(pilot, '_trusted_path') as trusted, patch.object(pilot, 'command') as command:
+        with patch.object(pilot, 'postgres_selected', return_value=False), \
+                patch.object(pilot, '_trusted_path') as trusted, patch.object(pilot, 'command') as command:
             for name in ('deployment_archive.py', 'deployment_attestation.py'):
                 with self.subTest(helper=name):
                     script = src / name
