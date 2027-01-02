@@ -101,7 +101,7 @@ def _release_startup_pages():
 
 
 class Direct:
-    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=(), postgres=None, test_transport=None, test_api_port=None, test_binary=None):
+    def __init__(self, state, lock, project, app, pr=None, *, project_token, repositories=(), postgres=None, test_transport=None, test_api_port=None, test_binary=None, project_reader=None):
         if postgres is None and (test_api_port is not None or test_binary is not None):
             raise ValueError("Only PostgreSQL can select another worker entry point")
         if postgres is not None and postgres.release and test_api_port is not None:
@@ -112,7 +112,8 @@ class Direct:
         self.repo = project["repository_id"]
         self.app, self.pr = app, pr
         self.offset = 0
-        self.gate = Gate(state, lock, project, project_token, postgres=postgres, test_transport=test_transport)
+        self.gate = Gate(state, lock, project, project_token, postgres=postgres,
+                         test_transport=test_transport, project_reader=project_reader)
         self.number = None
         setup = {k:project[k] for k in FIELDS if k in project}
         self.channel = threading.Lock()
