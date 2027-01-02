@@ -9,6 +9,7 @@ mod direct;
 #[cfg(all(target_os = "linux", feature = "rust-ingress"))]
 mod ingress;
 mod policy;
+mod project_read;
 #[cfg(target_os = "linux")]
 mod worker;
 fn s(x: &V) -> &str {
@@ -48,6 +49,16 @@ fn main() -> Result<()> {
     if args == ["issue-worker-v12"] {
         return worker::serve(std::io::stdin().lock(), std::io::stdout().lock())
             .map_err(|_| anyhow::anyhow!("worker stopped"));
+    }
+    if args == ["project-card-broker-v1"] {
+        return project_read::read_broker(std::io::stdin().lock(), std::io::stdout().lock())
+            .map_err(|_| anyhow::anyhow!("Project broker read rejected"));
+    }
+    if args == ["project-card-replay-v1"] {
+        let result = project_read::replay(std::io::stdin().lock())
+            .map_err(|_| anyhow::anyhow!("Project inventory rejected"))?;
+        println!("{result}");
+        return Ok(());
     }
     ensure!(
         args.first().map(String::as_str) == Some("issue-decision-v1"),
