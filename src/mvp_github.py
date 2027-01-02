@@ -540,11 +540,12 @@ class GitHub:
                 matches.append((item["id"], item["isArchived"]))
         return matches == [(card_id, False)]
 
-    def _find_card(self, issue_number, issue_id, *, verify_hint=False):
+    def _find_card(self, issue_number, issue_id, *, verify_hint=False, record_path=None):
         # Keep a locator for the last complete read, never a cached card or status.
         locator, self._card_locator = self._card_locator, None
         hint = self.scan_locators.pop(issue_number, None)
-        if locator is None or locator[0] != issue_id:
+        using_hint = locator is None or locator[0] != issue_id
+        if using_hint:
             locator = hint
         else:
             verify_hint = False
@@ -568,6 +569,8 @@ class GitHub:
                             and isinstance(repo_url, str)
                             and repo_url.casefold() == (API + f"/repos/{self.owner}/{self.repository}").casefold()):
                         if not verify_hint or self._has_unique_project_card(issue_id, node_id):
+                            if record_path is not None:
+                                record_path("shortcut" if using_hint else "reuse")
                             return card
 
         matches = []
@@ -589,6 +592,8 @@ class GitHub:
             archived = self._archived_item(issue_number, issue_id)
             if archived is not None:
                 matches.append(archived)
+        if record_path is not None:
+            record_path("fallback" if using_hint and hint is not None else "full")
         return matches[0] if matches else None
 
     def read_background(self, repository_id, issue_number):
