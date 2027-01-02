@@ -501,6 +501,8 @@ def run(config, *, postgres_controller=None):
                 collecting=scan_results is not None, has_projects=bool(clients))
             if maintenance.nightly:
                 scan_epoch += 1
+                for gate_client in project_gates.values():
+                    gate_client.scan_locators.clear()
                 pending_scans.update(scan_clients)
                 scan_in_progress = bool(pending_scans) or bool(scan_backlog)
                 scan_reason = "nightly"
