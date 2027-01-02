@@ -136,6 +136,7 @@ class PostgresRelease:
     binary: Path
     endpoints: dict | None = None
     project_reader: tuple[int, Path] | None = None
+    project_reader_persistent: bool = False
 
     def reader_for(self, repository):
         if self.project_reader is not None and repository == self.project_reader[0]:
@@ -169,20 +170,24 @@ class PostgresRelease:
         if any(not isinstance(value, str) or not Path(value).is_absolute() for value in profile.values()):
             raise ValueError("PostgreSQL release profile requires absolute file paths")
         reader = None
+        persistent = False
         if pilot is not None:
-            if (not isinstance(pilot, dict) or set(pilot) != {"repository_id", "binary"}
+            if (not isinstance(pilot, dict)
+                    or set(pilot) not in ({"repository_id", "binary"}, {"repository_id", "binary", "persistent"})
+                    or type(pilot.get("persistent", False)) is not bool
                     or type(pilot["repository_id"]) is not int or pilot["repository_id"] <= 0
                     or not isinstance(pilot["binary"], str) or not Path(pilot["binary"]).is_absolute()):
                 raise ValueError("Invalid single-repository Projects reader profile")
             reader = (pilot["repository_id"], Path(pilot["binary"]))
+            persistent = pilot.get("persistent", False)
         worker = PostgresState(json.loads(read_private_file(profile["worker_connection_path"])), release=True)
         if migration_path is None:
-            return cls(worker, Path(profile["binary"]), project_reader=reader)
+            return cls(worker, Path(profile["binary"]), project_reader=reader, project_reader_persistent=persistent)
         migration = PostgresState(json.loads(read_private_file(migration_path)), release=True, migration=True)
         for key in ("PGHOST", "PGPORT", "PGDATABASE", "PGSSLROOTCERT"):
             if worker.environment[key] != migration.environment[key]:
                 raise ValueError("Migration and release PostgreSQL targets differ")
-        return cls(migration, Path(profile["binary"]), project_reader=reader)
+        return cls(migration, Path(profile["binary"]), project_reader=reader, project_reader_persistent=persistent)
 
 
 class ReleaseQueue:
