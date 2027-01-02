@@ -26,6 +26,11 @@ PROJECT_QUERY = """query($owner:String!,$number:Int!,$item:ID!){
    status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name optionId field{... on ProjectV2SingleSelectField{id}}}}}}
 }"""
 PROJECT_ID_QUERY = "query($owner:String!,$number:Int!){user(login:$owner){projectV2(number:$number){id}}}"
+PROJECT_MEMBERSHIP_QUERY = """query($owner:String!,$number:Int!,$issue:ID!){
+ user(login:$owner){projectV2(number:$number){id}}
+ node(id:$issue){... on Issue{id projectItems(first:20,includeArchived:true){
+   totalCount pageInfo{hasNextPage} nodes{id isArchived project{id}}}}}
+}"""
 STATUS_MUTATION = """mutation($project:ID!,$item:ID!,$field:ID!,$value:ProjectV2FieldValue!){
  updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:$value}){projectV2Item{id}}}
 """
@@ -500,12 +505,49 @@ class GitHub:
         return self._read_project_card(matches[0], issue_id)[3]
 
 
-    def _find_card(self, issue_number, issue_id):
+    def _has_unique_project_card(self, issue_id, card_id):
+        """Check current issue membership without walking the entire Project."""
+        try:
+            data = self._graphql(PROJECT_MEMBERSHIP_QUERY, {
+                "owner": self.project_owner, "number": self.project_number, "issue": issue_id,
+            })
+        except ValueError:
+            # Partial GraphQL data does not establish uniqueness. Transport errors
+            # (including rate limiting) still propagate through the normal path.
+            return False
+        account, issue = data.get("user"), data.get("node")
+        project = account.get("projectV2") if isinstance(account, dict) else None
+        if not isinstance(project, dict) or not _node(project.get("id")):
+            return False
+        if not isinstance(issue, dict) or issue.get("id") != issue_id:
+            return False
+        connection = issue.get("projectItems")
+        if not isinstance(connection, dict):
+            return False
+        page, nodes, count = connection.get("pageInfo"), connection.get("nodes"), connection.get("totalCount")
+        if (not isinstance(page, dict) or page.get("hasNextPage") is not False
+                or not isinstance(nodes, list) or type(count) is not int or count != len(nodes) or count > 20):
+            return False
+        matches = []
+        seen = set()
+        for item in nodes:
+            owner = item.get("project") if isinstance(item, dict) else None
+            if (not isinstance(owner, dict) or not _node(owner.get("id"))
+                    or not _node(item.get("id")) or item["id"] in seen or type(item.get("isArchived")) is not bool):
+                return False
+            seen.add(item["id"])
+            if owner["id"] == project["id"]:
+                matches.append((item["id"], item["isArchived"]))
+        return matches == [(card_id, False)]
+
+    def _find_card(self, issue_number, issue_id, *, verify_hint=False):
         # Keep a locator for the last complete read, never a cached card or status.
         locator, self._card_locator = self._card_locator, None
         hint = self.scan_locators.pop(issue_number, None)
         if locator is None or locator[0] != issue_id:
             locator = hint
+        else:
+            verify_hint = False
         if locator is not None and locator[0] == issue_id:
             _, numeric_id, node_id, project_url = locator
             path = f"/users/{self.project_owner}/projectsV2/{self.project_number}/items/{numeric_id}"
@@ -525,7 +567,8 @@ class GitHub:
                             and content["number"] == issue_number
                             and isinstance(repo_url, str)
                             and repo_url.casefold() == (API + f"/repos/{self.owner}/{self.repository}").casefold()):
-                        return card
+                        if not verify_hint or self._has_unique_project_card(issue_id, node_id):
+                            return card
 
         matches = []
         for item in self._project_items():

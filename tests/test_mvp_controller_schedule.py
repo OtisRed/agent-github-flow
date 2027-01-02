@@ -22,13 +22,17 @@ class DrainScanResultsTests(unittest.TestCase):
     def setUp(self):
         self.client = SimpleNamespace(scan_locators="old", closed_scan_nodes="old-closed")
         self.clients = {"r": (self.client,)}
+        self.gate = SimpleNamespace(scan_locators={})
+        self.other_gate = SimpleNamespace(scan_locators={})
+        self.gates = {"r": self.gate, "other": self.other_gate}
         self.pending, self.backlog, self.q = {"r"}, ScanBacklog(), queue.SimpleQueue()
 
     def drain(self, collection_epoch=1, current_epoch=1):
         err = io.StringIO()
         with redirect_stderr(err):
             out = drain_scan_results(self.q, self.clients, self.pending, self.backlog,
-                                     collection_epoch=collection_epoch, current_epoch=current_epoch)
+                                     collection_epoch=collection_epoch, current_epoch=current_epoch,
+                                     project_gates=self.gates)
         return out, err.getvalue()
 
     def test_stale_success_queues_without_hints_or_clearing_pending(self):
@@ -38,12 +42,19 @@ class DrainScanResultsTests(unittest.TestCase):
         self.assertEqual(list(self.backlog.groups["r"]), [5, 6])
         self.assertEqual((self.client.scan_locators, self.client.closed_scan_nodes), ("old", "old-closed"))
         self.assertEqual(self.pending, {"r"})
+        self.assertFalse(self.gate.scan_locators)
         self.assertIn("collection seconds=1.0", err)
 
     def test_current_success_updates_hints_and_resolves_pending(self):
-        self.q.put(("r", [5], 2.0, "new", "new-closed"))
+        hints = {5: ("issue5", 41, "card5", "https://example.test/project")}
+        self.q.put(("r", [5], 2.0, hints, {"issue5"}))
         self.drain()
-        self.assertEqual((self.client.scan_locators, self.client.closed_scan_nodes), ("new", "new-closed"))
+        self.assertEqual((self.client.scan_locators, self.client.closed_scan_nodes), (hints, {"issue5"}))
+        self.assertEqual(self.gate.scan_locators, hints)
+        self.assertFalse(self.other_gate.scan_locators)
+        self.assertFalse(hasattr(self.gate, "closed_scan_nodes"))
+        self.gate.scan_locators.pop(5)
+        self.assertIn(5, self.client.scan_locators)
         self.assertEqual(self.pending, set())
 
     def test_failure_keeps_pending_and_logs(self):

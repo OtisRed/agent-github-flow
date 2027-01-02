@@ -395,6 +395,8 @@ def run(config, *, postgres_controller=None):
         if set(selected_direct) != set(children):
             raise RuntimeError("Missing direct worker")
 
+        project_gates = {repository_id: worker.gate.client for repository_id, worker in children.items()}
+
         def next_row():
             if release:
                 return store.pick(rotation.selection(), children)
@@ -499,6 +501,8 @@ def run(config, *, postgres_controller=None):
                 collecting=scan_results is not None, has_projects=bool(clients))
             if maintenance.nightly:
                 scan_epoch += 1
+                for gate_client in project_gates.values():
+                    gate_client.scan_locators.clear()
                 pending_scans.update(scan_clients)
                 scan_in_progress = bool(pending_scans) or bool(scan_backlog)
                 scan_reason = "nightly"
@@ -539,7 +543,8 @@ def run(config, *, postgres_controller=None):
                 next_scan = time.monotonic() + 60
             if scan_results is not None:
                 scan_results = drain_scan_results(scan_results, clients, pending_scans, scan_backlog,
-                                                  collection_epoch=scan_results_epoch, current_epoch=scan_epoch)
+                                                  collection_epoch=scan_results_epoch, current_epoch=scan_epoch,
+                                                  project_gates=project_gates)
             try:
                 row = next_row()
             except PostgresQueueError:
