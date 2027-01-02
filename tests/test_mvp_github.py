@@ -16,7 +16,7 @@ from mvp_errors import GitHubRequestError, read_failure, format_read_failure
 from mvp_rate_limits import Credential, RateLimits
 from agf.controller.reconciliation import collect_in_background
 from agf.github.projects import PROJECT_BATCH_QUERY
-from mvp_github import (PROJECT_ID_QUERY, PROJECT_QUERY, STATUS_MUTATION,
+from mvp_github import (PROJECT_ID_QUERY, PROJECT_MEMBERSHIP_QUERY, PROJECT_QUERY, STATUS_MUTATION,
                         ARCHIVED_QUERY, UNARCHIVE_MUTATION, GitHub)
 
 
@@ -32,6 +32,8 @@ class FakeTransport:
         self.rest_status = None
         self.batch = None
         self.archived = []
+        self.membership_has_more = False
+        self.membership_issue_visible = True
 
     def __call__(self, path, token, *, body=None):
         self.calls.append((path, token, body))
@@ -68,6 +70,20 @@ class FakeTransport:
             query = body["query"]
             if query == PROJECT_ID_QUERY:
                 return {"data": {"user": {"projectV2": {"id": "project1"}}}}, None
+            if query == PROJECT_MEMBERSHIP_QUERY:
+                items = [
+                    {"id": item["node_id"], "isArchived": item["archived_at"] is not None,
+                     "project": {"id": "project1"}}
+                    for item in self.items
+                    if item.get("content", {}).get("node_id") == body["variables"]["issue"]
+                ]
+                issue = None if not self.membership_issue_visible else {
+                    "id": body["variables"]["issue"], "projectItems": {
+                        "nodes": items, "totalCount": len(items),
+                        "pageInfo": {"hasNextPage": self.membership_has_more},
+                    },
+                }
+                return {"data": {"user": {"projectV2": {"id": "project1"}}, "node": issue}}, None
             if query == ARCHIVED_QUERY:
                 nodes = [{"id": item["node_id"], "fullDatabaseId": "1", "isArchived": True}
                          for item in self.archived]
@@ -107,6 +123,75 @@ class GitHubTests(unittest.TestCase):
         self.github = GitHub(repository_id=20, owner="Owner", repository="Project", project_owner="Owner",
                              project_number=3, app_token=lambda: "synthetic-app-token",
                              project_token="synthetic-project-token", transport=self.transport)
+
+    def test_broker_card_reports_routes_without_card_data(self):
+        from request_counts import project_card_read, report
+
+        with redirect_stderr(io.StringIO()):
+            report()
+        item = self.transport.item
+        hint = ("issue1", 41, "item1", item["project_url"])
+        for route in ("full", "reuse", "shortcut", "fallback", "error"):
+            with self.subTest(route=route):
+                if route in ("shortcut", "fallback", "error"):
+                    self.github.scan_locators[7] = hint
+                if route == "reuse":
+                    self.github._card_locator = hint
+                self.transport.membership_has_more = route == "fallback"
+                if route == "error":
+                    self.transport.items.append(item | {"id": 42, "node_id": "item2"})
+                    with self.assertRaisesRegex(ValueError, "Ambiguous Project card"):
+                        with project_card_read(20) as record:
+                            self.github._find_card(7, "issue1", verify_hint=True, record_path=record)
+                else:
+                    with project_card_read(20) as record:
+                        self.assertEqual(self.github._find_card(7, "issue1", verify_hint=True, record_path=record), item)
+        with redirect_stderr(io.StringIO()) as output:
+            report()
+            for route in ("full", "reuse", "shortcut", "fallback", "error"):
+                self.assertRegex(output.getvalue(), rf"FLOW project-card-reads: repo=20 route={route} reads=1 cpu_ns=[0-9]+")
+            self.assertNotIn("issue1", output.getvalue())
+        with redirect_stderr(io.StringIO()) as output:
+            report()
+        self.assertNotIn("project-card-reads", output.getvalue())
+
+    def test_gate_locator_uses_small_current_membership_response(self):
+        item = self.transport.item
+        self.github.scan_locators[7] = ("issue1", 41, "item1", item["project_url"])
+
+        self.assertEqual(self.github._find_card(7, "issue1", verify_hint=True), item)
+        self.assertEqual([path for path, _, _ in self.transport.calls],
+                         ["/users/Owner/projectsV2/3/items/41", "/graphql"])
+
+    def test_previous_fresh_read_does_not_require_a_membership_query(self):
+        item = self.transport.item
+        self.github._card_locator = ("issue1", 41, "item1", item["project_url"])
+
+        self.assertEqual(self.github._find_card(7, "issue1", verify_hint=True), item)
+        self.assertEqual([path for path, _, _ in self.transport.calls],
+                         ["/users/Owner/projectsV2/3/items/41"])
+
+    def test_gate_locator_does_not_hide_card_added_after_scan(self):
+        item = self.transport.item
+        self.github.scan_locators[7] = ("issue1", 41, "item1", item["project_url"])
+        self.transport.items.append(item | {"id": 42, "node_id": "item2"})
+
+        with self.assertRaisesRegex(ValueError, "Ambiguous Project card"):
+            self.github._find_card(7, "issue1", verify_hint=True)
+        self.assertEqual([path for path, _, _ in self.transport.calls],
+                         ["/users/Owner/projectsV2/3/items/41", "/graphql",
+                          "/users/Owner/projectsV2/3/items?per_page=100"])
+
+    def test_gate_locator_falls_back_when_membership_is_incomplete(self):
+        for field in ("membership_has_more", "membership_issue_visible"):
+            with self.subTest(field=field), patch.object(self.transport, field, field == "membership_has_more"):
+                item = self.transport.item
+                self.transport.calls.clear()
+                self.github.scan_locators[7] = ("issue1", 41, "item1", item["project_url"])
+                self.assertEqual(self.github._find_card(7, "issue1", verify_hint=True), item)
+                self.assertEqual([path for path, _, _ in self.transport.calls],
+                                 ["/users/Owner/projectsV2/3/items/41", "/graphql",
+                                  "/users/Owner/projectsV2/3/items?per_page=100"])
 
     def test_snapshot_and_real_status_attempt_reach_background_metrics(self):
         import request_counts

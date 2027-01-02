@@ -52,7 +52,7 @@ def record_candidates(pending, backlog, *, collection_epoch, current_epoch, repo
         pending.discard(repository_id)
 
 
-def drain_scan_results(results, clients, pending, backlog, *, collection_epoch, current_epoch):
+def drain_scan_results(results, clients, pending, backlog, *, collection_epoch, current_epoch, project_gates):
     """Drain available collection results without blocking; return None once the collection finished."""
     while True:
         try:
@@ -65,6 +65,10 @@ def drain_scan_results(results, clients, pending, backlog, *, collection_epoch, 
         if hints and collection_epoch == current_epoch:
             clients[repository_id][0].scan_locators = hints[0]
             clients[repository_id][0].closed_scan_nodes = hints[1]
+            gate = project_gates.get(repository_id)
+            if gate is not None:
+                # The broker consumes its own hints while the controller still uses its copy.
+                gate.scan_locators = hints[0].copy()
         if candidates is None:
             print("FLOW attention: reconciliation-failed", file=sys.stderr, flush=True)
         else:
