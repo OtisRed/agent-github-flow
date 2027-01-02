@@ -176,6 +176,10 @@ python3 -B src/deployment_operator_retry.py CONFIG REPOSITORY_ID ATTEMPT_ID \
   --backup PRIVATE_LEDGER_COPY
 ```
 
+Przy aktywnym profilu PostgreSQL dodaj do polecenia `--postgres-release`.
+Wersjonowany wykonawca podaje pomocnikom ten sam tryb na podstawie
+chronionego selektora roota.
+
 Link jest odnośnikiem audytowym. Operator sprawdza tożsamość osoby
 zatwierdzającej i treść decyzji. Polecenie sprawdza integralność kopii,
 dokładne żądanie i sekwencję, a następnie zapisuje zgodę z wynikiem

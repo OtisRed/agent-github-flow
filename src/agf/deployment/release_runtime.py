@@ -45,18 +45,24 @@ def entry(sha):
     return release(sha) / 'src/mvp_service.py'
 
 
-def controller_arguments(sha):
+def postgres_selected():
     """Use only the canonical profile explicitly selected by the operator."""
-    base = [str(entry(sha)), 'run', str(CONFIG)]
     try:
         mode = load_json(POSTGRES_MODE)
     except FileNotFoundError:
         if os.path.lexists(POSTGRES_MODE):
             raise ValueError('Invalid PostgreSQL release selector') from None
-        return base
+        return False
     if mode != {'profile': str(POSTGRES_PROFILE)}:
         raise ValueError('Invalid PostgreSQL release selector')
-    return [*base, '--postgres-release-profile', str(POSTGRES_PROFILE)]
+    return True
+
+
+def controller_arguments(sha):
+    base = [str(entry(sha)), 'run', str(CONFIG)]
+    if postgres_selected():
+        return [*base, '--postgres-release-profile', str(POSTGRES_PROFILE)]
+    return base
 
 
 def running_identity(sha, *, deadline):

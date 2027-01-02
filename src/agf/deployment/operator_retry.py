@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 from agf.deployment.attestation import attest
+from agf.deployment.config import POSTGRES_FLAG, read_config
 from agf.deployment.state import DeploymentState, SHA, _request
 from agf.deployment.worker import execute_started
 from mvp_credentials import AppToken, read_private_file
@@ -64,7 +65,6 @@ def run_authorized(store, request, decision, verify, guard, previous='unknown'):
 
 
 def main():
-    from agf.controller.service import validate_config
     from agf.deployment.schedule import trusted_executor
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -73,9 +73,10 @@ def main():
     parser.add_argument('attempt_id')
     parser.add_argument('--approval', required=True, help='Link to the recorded owner decision')
     parser.add_argument('--backup', required=True, type=Path, help='Private verified copy of the deployment ledger')
+    parser.add_argument(POSTGRES_FLAG, action='store_true', help='Validate the active PostgreSQL profile')
     args = parser.parse_args()
     try:
-        config = validate_config(json.loads(args.config.read_text(encoding='utf-8')))
+        config = read_config(args.config, postgres_release=args.postgres_release)
         project, = [p for p in config['projects'] if p['repository_id'] == args.repository_id]
         guard = trusted_executor(project['deployment_operator_retry_guard'])
         store = DeploymentState(config['deployment_state_path'])
