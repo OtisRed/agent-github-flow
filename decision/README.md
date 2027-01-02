@@ -39,8 +39,16 @@ Opcjonalne pole `project_reader` profilu wydania przyjmuje
 `{"repository_id": 123, "binary": "/opt/agent-github-flow-mvp/project-reader/agf-decision-v1"}`.
 ID musi wskazywać jednego z już aktywnych workerów Rust. Ścieżka wskazuje
 osobną, zaufaną binarkę z poleceniem `project-card-broker-v1`. Zmiana
-nie wymaga podmiany pliku binarnego pozostałych workerów. Usunięcie pola
-i ponowny start kontrolera przywracają Python dla pełnego odczytu.
+nie wymaga podmiany pliku binarnego pozostałych workerów. Opcjonalne
+pole `persistent` o wartości `true` w `project_reader` wybiera protokół
+`project-card-broker-v2` i utrzymuje jeden proces między odczytami.
+Powrót do wartości `false` przywraca proces jednorazowy. Usunięcie pola
+`project_reader` przywraca Python. W obu przypadkach wczytanie zmiany
+wymaga ponownego startu kontrolera.
+
+Broker usuwa kanał przy błędzie lub przekroczeniu budżetu odczytu.
+Kolejna próba korzysta z nowego procesu i zaczyna od pierwszej strony.
+Wynik z przerwanej odpowiedzi nie jest używany.
 
 Broker zachowuje poświadczenie Projects i otwiera wyłącznie listę kart
 swojego projektu. W trybie Rust przekazuje surowe strony po dedykowanym

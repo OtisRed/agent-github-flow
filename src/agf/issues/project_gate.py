@@ -14,7 +14,7 @@ import time
 from agf.archive.policy import ARCHIVE_MUTATION
 from agf.issues.decision import STATUSES, _date
 from agf.issues.rust_decision import require, _id, _unique
-from agf.issues.project_reader import read_inventory
+from agf.issues.project_reader import ProjectReader
 from mvp_errors import GitHubRequestError
 from mvp_github import GitHub, PROJECT_ID_QUERY, STATUS_MUTATION, UNARCHIVE_MUTATION
 from mvp_rate_limits import rate_limits
@@ -159,7 +159,8 @@ def digest(value):
 
 
 class Gate:
-    def __init__(self, state, lock, project, token, *, postgres=None, test_transport=None, project_reader=None):
+    def __init__(self, state, lock, project, token, *, postgres=None, test_transport=None,
+                 project_reader=None, project_reader_persistent=False):
         isolated = postgres is not None and not postgres.release
         if isolated != callable(test_transport) or (not isolated and test_transport is not None):
             raise ValueError("Projects transport does not match the PostgreSQL profile")
@@ -169,8 +170,16 @@ class Gate:
         self.pool = Pool()
         self.client = make_client(project, token, lambda: None, test_transport if isolated else self.pool)
         self.identity = os.stat(self.state,follow_symlinks=False)
-        self.project_reader = project_reader
+        self.project_reader = (ProjectReader(project_reader, persistent=project_reader_persistent)
+                               if project_reader is not None else None)
         self.fixture_transport = test_transport
+
+    def close(self):
+        try:
+            if self.project_reader is not None:
+                self.project_reader.close()
+        finally:
+            self.pool.conn.close()
 
     def begin(self, action, number, proof=None):
         self.pool.begin()
@@ -186,7 +195,7 @@ class Gate:
                 return json.dumps(rows).encode(), link
             return self.pool(path, token, raw_page=True)
 
-        return read_inventory(self.project_reader, self.client, number, issue, fetch, self.pool.deadline)
+        return self.project_reader.read(self.client, number, issue, fetch, self.pool.deadline)
 
     def read(self, issue, created):
         client, n = self.client, self.number
