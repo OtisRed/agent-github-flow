@@ -1,11 +1,13 @@
 import hashlib
 import hmac
 import json
+import socket
+from time import monotonic
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 from agf.controller.intake import receive
-from agf.controller.postgres import PostgresState
+from agf.controller.postgres import PostgresState, _wait_for_queue_result
 
 
 ENVIRONMENT = {
@@ -27,7 +29,7 @@ class RuntimeQueueTests(unittest.TestCase):
     def setUp(self):
         self.driver = Mock(Error=DriverError)
         self.store = PostgresState(ENVIRONMENT)
-        with patch.dict("sys.modules", psycopg=self.driver):
+        with patch("agf.controller.postgres._queue_driver", return_value=(self.driver.connect, DriverError)):
             self.store.enable_runtime_queue()
         self.addCleanup(self.store.close_runtime_queue)
 
@@ -80,6 +82,22 @@ class RuntimeQueueTests(unittest.TestCase):
         self.assertEqual(deliver(8), "accepted")
         self.assertEqual(self.driver.connect.call_count, 2)
         self.assertEqual(healthy_cursor.execute.call_args.args[1]["number"], 8)
+
+    def test_silent_live_socket_hits_client_deadline(self):
+        finalized = []
+
+        def wait_for_readable():
+            try:
+                yield 1
+            finally:
+                finalized.append(True)
+
+        left, right = socket.socketpair()
+        with left, right:
+            with self.assertRaises(TimeoutError):
+                _wait_for_queue_result(wait_for_readable(), left, monotonic() + 0.02)
+
+        self.assertEqual(finalized, [True])
 
     def test_lost_reader_reconnect_keeps_writer(self):
         writer, _ = self.connection("")

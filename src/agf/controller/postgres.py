@@ -3,19 +3,53 @@ import json
 import subprocess
 import os
 from pathlib import Path
+from selectors import DefaultSelector
 import tempfile
 from threading import Lock
+from time import monotonic
 
 
 class PostgresQueueError(OSError):
     """The queue query failed and may have reached PostgreSQL."""
 
 
+def _wait_for_queue_result(operation, socket, deadline):
+    """Drive psycopg's nonblocking operation with a client-side deadline."""
+    try:
+        waiting_for = next(operation)
+        with DefaultSelector() as selector:
+            while True:
+                left = deadline - monotonic()
+                if left <= 0:
+                    raise TimeoutError("PostgreSQL queue response deadline")
+                selector.register(socket, waiting_for)
+                events = selector.select(left)
+                selector.unregister(socket)
+                if not events:
+                    raise TimeoutError("PostgreSQL queue response deadline")
+                waiting_for = operation.send(events[0][1])
+    except StopIteration as result:
+        return result.value
+    finally:
+        operation.close()
+
+
+def _queue_driver():
+    import psycopg
+
+    class DeadlineConnection(psycopg.Connection):
+        def wait(self, operation, *args, **kwargs):
+            return _wait_for_queue_result(operation, self.pgconn.socket, self.queue_deadline)
+
+    return DeadlineConnection.connect, psycopg.Error
+
+
 class QueueConnection:
     """One bounded, reusable session for a queue access path."""
 
-    def __init__(self, driver, environment):
-        self.driver = driver
+    def __init__(self, connect, driver_error, environment):
+        self.connect = connect
+        self.driver_error = driver_error
         self.options = {
             "host": environment["PGHOST"],
             "port": environment["PGPORT"],
@@ -39,13 +73,15 @@ class QueueConnection:
         if not self.lock.acquire(timeout=2):
             raise PostgresQueueError("AGF PostgreSQL queue session is busy")
         try:
+            deadline = monotonic() + 14
             if self.connection is None or self.connection.closed:
-                self.connection = self.driver.connect(**self.options)
+                self.connection = self.connect(**self.options)
+            self.connection.queue_deadline = deadline
             with self.connection.cursor() as cursor:
                 cursor.execute(sql, parameters or None)
                 row = cursor.fetchone()
                 return row[0] if row else ""
-        except self.driver.Error:
+        except (self.driver_error, OSError):
             self._disconnect()
             # A failed response may follow a committed write. Leave delivery
             # reconciliation to the caller and reconnect on its next request.
@@ -85,12 +121,11 @@ class PostgresState:
                                 PGOPTIONS="-c statement_timeout=10000 -c lock_timeout=1500 -c synchronous_commit=on")
 
     def enable_runtime_queue(self):
-        import psycopg
-
         if self._queue_reader is not None:
             raise RuntimeError("PostgreSQL runtime queue already enabled")
-        self._queue_reader = QueueConnection(psycopg, self.environment)
-        self._queue_writer = QueueConnection(psycopg, self.environment)
+        connect, driver_error = _queue_driver()
+        self._queue_reader = QueueConnection(connect, driver_error, self.environment)
+        self._queue_writer = QueueConnection(connect, driver_error, self.environment)
 
     def close_runtime_queue(self):
         if self._queue_reader is not None:
