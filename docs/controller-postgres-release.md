@@ -16,6 +16,12 @@ sprawdzając zgodność generacji przed użyciem grantu.
    `cargo build --locked --release --features postgres-storage` w katalogu
    `decision`. Zapisz SHA drzewa i sumę binarki. Ten wariant ma stały
    endpoint GitHub. Próby z atrapą korzystają z wariantu `postgres-direct`.
+   Sprawdź dostępność Psycopg 3 w interpreterze uruchamiającym kontroler
+   (`python3 -c 'import psycopg'`). Na Ubuntu 24.04 odpowiada mu pakiet
+   `python3-psycopg`. Kontroler utrzymuje odrębne połączenia dla przyjęcia
+   webhooka i odczytów kolejki. Profil systemd używa `ProtectHome=tmpfs`,
+   aby libpq mógł pominąć nieobecny domyślny certyfikat klienta. Certyfikat
+   serwera jest weryfikowany przez wskazany plik CA.
 2. Przygotuj oddzielną bazę `agf_queue_release_<cyfry>` na zweryfikowanym
    hoście PostgreSQL, z rolą migracji `<baza>_owner` i ograniczoną rolą
    `<baza>_worker`. W pustej bazie wykonaj
