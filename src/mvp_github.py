@@ -540,12 +540,14 @@ class GitHub:
                 matches.append((item["id"], item["isArchived"]))
         return matches == [(card_id, False)]
 
-    def _find_card(self, issue_number, issue_id, *, verify_membership=False):
+    def _find_card(self, issue_number, issue_id, *, verify_hint=False):
         # Keep a locator for the last complete read, never a cached card or status.
         locator, self._card_locator = self._card_locator, None
         hint = self.scan_locators.pop(issue_number, None)
         if locator is None or locator[0] != issue_id:
             locator = hint
+        else:
+            verify_hint = False
         if locator is not None and locator[0] == issue_id:
             _, numeric_id, node_id, project_url = locator
             path = f"/users/{self.project_owner}/projectsV2/{self.project_number}/items/{numeric_id}"
@@ -565,7 +567,7 @@ class GitHub:
                             and content["number"] == issue_number
                             and isinstance(repo_url, str)
                             and repo_url.casefold() == (API + f"/repos/{self.owner}/{self.repository}").casefold()):
-                        if not verify_membership or self._has_unique_project_card(issue_id, node_id):
+                        if not verify_hint or self._has_unique_project_card(issue_id, node_id):
                             return card
 
         matches = []

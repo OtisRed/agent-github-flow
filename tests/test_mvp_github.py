@@ -128,9 +128,17 @@ class GitHubTests(unittest.TestCase):
         item = self.transport.item
         self.github.scan_locators[7] = ("issue1", 41, "item1", item["project_url"])
 
-        self.assertEqual(self.github._find_card(7, "issue1", verify_membership=True), item)
+        self.assertEqual(self.github._find_card(7, "issue1", verify_hint=True), item)
         self.assertEqual([path for path, _, _ in self.transport.calls],
                          ["/users/Owner/projectsV2/3/items/41", "/graphql"])
+
+    def test_previous_fresh_read_does_not_require_a_membership_query(self):
+        item = self.transport.item
+        self.github._card_locator = ("issue1", 41, "item1", item["project_url"])
+
+        self.assertEqual(self.github._find_card(7, "issue1", verify_hint=True), item)
+        self.assertEqual([path for path, _, _ in self.transport.calls],
+                         ["/users/Owner/projectsV2/3/items/41"])
 
     def test_gate_locator_does_not_hide_card_added_after_scan(self):
         item = self.transport.item
@@ -138,7 +146,7 @@ class GitHubTests(unittest.TestCase):
         self.transport.items.append(item | {"id": 42, "node_id": "item2"})
 
         with self.assertRaisesRegex(ValueError, "Ambiguous Project card"):
-            self.github._find_card(7, "issue1", verify_membership=True)
+            self.github._find_card(7, "issue1", verify_hint=True)
         self.assertEqual([path for path, _, _ in self.transport.calls],
                          ["/users/Owner/projectsV2/3/items/41", "/graphql",
                           "/users/Owner/projectsV2/3/items?per_page=100"])
@@ -149,7 +157,7 @@ class GitHubTests(unittest.TestCase):
                 item = self.transport.item
                 self.transport.calls.clear()
                 self.github.scan_locators[7] = ("issue1", 41, "item1", item["project_url"])
-                self.assertEqual(self.github._find_card(7, "issue1", verify_membership=True), item)
+                self.assertEqual(self.github._find_card(7, "issue1", verify_hint=True), item)
                 self.assertEqual([path for path, _, _ in self.transport.calls],
                                  ["/users/Owner/projectsV2/3/items/41", "/graphql",
                                   "/users/Owner/projectsV2/3/items?per_page=100"])

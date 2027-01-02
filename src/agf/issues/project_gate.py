@@ -173,7 +173,7 @@ class Gate:
         client, n = self.client, self.number
         require(isinstance(issue,str) and 0<len(issue)<=256)
         _date(created)
-        card = client._find_card(n, issue, verify_membership=True)
+        card = client._find_card(n, issue, verify_hint=True)
         if card is None:
             project = client._graphql(PROJECT_ID_QUERY,dict(owner=client.project_owner,number=client.project_number))
             require(project["user"]["projectV2"]["id"])
