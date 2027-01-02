@@ -5,6 +5,7 @@ edition="2024"
 rust-version="1.90"
 [dependencies]
 anyhow="1"
+serde="1"
 serde_json={version="1",features=["preserve_order"]}
 regex={version="1",default-features=false,features=["std","unicode"]}
 sha2="0.10"
