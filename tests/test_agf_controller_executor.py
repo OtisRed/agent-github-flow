@@ -59,6 +59,7 @@ class RuntimeReadinessTests(unittest.TestCase):
         self.pid = 52
         self.invocation = 'a' * 32
         self.clock = 0.0
+        self.enterContext(patch.object(pilot, 'postgres_selected', return_value=False))
         self.enterContext(patch.object(pilot, 'command', side_effect=self.service))
         self.enterContext(patch.object(Path, 'read_bytes', autospec=True, side_effect=self.cmdline))
         self.enterContext(patch.object(pilot.time, 'monotonic', side_effect=lambda: self.clock))
