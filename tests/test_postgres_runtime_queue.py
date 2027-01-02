@@ -83,6 +83,14 @@ class RuntimeQueueTests(unittest.TestCase):
         self.assertEqual(self.driver.connect.call_count, 2)
         self.assertEqual(healthy_cursor.execute.call_args.args[1]["number"], 8)
 
+    def test_expired_deadline_does_not_start_the_query(self):
+        def query():
+            self.fail("started an expired queue query")
+            yield 1
+
+        with self.assertRaises(TimeoutError):
+            _wait_for_queue_result(query(), -1, monotonic() - 1)
+
     def test_silent_live_socket_hits_client_deadline(self):
         finalized = []
 

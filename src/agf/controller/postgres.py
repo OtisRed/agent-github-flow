@@ -16,6 +16,8 @@ class PostgresQueueError(OSError):
 def _wait_for_queue_result(operation, socket, deadline):
     """Drive psycopg's nonblocking operation with a client-side deadline."""
     try:
+        if monotonic() >= deadline:
+            raise TimeoutError("PostgreSQL queue response deadline")
         waiting_for = next(operation)
         with DefaultSelector() as selector:
             while True:
@@ -25,7 +27,7 @@ def _wait_for_queue_result(operation, socket, deadline):
                 selector.register(socket, waiting_for)
                 events = selector.select(left)
                 selector.unregister(socket)
-                if not events:
+                if not events or monotonic() >= deadline:
                     raise TimeoutError("PostgreSQL queue response deadline")
                 waiting_for = operation.send(events[0][1])
     except StopIteration as result:
