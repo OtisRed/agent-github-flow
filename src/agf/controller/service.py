@@ -369,6 +369,7 @@ def run(config, *, postgres_controller=None):
             if repository_id in selected_direct:
                 integration = {} if postgres_controller is None else {
                     "postgres": postgres_controller.store, "test_binary": postgres_controller.binary,
+                    "project_reader": postgres_controller.reader_for(repository_id),
                 }
                 if endpoint is not None:
                     integration.update(test_transport=endpoint.transport, test_api_port=endpoint.port)

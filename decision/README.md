@@ -32,3 +32,24 @@ Wynik `active` zawiera identyfikatory dopasowanej karty.
 karty i potrzebne jest dotychczasowe wyszukanie archiwum. Niejednoznaczność
 lub niekompletna odpowiedź kończy polecenie błędem.
 Polecenie testowe korzysta wyłącznie ze stdin.
+
+## Odczyt Projects przez brokera w profilu PostgreSQL
+
+Opcjonalne pole `project_reader` profilu wydania przyjmuje
+`{"repository_id": 123, "binary": "/opt/agent-github-flow-mvp/project-reader/agf-decision-v1"}`.
+ID musi wskazywać jednego z już aktywnych workerów Rust. Ścieżka wskazuje
+osobną, zaufaną binarkę z poleceniem `project-card-broker-v1`. Zmiana
+nie wymaga podmiany pliku binarnego pozostałych workerów. Usunięcie pola
+i ponowny start kontrolera przywracają Python dla pełnego odczytu.
+
+Broker zachowuje poświadczenie Projects i otwiera wyłącznie listę kart
+swojego projektu. W trybie Rust przekazuje surowe strony po dedykowanym
+gnieździe z limitem 8 MB na stronę i 16 MB na odczyt. Weryfikacja statusu,
+sprawdzenie archiwum po pełnym odczycie bez wyniku i operacje zapisowe
+nadal przechodzą przez istniejący broker. W statystykach `rust-full`
+i `rust-fallback` oznaczają pełne odczyty obsłużone przez Rust.
+`reuse` i `shortcut` obejmują istniejące krótkie odczyty.
+
+Po zbudowaniu binarki Linux sprawdź parytet na syntetycznych odpowiedziach,
+uruchamiając z głównego katalogu repozytorium polecenie
+`AGF_PROJECT_READER_BINARY=/absolute/path/agf-decision-v1 python3 -B -m unittest discover -s tests -p test_project_reader.py`.

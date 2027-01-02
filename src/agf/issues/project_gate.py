@@ -14,6 +14,7 @@ import time
 from agf.archive.policy import ARCHIVE_MUTATION
 from agf.issues.decision import STATUSES, _date
 from agf.issues.rust_decision import require, _id, _unique
+from agf.issues.project_reader import read_inventory
 from mvp_errors import GitHubRequestError
 from mvp_github import GitHub, PROJECT_ID_QUERY, STATUS_MUTATION, UNARCHIVE_MUTATION
 from mvp_rate_limits import rate_limits
@@ -98,10 +99,12 @@ class Pool:
         self.calls = self.writes = self.bytes = self.retry = 0
         self.deadline = time.monotonic() + (45 if limit == 128 else 300)
 
-    def __call__(self, path, token, *, body=None):
+    def __call__(self, path, token, *, body=None, raw_page=False):
         require(path.startswith(("/users/", "/repos/", "/graphql")) and token
                 and self.calls < self.limit and time.monotonic() < self.deadline and not self.retry)
         resource_name = "graphql" if path == "/graphql" else "core"
+        if raw_page:
+            require(resource_name == "core" and body is None and path.startswith("/users/") and "/items?" in path)
         with rate_limits.attempt(token, resource_name):
             self.calls += 1
             if body and body.get("query") in (STATUS_MUTATION, ARCHIVE_MUTATION, UNARCHIVE_MUTATION):
@@ -127,6 +130,10 @@ class Pool:
                                                  rate_error=r.status in (403,429))
                     self.retry = delay or 0
                     raise GitHubRequestError("http-"+str(r.status),retry_seconds=delay)
+                link = ",".join(r.headers.get_all("Link",[])) or None
+                if raw_page:
+                    self.retry = rate_limits.response(token, resource_name, r.status, r.headers, rate_error=False) or 0
+                    return raw, link
                 result = _DECODER.decode(raw.decode("utf-8"))
                 if path.startswith("/users/") and isinstance(result,list) and len(result)==100:
                     require(r.headers.get("Link"))
@@ -135,7 +142,7 @@ class Pool:
                 self.retry = rate_limits.response(token,resource_name,r.status,r.headers,rate_error=limited) or 0
                 if limited:
                     raise GitHubRequestError("graphql-rate-limit",retry_seconds=self.retry)
-                return result, ",".join(r.headers.get_all("Link",[])) or None
+                return result, link
             except Exception:
                 self.last_read = None
                 self.conn.close()
@@ -152,7 +159,7 @@ def digest(value):
 
 
 class Gate:
-    def __init__(self, state, lock, project, token, *, postgres=None, test_transport=None):
+    def __init__(self, state, lock, project, token, *, postgres=None, test_transport=None, project_reader=None):
         isolated = postgres is not None and not postgres.release
         if isolated != callable(test_transport) or (not isolated and test_transport is not None):
             raise ValueError("Projects transport does not match the PostgreSQL profile")
@@ -162,6 +169,8 @@ class Gate:
         self.pool = Pool()
         self.client = make_client(project, token, lambda: None, test_transport if isolated else self.pool)
         self.identity = os.stat(self.state,follow_symlinks=False)
+        self.project_reader = project_reader
+        self.fixture_transport = test_transport
 
     def begin(self, action, number, proof=None):
         self.pool.begin()
@@ -170,12 +179,22 @@ class Gate:
         self.latest = None
         self.used = self.failed = False
 
+    def _active_card_in_rust(self, number, issue):
+        def fetch(path, token):
+            if self.fixture_transport is not None:
+                rows, link = self.fixture_transport(path, token)
+                return json.dumps(rows).encode(), link
+            return self.pool(path, token, raw_page=True)
+
+        return read_inventory(self.project_reader, self.client, number, issue, fetch, self.pool.deadline)
+
     def read(self, issue, created):
         client, n = self.client, self.number
         require(isinstance(issue,str) and 0<len(issue)<=256)
         _date(created)
         with project_card_read(self.repo) as record_path:
-            card = client._find_card(n, issue, verify_hint=True, record_path=record_path)
+            card = client._find_card(n, issue, verify_hint=True, record_path=record_path,
+                                     full_read=self._active_card_in_rust if self.project_reader else None)
         if card is None:
             project = client._graphql(PROJECT_ID_QUERY,dict(owner=client.project_owner,number=client.project_number))
             require(project["user"]["projectV2"]["id"])

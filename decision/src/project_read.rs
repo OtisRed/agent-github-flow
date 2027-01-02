@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as V, json};
 use std::collections::HashSet;
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::LazyLock;
 use url::Url;
 
@@ -90,7 +90,10 @@ fn next_cursor(link: &str, path: &str, number: i64) -> Result<Option<String>> {
     Ok(cursor)
 }
 
-fn read_inventory(input: &V) -> Result<V> {
+fn select_inventory(
+    input: &V,
+    mut fetch: impl FnMut(&V) -> Result<(V, String)>,
+) -> Result<V> {
     let owner = component(&input["owner"], 39, false)?;
     let repository = component(&input["repository"], 100, true)?;
     let project_owner = component(&input["project_owner"], 39, false)?;
@@ -99,22 +102,12 @@ fn read_inventory(input: &V) -> Result<V> {
     let issue_node = node(&input["issue_node"])?;
     let path = format!("/users/{project_owner}/projectsV2/{project_number}/items");
     let repository_url = format!("{ORIGIN}/repos/{owner}/{repository}");
-    let pages = list(&input["pages"])?;
-    ensure!(
-        (1..=PAGE_LIMIT).contains(&pages.len()),
-        "Project page limit"
-    );
-
     let mut expected = V::Null;
     let mut cursors = HashSet::new();
     let mut matched = None;
-    for (index, page) in pages.iter().enumerate() {
-        ensure!(
-            page.get("after") == Some(&expected),
-            "incomplete Project inventory"
-        );
-        let rows = list(&page["body"])?;
-        let link = page["link"].as_str().context("invalid Project link")?;
+    for _ in 0..PAGE_LIMIT {
+        let (body, link) = fetch(&expected)?;
+        let rows = list(&body)?;
         ensure!(rows.len() <= ROW_LIMIT, "Project page size");
         ensure!(
             rows.len() < ROW_LIMIT || !link.is_empty(),
@@ -138,7 +131,8 @@ fn read_inventory(input: &V) -> Result<V> {
                         "Project issue identity mismatch"
                     );
                     let numeric = id(&row["id"])?;
-                    let project_url = row["project_url"].as_str().context("missing Project URL")?;
+                    let project_url = row["project_url"].as_str().filter(|url| !url.is_empty() && url.len() <= 2048)
+                        .context("invalid Project URL")?;
                     matched = Some(json!({
                         "kind": "active", "id": numeric, "node_id": row_node,
                         "project_url": project_url
@@ -147,22 +141,62 @@ fn read_inventory(input: &V) -> Result<V> {
                 _ => bail!("invalid Project item type"),
             }
         }
-        match next_cursor(link, &path, project_number)? {
+        match next_cursor(&link, &path, project_number)? {
             Some(cursor) => {
-                ensure!(index + 1 < pages.len(), "incomplete Project inventory");
                 ensure!(cursors.insert(cursor.clone()), "repeated Project cursor");
                 expected = V::String(cursor);
             }
             None => {
-                ensure!(
-                    index + 1 == pages.len(),
-                    "pages after end of Project inventory"
-                );
                 return Ok(matched.unwrap_or_else(|| json!({"kind":"needs-archive-lookup"})));
             }
         }
     }
     bail!("incomplete Project inventory")
+}
+
+fn read_inventory(input: &V) -> Result<V> {
+    let mut pages = list(&input["pages"])?.iter();
+    let result = select_inventory(input, |after| {
+        let page = pages.next().context("missing Project page")?;
+        ensure!(page.get("after") == Some(after), "unexpected Project cursor");
+        Ok((page["body"].clone(), page["link"].as_str().context("invalid Project link")?.to_owned()))
+    })?;
+    ensure!(pages.next().is_none(), "pages after end of Project inventory");
+    Ok(result)
+}
+
+fn read_frame(input: &mut impl Read, limit: usize) -> Result<Vec<u8>> {
+    let mut header = [0; 4];
+    input.read_exact(&mut header)?;
+    let len = u32::from_be_bytes(header) as usize;
+    ensure!(len <= limit, "Project frame size");
+    let mut data = vec![0; len];
+    input.read_exact(&mut data)?;
+    Ok(data)
+}
+
+fn send_control(out: &mut impl Write, value: V) -> Result<()> {
+    let encoded = serde_json::to_vec(&value)?;
+    ensure!(encoded.len() <= 8192, "Project control frame size");
+    out.write_all(&(encoded.len() as u32).to_be_bytes())?;
+    out.write_all(&encoded)?;
+    out.flush()?;
+    Ok(())
+}
+
+pub(super) fn read_broker(mut input: impl Read, mut output: impl Write) -> Result<()> {
+    let request = read_frame(&mut input, 8192)?;
+    let StrictJson(request) = serde_json::from_slice(&request)?;
+    let mut remaining = LIMIT as usize;
+    let result = select_inventory(&request, |after| {
+        send_control(&mut output, json!({"after":after}))?;
+        let link = String::from_utf8(read_frame(&mut input, 131072)?)?;
+        let raw = read_frame(&mut input, 8_000_000.min(remaining))?;
+        remaining -= raw.len();
+        let StrictJson(body) = serde_json::from_slice(&raw)?;
+        Ok((body, link))
+    })?;
+    send_control(&mut output, json!({"result":result}))
 }
 
 // Projects responses must not let one JSON member shadow another.

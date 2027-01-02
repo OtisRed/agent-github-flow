@@ -50,6 +50,10 @@ fn main() -> Result<()> {
         return worker::serve(std::io::stdin().lock(), std::io::stdout().lock())
             .map_err(|_| anyhow::anyhow!("worker stopped"));
     }
+    if args == ["project-card-broker-v1"] {
+        return project_read::read_broker(std::io::stdin().lock(), std::io::stdout().lock())
+            .map_err(|_| anyhow::anyhow!("Project broker read rejected"));
+    }
     if args == ["project-card-replay-v1"] {
         let result = project_read::replay(std::io::stdin().lock())
             .map_err(|_| anyhow::anyhow!("Project inventory rejected"))?;

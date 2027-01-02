@@ -135,9 +135,17 @@ class PostgresRelease:
     store: object
     binary: Path
     endpoints: dict | None = None
+    project_reader: tuple[int, Path] | None = None
+
+    def reader_for(self, repository):
+        if self.project_reader is not None and repository == self.project_reader[0]:
+            return self.project_reader[1]
+        return None
 
     def check(self, config, repositories, *, alternative_worker):
         projects = check_selection(config, repositories, alternative_worker=alternative_worker)
+        if self.project_reader is not None and self.project_reader[0] not in repositories:
+            raise ValueError("Projects reader requires a selected Rust worker")
         if self.endpoints is not None:
             from agf.promotion.schedule import promotion_mode
             if (self.store.release or set(self.endpoints) != set(projects) or config.get("archive_enabled")
@@ -155,18 +163,26 @@ class PostgresRelease:
     @classmethod
     def load(cls, path, *, migration_path=None):
         profile = json.loads(read_private_file(path))
+        pilot = profile.pop("project_reader", None)
         if set(profile) != {"binary", "worker_connection_path"}:
             raise ValueError("Invalid PostgreSQL release profile")
         if any(not isinstance(value, str) or not Path(value).is_absolute() for value in profile.values()):
             raise ValueError("PostgreSQL release profile requires absolute file paths")
+        reader = None
+        if pilot is not None:
+            if (not isinstance(pilot, dict) or set(pilot) != {"repository_id", "binary"}
+                    or type(pilot["repository_id"]) is not int or pilot["repository_id"] <= 0
+                    or not isinstance(pilot["binary"], str) or not Path(pilot["binary"]).is_absolute()):
+                raise ValueError("Invalid single-repository Projects reader profile")
+            reader = (pilot["repository_id"], Path(pilot["binary"]))
         worker = PostgresState(json.loads(read_private_file(profile["worker_connection_path"])), release=True)
         if migration_path is None:
-            return cls(worker, Path(profile["binary"]))
+            return cls(worker, Path(profile["binary"]), project_reader=reader)
         migration = PostgresState(json.loads(read_private_file(migration_path)), release=True, migration=True)
         for key in ("PGHOST", "PGPORT", "PGDATABASE", "PGSSLROOTCERT"):
             if worker.environment[key] != migration.environment[key]:
                 raise ValueError("Migration and release PostgreSQL targets differ")
-        return cls(migration, Path(profile["binary"]))
+        return cls(migration, Path(profile["binary"]), project_reader=reader)
 
 
 class ReleaseQueue:
