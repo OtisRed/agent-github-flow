@@ -19,6 +19,8 @@ REPOSITORY = 1441717950
 RELEASES = Path('/opt/agent-github-flow-mvp/releases')
 PIN = Path('/etc/systemd/system/agent-github-flow-mvp.service.d/60-release.conf')
 CONFIG = Path('/etc/agent-github-flow-mvp/config.json')
+POSTGRES_PROFILE = CONFIG.with_name('postgres-release.json')
+POSTGRES_MODE = Path('/etc/agf-controller-executor-postgres.json')
 MAX_INPUT = 8192
 
 
@@ -43,6 +45,20 @@ def entry(sha):
     return release(sha) / 'src/mvp_service.py'
 
 
+def controller_arguments(sha):
+    """Use only the canonical profile explicitly selected by the operator."""
+    base = [str(entry(sha)), 'run', str(CONFIG)]
+    try:
+        mode = load_json(POSTGRES_MODE)
+    except FileNotFoundError:
+        if os.path.lexists(POSTGRES_MODE):
+            raise ValueError('Invalid PostgreSQL release selector') from None
+        return base
+    if mode != {'profile': str(POSTGRES_PROFILE)}:
+        raise ValueError('Invalid PostgreSQL release selector')
+    return [*base, '--postgres-release-profile', str(POSTGRES_PROFILE)]
+
+
 def running_identity(sha, *, deadline):
     def service():
         remaining = deadline - time.monotonic()
@@ -57,8 +73,8 @@ def running_identity(sha, *, deadline):
     if pid <= 0 or fields['ActiveState'] != 'active' or not invocation:
         return None
     argv = (Path('/proc') / str(pid) / 'cmdline').read_bytes().split(b'\0')
-    expected = [os.fsencode(entry(sha)), b'run', os.fsencode(CONFIG), b'']
-    if argv[1:5] != expected or service() != before:
+    expected = [*map(os.fsencode, controller_arguments(sha)), b'']
+    if argv[1:] != expected or service() != before:
         return None
     return pid, invocation
 
@@ -99,8 +115,10 @@ def atomic_write(path, contents):
 
 
 def pin_text(sha):
-    return (f'[Service]\nExecStart=\nExecStart=/usr/bin/python3 {entry(sha)} run {CONFIG}\n'
-            f'Environment=AGF_RELEASE_SHA={sha}\n').encode()
+    arguments = controller_arguments(sha)
+    protect_home = 'ProtectHome=tmpfs\n' if '--postgres-release-profile' in arguments else ''
+    return (f'[Service]\nExecStart=\nExecStart=/usr/bin/python3 {" ".join(arguments)}\n'
+            f'Environment=AGF_RELEASE_SHA={sha}\n{protect_home}').encode()
 
 
 def check_release(sha):
