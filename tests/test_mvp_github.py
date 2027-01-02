@@ -124,6 +124,37 @@ class GitHubTests(unittest.TestCase):
                              project_number=3, app_token=lambda: "synthetic-app-token",
                              project_token="synthetic-project-token", transport=self.transport)
 
+    def test_broker_card_reports_routes_without_card_data(self):
+        from request_counts import project_card_read, report
+
+        with redirect_stderr(io.StringIO()):
+            report()
+        item = self.transport.item
+        hint = ("issue1", 41, "item1", item["project_url"])
+        for route in ("full", "reuse", "shortcut", "fallback", "error"):
+            with self.subTest(route=route):
+                if route in ("shortcut", "fallback", "error"):
+                    self.github.scan_locators[7] = hint
+                if route == "reuse":
+                    self.github._card_locator = hint
+                self.transport.membership_has_more = route == "fallback"
+                if route == "error":
+                    self.transport.items.append(item | {"id": 42, "node_id": "item2"})
+                    with self.assertRaisesRegex(ValueError, "Ambiguous Project card"):
+                        with project_card_read(20) as record:
+                            self.github._find_card(7, "issue1", verify_hint=True, record_path=record)
+                else:
+                    with project_card_read(20) as record:
+                        self.assertEqual(self.github._find_card(7, "issue1", verify_hint=True, record_path=record), item)
+        with redirect_stderr(io.StringIO()) as output:
+            report()
+            for route in ("full", "reuse", "shortcut", "fallback", "error"):
+                self.assertRegex(output.getvalue(), rf"FLOW project-card-reads: repo=20 route={route} reads=1 cpu_ns=[0-9]+")
+            self.assertNotIn("issue1", output.getvalue())
+        with redirect_stderr(io.StringIO()) as output:
+            report()
+        self.assertNotIn("project-card-reads", output.getvalue())
+
     def test_gate_locator_uses_small_current_membership_response(self):
         item = self.transport.item
         self.github.scan_locators[7] = ("issue1", 41, "item1", item["project_url"])
