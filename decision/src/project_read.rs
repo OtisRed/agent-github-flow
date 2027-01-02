@@ -53,12 +53,16 @@ fn next_cursor(link: &str, path: &str, number: i64) -> Result<Option<String>> {
         let captures = LINK.captures(remaining).context("invalid Project link")?;
         if &captures[2] == "next" {
             let href = &captures[1];
-            ensure!(
-                href.starts_with("https://api.github.com/"),
-                "Project origin"
-            );
+            let relative = href
+                .strip_prefix(ORIGIN)
+                .filter(|p| p.starts_with('/'))
+                .context("Project origin")?;
+            let raw_path = relative
+                .split(['?', '#'])
+                .next()
+                .context("missing Project path")?;
             let parsed = Url::parse(href).context("invalid Project URL")?;
-            let canonical = parsed.path().strip_prefix("/user/").is_some_and(|tail| {
+            let canonical = raw_path.strip_prefix("/user/").is_some_and(|tail| {
                 tail.split_once('/').is_some_and(|(owner, rest)| {
                     !owner.is_empty()
                         && owner.bytes().all(|b| b.is_ascii_digit())
@@ -66,9 +70,7 @@ fn next_cursor(link: &str, path: &str, number: i64) -> Result<Option<String>> {
                 })
             });
             ensure!(
-                cursor.is_none()
-                    && (parsed.path() == path || canonical)
-                    && parsed.fragment().is_none(),
+                cursor.is_none() && (raw_path == path || canonical) && parsed.fragment().is_none(),
                 "invalid Project next link"
             );
             let mut values = parsed.query_pairs().filter(|(k, _)| k == "after");
@@ -303,6 +305,8 @@ mod tests {
         let invalid = [
             NEXT.replace("api.github.com/", "api.github.com.example.test/"),
             NEXT.replace("/3/items", "/4/items"),
+            NEXT.replace("/3/items", "/4/../3/items"),
+            NEXT.replace("/3/items", "/4/%2e%2e/3/items"),
             NEXT.replace("after=abc", "after=abc&after=other"),
         ];
         for link in invalid {
