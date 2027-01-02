@@ -46,7 +46,8 @@ class FailedRetryTests(unittest.TestCase):
         self.baseline, self.sha = 'a' * 40, 'b' * 40
         self.pin = self.root / 'pin'
         self.enterContext(patch.multiple(executor, STATE=self.root, HANDOVER=self.root / 'handover.json'))
-        self.enterContext(patch.multiple(pilot, PIN=self.pin, RELEASES=self.root))
+        self.enterContext(patch.multiple(pilot, PIN=self.pin, RELEASES=self.root,
+                                         POSTGRES_MODE=self.root / 'postgres-selector.json'))
         self.pin.write_bytes(pilot.pin_text(self.baseline))
         self.enterContext(patch.object(pilot, '_trusted_path'))
         self.enterContext(patch.object(pilot, 'check_release'))
