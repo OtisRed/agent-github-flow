@@ -1,16 +1,19 @@
 """Synthetic parity probes for the actual Projects broker and Rust process."""
 from copy import deepcopy
+import io
+import json
 import os
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 from test_mvp_github import FakeTransport
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agf.issues.project_gate import Gate
+from mvp_rate_limits import Credential
 
 BINARY = os.environ.get("AGF_PROJECT_READER_BINARY")
 PROJECT = dict(owner="Owner", repository="Project", repository_id=20, project_owner="Owner", project_number=3)
@@ -22,8 +25,26 @@ def snapshot(source, reader=None):
     with tempfile.TemporaryDirectory() as directory:
         state = Path(directory) / "state"
         state.touch()
-        gate = Gate(state, None, PROJECT, "fixture-project", postgres=SimpleNamespace(release=False),
-                    test_transport=source, project_reader=reader)
+        token = Credential("fixture-project", "project-pat")
+        gate = Gate(state, None, PROJECT, token, project_reader=reader)
+        wire = bytearray()
+        sock = Mock()
+        sock.sendall.side_effect = wire.extend
+
+        def response(*_args, **_kwargs):
+            headers, raw = bytes(wire).split(b"\r\n\r\n", 1)
+            wire.clear()
+            method, path, _ = headers.split(b"\r\n", 1)[0].decode().split()
+            assert method == ("POST" if raw else "GET")
+            body, link = source(path, token, body=json.loads(raw) if raw else None)
+            payload = json.dumps(body).encode()
+            link_header = (f"Link: {link}\r\n" if link else "").encode()
+            return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: "
+                              + str(len(payload)).encode() + b"\r\n" + link_header + b"\r\n" + payload)
+
+        sock.makefile.side_effect = response
+        gate.pool.conn.sock = sock
+        gate.pool.conn.connect = Mock(side_effect=AssertionError("unexpected network connection"))
         try:
             gate.begin("run", 7)
             result = gate.handle(["read", 7, "issue1", CREATED])
