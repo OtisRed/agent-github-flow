@@ -6,6 +6,7 @@ only a boolean, never an installation token or executable migration payload.
 import json
 import sys
 
+from agf.deployment.config import read_helper_config
 from agf.deployment.source import deployment_checks, deployment_targets, deployment_token_purpose, promoted_scope, verify_head_and_ci
 from agf.deployment.state import DeploymentState, _request
 from mvp_credentials import AppToken, read_private_file
@@ -43,11 +44,7 @@ def attest(config, candidate, token, store, transport=github_request, *, recover
 
 
 def main():
-    from agf.controller.service import validate_config
-    if len(sys.argv) != 2:
-        raise ValueError('Missing controller configuration')
-    with open(sys.argv[1], encoding='utf8') as source:
-        config = validate_config(json.load(source))
+    config = read_helper_config(sys.argv[1:])
     raw = sys.stdin.buffer.read(65537)
     if len(raw) > 65536:
         raise ValueError('Oversized request')

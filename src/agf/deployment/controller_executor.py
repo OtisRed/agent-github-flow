@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
 
+from agf.deployment.config import POSTGRES_FLAG
 import agf.deployment.release_runtime as runtime
 
 
@@ -45,6 +46,8 @@ def helper(name, data, *, timeout, output=None):
     runtime._trusted_path(str(script))
     args = ('runuser', '-u', 'agent-flow', '--', '/usr/bin/python3', '-B',
             str(script), str(runtime.CONFIG))
+    if runtime.postgres_selected():
+        args += (POSTGRES_FLAG,)
     if output is None:
         return runtime.command(*args, input_data=data, timeout=timeout)
     subprocess.run(args, input=data, stdout=output, stderr=subprocess.DEVNULL,

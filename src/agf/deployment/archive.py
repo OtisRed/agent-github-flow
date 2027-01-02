@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from agf.deployment.config import read_helper_config
 from agf.deployment.attestation import attest
 from agf.deployment.source import branch_head, deployment_checks, deployment_token_purpose, verify_head_and_ci
 from agf.deployment.state import DeploymentState, _request
@@ -73,11 +74,7 @@ def fetch_archive(config, candidate, ref, token, store, output, *, transport=git
 
 
 def main():
-    from agf.controller.service import validate_config
-    if len(sys.argv) != 2:
-        raise ValueError('Missing controller configuration')
-    with open(sys.argv[1], encoding='utf8') as source:
-        config = validate_config(json.load(source))
+    config = read_helper_config(sys.argv[1:])
     body = sys.stdin.buffer.read(65537)
     if len(body) > 65536:
         raise ValueError('Oversized request')
